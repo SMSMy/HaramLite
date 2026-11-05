@@ -3,7 +3,7 @@
   "id": "browser.song-clip",
   "title": "فرق song/clip (عقد الجسر + عقد الإضافة)",
   "evaluator": "scripts/check-browser-rows.mjs",
-  "evaluator_sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244",
+  "evaluator_sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f",
   "engine": "rust-test + jsdom + مسح المصدر",
   "measured": true,
   "verdict": "pass",
@@ -93,7 +93,7 @@
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "6e454ba38b572b46f0c07e5c3dc0432814b035d3d8a22ba76f831a78f102a4ec"
+      "sha256": "b86ad8b889f3e443c8790804021a6f3b256f06ae8582a72976588061f2c18a1e"
     },
     {
       "path": "browser-extension/popup.js",
@@ -105,11 +105,11 @@
     },
     {
       "path": "scripts/check-browser-rows.mjs",
-      "sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244"
+      "sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f"
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "e1f8388f41443107cd9a05a8a3b19635af5ca2462c8279d60480f4a4c9ab4b10"
+      "sha256": "64c9c01f3ecb0672a3828e7578813999d772e88bde2606817ab62609e67bda5a"
     },
     {
       "path": "src-tauri/src/pipeline.rs",

@@ -3,7 +3,7 @@
   "id": "browser.youtube",
   "title": "مشغّل يوتيوب (صفحة مُحاكاة)",
   "evaluator": "scripts/check-browser-rows.mjs",
-  "evaluator_sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244",
+  "evaluator_sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f",
   "engine": "cdp (Chrome/156.0.8078.80)",
   "measured": true,
   "verdict": "pass",
@@ -150,11 +150,11 @@
   "surface": [
     {
       "path": "browser-extension/content.js",
-      "sha256": "6e454ba38b572b46f0c07e5c3dc0432814b035d3d8a22ba76f831a78f102a4ec"
+      "sha256": "b86ad8b889f3e443c8790804021a6f3b256f06ae8582a72976588061f2c18a1e"
     },
     {
       "path": "scripts/check-browser-rows.mjs",
-      "sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244"
+      "sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f"
     }
   ]
 }

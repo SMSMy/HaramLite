@@ -123,7 +123,35 @@ pub fn seen_within(ts: u64, now: u64, max_age_secs: u64) -> bool {
 }
 
 /// Live state consumed by the browser mini-panel (via the `status` message):
-/// { running: {name, stage, pct} | null, last: {name, ok, seconds?, error?} }
+/// { running: {name, stage, pct, url, watch, mode} | null,
+///   last: {name, ok, seconds?, error?} }
+///
+/// **ج-٣-تحوّل (0.3.0)**: حِمل `running` يوسَّع بثلاثة حقول من **متغيّر الطلب**
+/// نفسه (لا من اسم ملف مشتقّ من العنوان): `url` — عنوان الطلب كما وصل من
+/// الصفحة، فتطابقه `sameVideo` في `content.js` هو ما يفتح باب المشاهدة أثناء
+/// أول معالجة (`running.name` يتغيّر إلى اسم الملف بعد التنزيل فلا يصلح
+/// للمطابقة)؛ `watch` — وجهة المشاهدة المؤقّتة؛ `mode` — وضع المعالجة الفعّال.
+/// و`watch && mode=="song"` هو **شرط إنتاج الوحدات نفسه** (`units_enabled`
+/// في `handle_request`) — فباب ج-٣-تحوّل لا يفتح جلسة وضع-وحدات لمهمّة لا
+/// تُنتج وحدات أصلاً (`clip`/`save`) فتصير انتظاراً ميّتاً.
+fn running_payload(
+    name: &str,
+    stage: &str,
+    pct: f32,
+    url: &str,
+    watch: bool,
+    mode: Mode,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "stage": stage,
+        "pct": pct,
+        "url": url,
+        "watch": watch,
+        "mode": mode,
+    })
+}
+
 pub fn write_state(v: &serde_json::Value) {
     if let Ok(bytes) = serde_json::to_vec(v) {
         let path = state_path();
@@ -372,6 +400,18 @@ fn handle_host_message(msg: &serde_json::Value) {
                 Err(e) => reply_err(E_BAD_INPUT, &e),
             }
         }
+        "log" => {
+            // §٢-١ (ج-٣-تحوّل): مذكرة سجل من الصفحة ⇒ السجل المرئي للتطبيق.
+            // الأحداث تشخيصية قصيرة (انتقالات آلة المشاهدة وخدمة الوحدات)،
+            // والفشل يُردّ برمزه كأي رسالة — والصفحة تبتلعه (fire-and-forget).
+            match log_note_of(msg) {
+                Some((level, message)) => match write_log_note(&level, &message) {
+                    Ok(_) => reply_ok(serde_json::json!({ "ok": true })),
+                    Err(e) => reply_err(E_ENGINE, &e),
+                },
+                None => reply_err(E_BAD_INPUT, "empty log message"),
+            }
+        }
         other => reply_err(E_UNKNOWN_MESSAGE, &format!("unknown message type: {other}")),
     }
 }
@@ -569,6 +609,58 @@ fn write_request(url: &str, watch: bool, mode: Option<&str>) -> Result<String, S
     Ok(path.display().to_string())
 }
 
+/// أقصى محارف رسالة سجل تقبلها القناة (§٢-١): سطور تشخيص لا ملفات.
+pub const LOG_NOTE_MAX_CHARS: usize = 400;
+
+/// **ج-٣-تحوّل (0.3.0) — §٢-١: قناة السجل المرئي.** مذكرة سجل من الصفحة ⇒
+/// ملف طلب من نوع `log` ⇒ `dispatch_file` في التطبيق يمرّرها إلى
+/// `logging::push_line` فتصل السجل المرئي للمالك (وبملف اليوم كله) —
+/// **لا صمت تشخيصياً بعد اليوم**: كل حدث مشاهدة (بداية · خدمة وحدة · نهاية
+/// بسبب runDone أو انحدار أو fetch.stalled · توقف) يمرّ من هنا.
+///
+/// النقي القابل للاختبار: المستوى محصور بالمعروف (غيره ⇒ info)، والرسالة
+/// مقصوصة بـ[`LOG_NOTE_MAX_CHARS`]، والفارغة ⇒ لا شيء (`None` — لا ملف).
+pub fn log_note_of(msg: &serde_json::Value) -> Option<(String, String)> {
+    let level = match msg.get("level").and_then(|v| v.as_str()).unwrap_or("info") {
+        "warn" => "warn",
+        "error" => "error",
+        "debug" => "debug",
+        _ => "info",
+    };
+    let message: String = msg
+        .get("message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .take(LOG_NOTE_MAX_CHARS)
+        .collect();
+    if message.trim().is_empty() {
+        return None;
+    }
+    Some((level.to_string(), message))
+}
+
+/// اليد الحاملة لمذكرة السجل داخل مضيف الجسر: ملف طلب ذرّي كما `write_request`.
+fn write_log_note(level: &str, message: &str) -> Result<String, String> {
+    let dir = requests_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let path = dir.join(format!("req_{nanos:x}.json"));
+    let body = serde_json::to_vec(&serde_json::json!({
+        "type": "log",
+        "level": level,
+        "message": message,
+    }))
+    .unwrap_or_default();
+    // ذرّية كما write_request: notify يُطلق على الإنشاء — كتابة مباشرة كان
+    // يلتقطها الاستطلاع نصف مكتوبة وتبقى للأبد (dispatch يترك ملفاً غير مقروء).
+    crate::atomic::write_atomic(&path, &body, "tmp").map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
 /// Max binary bytes per page-audio slice: hex doubles the size and the host
 /// protocol caps messages at 1MB — 256KB binary ≈ 524KB JSON, safe margin.
 pub const PAGE_SLICE_MAX: usize = 262144;
@@ -705,7 +797,21 @@ fn clear_page_units(dir: &std::path::Path) {
 /// غيابُها ⇒ غير مكتملة: `last` يُنضبط صفراً عند بدء المهمّة فلا حالة
 /// قديمة تُقرأ اكتمالاً كاذباً، والحالات الأقدم من الحقل (توافق خلفي)
 /// لم تكن تدريجية أصلاً.
+///
+/// **ج-٣-تحوّل (0.3.0) — والوعي بالمهمّة الجارية**: بعد ج-٥ تحافَظ كل كتابة
+/// حالة أثناء المهمة على `last` المكتمل السابق، فكان `page_audio_done` صادقاً
+/// **أثناء** مهمّة جارية ⇒ `page_units` يعيد `runDone=true` ومضخّة الوحدات
+/// تخرج على بابها — وباب ج-٣-تحوّل (الذي يفتح جلسة الوحدات أثناء أول معالجة)
+/// كان سيفتح جلسة تموت فوراً. فالحقيقة المقيسة: **مهمّة جارية ⇒ الوحدات ما
+/// تزال تُنتَج ⇒ `runDone=false`** مهما كان `last` المحفوظ؛ والاكتمال يُقرأ
+/// فقط حين لا مهمّة جارية (`running == null`) وحمل `last` يقول اكتمالاً.
+/// (ومسار إعادة المعالجة لا يتأثر: الصفحة تفتح الجلسة ببوابة `LAST` فيأخذ
+/// الملف الكامل قبل أن يستطلع الوحدات أصلاً — دلالة المسار مُثبتة حيّاً.)
 fn state_run_done(st: &serde_json::Value) -> bool {
+    let running = st.get("running").map(|r| !r.is_null()).unwrap_or(false);
+    if running {
+        return false;
+    }
     st.get("last")
         .and_then(|l| l.get("page_audio_done"))
         .and_then(|v| v.as_bool())
@@ -1273,6 +1379,15 @@ fn dispatch_file(path: &Path, ctx: &DispatchCtx) {
                 mode: job_mode_of(&msg),
             });
         }
+        "log" => {
+            // §٢-١ (ج-٣-تحوّل): مذكرة سجل من الصفحة تصل السجل المرئي (target
+            // "frontend" — طبقة الذاكرة تدفعها للواجهة كبقية الأسطر). المستوى
+            // والقصّ محسومان في `log_note_of` النقية؛ والغريب/الفارغ لا ملفاً
+            // له أصلاً (المضيف يردّ bad_input قبل الكتابة).
+            if let Some((level, message)) = log_note_of(&msg) {
+                crate::logging::push_line(&level, &message);
+            }
+        }
         _ => {}
     }
 }
@@ -1453,6 +1568,14 @@ fn handle_request(
     let out_dir = job_out_dir(watch);
     let url_label = url.to_string();
     let name_label = url_label.clone();
+    // الوضع الفعّال يُحسم **مرة واحدة** من اختيار الصفحة أو الإعداد (كان محسوباً
+    // داخل فرع النجاح أدناه) — وهو ما يُكتب في `running.mode` فيقرأه باب
+    // ج-٣-تحوّل فلا يفتح جلسة وحدات لمهمّة `clip` (بلا وحدات عمداً — م٦-ب).
+    let eff_mode = mode_choice.unwrap_or(if s.watch_mode == "clip" {
+        Mode::Clip
+    } else {
+        Mode::Song
+    });
     let queued = pending.load(Ordering::SeqCst).saturating_sub(1);
     // **ج-٥ (مُقاس حيًّا 2026-11-05)**: كانت كل كتابة حالة أثناء المهمة تُفرغ
     // `last` — فبابُ المشاهدة (الذي يطابق `last.url` بصفحة المتصفح) يُغلق على
@@ -1467,7 +1590,7 @@ fn handle_request(
         .cloned()
         .unwrap_or(serde_json::Value::Null);
     write_state(&serde_json::json!({
-        "running": { "name": name_label, "stage": "download", "pct": 0.0 },
+        "running": running_payload(&name_label, "download", 0.0, &url_label, watch, eff_mode),
         "queue": queued,
         "last": prev_last.clone()
     }));
@@ -1481,7 +1604,7 @@ fn handle_request(
     let dl_progress = |p: f32| {
         let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
         write_state_throttled(&serde_json::json!({
-            "running": { "name": name_label, "stage": "download", "pct": p.clamp(0.0, 1.0) },
+            "running": running_payload(&name_label, "download", p.clamp(0.0, 1.0), &url_label, watch, eff_mode),
             "queue": queued,
             "last": prev_last.clone()
         }));
@@ -1511,17 +1634,14 @@ fn handle_request(
         Ok(file) => {
             // The popup's explicit choice wins; without one the request keeps the old
             // behaviour (watch-folder setting) so older clients are unaffected.
-            let mode = mode_choice.unwrap_or(if s.watch_mode == "clip" {
-                Mode::Clip
-            } else {
-                Mode::Song
-            });
+            // (ج-٣-تحوّل: الحسم نفسه أعلى الدالة — `eff_mode` — فالمصدر واحد.)
+            let mode = eff_mode;
             let file_label = file
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "file".into());
             write_state(&serde_json::json!({
-                "running": { "name": file_label, "stage": "normalize", "pct": 0.0 },
+                "running": running_payload(&file_label, "normalize", 0.0, &url_label, watch, eff_mode),
                 "queue": queued,
                 "last": prev_last.clone()
             }));
@@ -1570,7 +1690,7 @@ fn handle_request(
                 },
                 &|stage, p| {
                     write_state_throttled(&serde_json::json!({
-                        "running": { "name": file_label, "stage": stage, "pct": p.clamp(0.0, 1.0) },
+                        "running": running_payload(&file_label, stage, p.clamp(0.0, 1.0), &url_label, watch, eff_mode),
                         "queue": queued,
                         "last": prev_last.clone()
                     }));
@@ -2975,6 +3095,9 @@ mod tests {
 
     /// إشارة «لا وحدات قادمة» تأتي من علم اكتمال المهمّة في الحالة —
     /// غيابُ `last` (أثناء التشغيل) أو غيابُ الحقل (حالات أقدم) ⇒ غير مكتملة.
+    /// **ج-٣-تحوّل**: والمهمّة الجارية نفسها تكفي — بعد ج-٥ يُحافَظ على `last`
+    /// المكتمل السابق أثناء المهمة، فكان الاكتمال القديم يُقرأ اكتمالاً
+    /// للمهمّة الجارية فيقتل مضخّة الوحدات على بابها.
     #[test]
     fn run_done_reads_the_completion_flag_from_state() {
         assert!(
@@ -2991,6 +3114,101 @@ mod tests {
         assert!(state_run_done(
             &serde_json::json!({ "last": { "page_audio_done": true } })
         ));
+        // ج-٣-تحوّل: مهمّة جارية (ولو بحقل `running` محفوظ كموضوع فارغ {} كما
+        // تكتبه المواضع القديمة) ⇒ الوحدات ما تزال تُنتَج ⇒ غير مكتملة —
+        // حتى مع `last` مكتمل محفوظ من الإكمال السابق (ج-٥).
+        assert!(
+            !state_run_done(&serde_json::json!({
+                "running": { "name": "u", "stage": "separate", "pct": 0.5 },
+                "last": { "page_audio_done": true, "ok": true }
+            })),
+            "مهمّة جارية مع last مكتمل محفوظ ⇒ الوحدات ما تزال تُنتَج"
+        );
+        assert!(
+            !state_run_done(&serde_json::json!({
+                "running": {},
+                "last": { "page_audio_done": true }
+            })),
+            "حتى running كائن فارغ (لا null) يعني مهمّة قائمة"
+        );
+        assert!(state_run_done(&serde_json::json!({
+            "running": null,
+            "last": { "page_audio_done": true }
+        }),));
+    }
+
+    /// **ج-٣-تحوّل**: حِمل `running` يحمل هوية الطلب (`url`) ووجهته (`watch`)
+    /// ووضعه (`mode`) — هي ما تقرأه الصفحة لتفتح باب المشاهدة أثناء أول
+    /// معالجة (`running.name` يتغيّر لاسم الملف بعد التنزيل فلا يصلح للمطابقة).
+    #[test]
+    fn running_payload_carries_the_request_identity() {
+        let v = running_payload(
+            "f.mp3",
+            "separate",
+            0.25,
+            "https://youtu.be/xyz",
+            true,
+            Mode::Song,
+        );
+        assert_eq!(v["name"], "f.mp3");
+        assert_eq!(v["stage"], "separate");
+        assert_eq!(v["pct"], 0.25);
+        assert_eq!(v["url"], "https://youtu.be/xyz", "عنوان الطلب كما وصل");
+        assert_eq!(v["watch"], true);
+        assert_eq!(v["mode"], "song", "الوضع الفعّال مسلسل snake_case");
+        let clip = running_payload(
+            "f.mp3",
+            "normalize",
+            0.0,
+            "https://youtu.be/xyz",
+            true,
+            Mode::Clip,
+        );
+        assert_eq!(clip["mode"], "clip");
+        assert_eq!(clip["watch"], true);
+    }
+
+    /// **§٢-١**: مذكرة سجل الصفحة ⇒ مستوى معروف ورسالة مقصوصة — والفارغة
+    /// لا ملفاً لها (المضيف يردّ bad_input).
+    #[test]
+    fn log_note_clamps_level_and_length() {
+        let ok = log_note_of(
+            &serde_json::json!({ "type": "log", "level": "warn", "message": "سطر تشخيص" }),
+        )
+        .expect("مذكرة سليمة");
+        assert_eq!(ok, ("warn".into(), "سطر تشخيص".into()));
+        let def = log_note_of(&serde_json::json!({ "type": "log", "message": "x" }))
+            .expect("غياب المستوى ⇒ info");
+        assert_eq!(def.0, "info");
+        let weird =
+            log_note_of(&serde_json::json!({ "type": "log", "level": "alert", "message": "y" }))
+                .expect("مستوى غريب ⇒ info لا رفض");
+        assert_eq!(weird.0, "info");
+        let long: String = "أ".repeat(LOG_NOTE_MAX_CHARS + 500);
+        let cut = log_note_of(&serde_json::json!({ "type": "log", "message": long }))
+            .expect("الرسالة الطويلة تُقص لا تُرفض");
+        assert_eq!(cut.1.chars().count(), LOG_NOTE_MAX_CHARS);
+        assert!(log_note_of(&serde_json::json!({ "type": "log", "message": "   " })).is_none());
+        assert!(log_note_of(&serde_json::json!({ "type": "log" })).is_none());
+    }
+
+    /// **§٢-١**: ملف طلب من نوع `log` يُستهلك دائماً (لا يدور في المسح خمسة
+    /// ثوانٍ) — والمذكرة الفارغة تُستهلك كذلك بلا أثر.
+    #[test]
+    fn a_log_request_file_is_consumed_not_looped() {
+        let _guard = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("logreq");
+        let (ctx, _pending) = ctx_with();
+        let p1 = write_req(
+            "req_log1.json",
+            r#"{"type":"log","level":"info","message":"[watch] unit 3 served"}"#,
+        );
+        dispatch_file(&p1, &ctx);
+        assert!(!p1.exists(), "مذكرة السجل تُستهلك كأي طلب");
+        let p2 = write_req("req_log2.json", r#"{"type":"log","message":""}"#);
+        dispatch_file(&p2, &ctx);
+        assert!(!p2.exists(), "المذكرة الفارغة تُستهلك كذلك (لا دوران)");
+        teardown(&base);
     }
 
     /// طلبُ الأولوية يُقرأ من الحالة كما وصل (واحد-أساس) — والغياب وحالات

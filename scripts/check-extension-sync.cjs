@@ -149,6 +149,10 @@ const CT_ALLOWED = [
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // ج-٣-تحوّل (0.3.0): حالة «بلا فلترة» تفكّ الكتم، والتبديل يعيده — كتابتا
+  // الآلة (enterUnfiltered ومحور التبديل في machineTick) داخل جسم startWatch.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'false', ctx: 'async function startWatch()' },
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'w.prevMuted', ctx: 'function stopWatch(' },
@@ -934,7 +938,10 @@ const vWrites = rateWrites(src, 'video');
 const aWrites = rateWrites(src, 'audio');
 ok(`إسنادات video.playbackRate = ${vWrites.length}: 1× (تثبيت) · w.prevRate (استعادة) · معدّل القرار — وجميعها (${vWrites.join(' · ')})`, vRateOk(src));
 ok(`إسنادات audio.playbackRate = ${aWrites.length} وكلها 1 حصراً (${aWrites.join(' · ')})`, aRateOk(src));
-const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release'];
+// ج-٣-تحوّل (0.3.0): موضع سحب سادس — محور تبديل الآلة (`sw-switch`): الإرساء
+// على الموضع المعيَّن بـallowBack=true (الموضع هو المرجع عند التحوّل من صوت
+// أصلي إلى مفلتر، وقد يحتاج تصحيحاً للخلف بجزء من الثانية).
+const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release', 'sw-switch'];
 const backSitesOf = (text) => {
   const re = /setAudioTime\('([a-z-]+)',[^;]*?(true|false)\)/g;
   const out = [];
@@ -944,7 +951,7 @@ const backSitesOf = (text) => {
 };
 const backOk = (text) => backSitesOf(text).join('|') === [...WANT_BACK].sort().join('|');
 ok(`مواضع السحب للخلف = المواضع المسموحة في §٥ حصراً (${backSitesOf(src).join(' · ')})`, backOk(src));
-ok('ومواضع setAudioTime = 7 كلها بأعلامها المعروفة', (src.match(/setAudioTime\(/g) || []).length === 7);
+ok('ومواضع setAudioTime = 8 كلها بأعلامها المعروفة (٧ القائمة + sw-switch لج-٣-تحوّل)', (src.match(/setAudioTime\(/g) || []).length === 8);
 ok('وpace-release بـallowBack=true حصراً', /setAudioTime\('pace-release', audioPos\(\), true\)/.test(exitB));
 
 // ── القيم المشتقّة المشحونة: قِيست في الملف لا في التعليق ولا في صيغة أُخرى ────────────
@@ -974,7 +981,7 @@ ok('و`expect` و`lead` لا يُعاد إسنادهما بعد تعريفهما
 // أعلام النداء في الملف كلّه: القيمة الحرفية `true`/`false` للوسيط الثالث — لا تعبير.
 const backFlagForms = (src.match(/setAudioTime\('[a-z-]+',[^;]*?(true|false)\)/g) || []).map((s) => s.replace(/\s+/g, ' '));
 ok(`أعلام السماح كلها قيم حرفية true/false (وجد ${backFlagForms.length} نداءً، ولا تعبير محسوب)`,
-  backFlagForms.length === 7 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
+  backFlagForms.length === 8 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
 
 console.log('\n=== ٢٥) اختبارات سلبية للتسريع: كل مُفسَد يجب أن يُسقط حارسه ===');
 const paceMuts = [
@@ -1248,9 +1255,18 @@ const WANT_RETURNS = {
     'if (!WATCH) return;',
     'if (w.pace) return;',
   ],
+  // ج-٣-تحوّل (0.3.0): كتلة آلة المواضع غير المفلترة — نبضة 250ms تنفّذ القرار
+  // النقي (switchDecide) وتسجّل كل انتقال في السجل المرئي. خروجها المبكر واحد،
+  // وباقي بوّابتها سلسلة if/else-if بلا return — تثبت نصّاً كأي كتلة مزامنة.
+  machineTick: [
+    'if (!WATCH || !w.firstRun || !inc) return;',
+  ],
 };
-const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift: 'نبضة الانحراف', driftBeforeHeld: 'النبضة قبل فرع held-release' };
-const WANT_SYNC_CALLEES = ['audioPos', 'clearTimeout', 'gapTick', 'isGap', 'nextGapStart', 'overlayEval', 'paceEnter', 'paceExit', 'pacePlan', 'reanchorAudio', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف
+const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift: 'نبضة الانحراف', driftBeforeHeld: 'النبضة قبل فرع held-release', machineTick: 'آلة ج-٣-تحوّل' };
+// ج-٣-تحوّل: نداءات كتلة الآلة تُدرج وعياً — القرار النقي (switchDecide) والجاهزية
+// (bufferedCovers) وطبقة الانتقال (overlayForPosition/removeOverlay) وقناة السجل
+// (hlLog/fill/t) والتشغيل المحصون (playMedia) مع الباقي القائم.
+const WANT_SYNC_CALLEES = ['audioPos', 'bufferedCovers', 'clearTimeout', 'fill', 'gapTick', 'hlLog', 'isGap', 'nextGapStart', 'overlayEval', 'overlayForPosition', 'paceEnter', 'paceExit', 'pacePlan', 'playMedia', 'reanchorAudio', 'removeOverlay', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'switchDecide', 't', 'toast', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف · كتلة الآلة: ج-٣-تحوّل (0.3.0) — والتوست إعلامُ انتقال التبديل
 const RESERVED_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function', 'new', 'do', 'else', 'in', 'of', 'await', 'yield', 'void', 'delete', 'instanceof', 'case', 'super', 'this']);
 const SYNC_PATH_OPENERS = [
   'const gapTick = (boundary, landing) =>', 'const armGapJump = () =>', 'w.drift = setInterval(',
@@ -1258,7 +1274,7 @@ const SYNC_PATH_OPENERS = [
   'const paceReject = () =>', 'const stallRelease = () =>', 'const stallHold = () =>', 'const kickAudio = () =>',
   'const setAudioTime = (site, want, allowBack) =>',
 ];
-const SYNC_BLOCK_OPENER = { gapTick: 'const gapTick = (boundary, landing) =>', armGapJump: 'const armGapJump = () =>', drift: 'w.drift = setInterval(', paceExit: 'const paceExit = (why) =>', paceEnter: 'const paceEnter = (boundary, landing, rate) =>' };
+const SYNC_BLOCK_OPENER = { gapTick: 'const gapTick = (boundary, landing) =>', armGapJump: 'const armGapJump = () =>', drift: 'w.drift = setInterval(', paceExit: 'const paceExit = (why) =>', paceEnter: 'const paceEnter = (boundary, landing, rate) =>', machineTick: 'const machineTick = () =>' };
 /** كتل مسار المزامنة من نصّ (يُجرَّد داخلها؛ الإزاحات محفوظة فيبقى extractBlock صالحاً). */
 const syncBlocks = (text) => {
   const txt = stripLiterals(text);
@@ -1266,11 +1282,13 @@ const syncBlocks = (text) => {
   const a = extractBlock(txt, SYNC_BLOCK_OPENER.armGapJump);
   const d = extractBlock(txt, SYNC_BLOCK_OPENER.drift);
   const driftBody = d ? d.body : null;
+  const mch = extractBlock(txt, SYNC_BLOCK_OPENER.machineTick);
   return {
     gapTick: g ? g.body : null,
     armGapJump: a ? a.body : null,
     drift: driftBody,
     driftBeforeHeld: driftBody ? driftBody.slice(0, driftBody.indexOf('if (w.held && !video.paused) {')) : null,
+    machineTick: mch ? mch.body : null,
   };
 };
 /** صيغ الخروج المبكر نصّاً: كل سطر يحمل `return` بصيغته المطبَّعة (مسافات مطبَّعة). */
@@ -1323,8 +1341,8 @@ const WANT_CONDITIONS = {
   ],
   drift: [
     '!WATCH',
-    'inc', // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاق الإنتاج يُخفيها بلا حدث بحث
-    'video.muted === false',
+    'inc && !w.firstRun', // ج-٢ (0.3.0) + ج-٣-تحوّل: نبضة الطبقة لجلسات الخريطة وحدها — أول المعالجة لطبقتها الآلة
+    "w.swState !== 'unfiltered' && video.muted === false", // ج-٣-تحوّل (§٢-2): تثبيت الكتم معلَّق في حالة بلا فلترة
     'w.pace',
     'w.held && !video.paused',
     'audio.paused',
@@ -1334,6 +1352,18 @@ const WANT_CONDITIONS = {
     'lead > 0.35',
     'confirmed',
     'lead < -0.35',
+  ],
+  // ج-٣-تحوّل (0.3.0): شروط كتلة الآلة كلها نصّاً — بوّابة القرار النقي ثم
+  // سلسلة if/else-if على الفعل، وبوّابتا التشغيل المحصون، وبوّابة إكراه الافتراضي.
+  machineTick: [
+    '!WATCH || !w.firstRun || !inc',
+    "d.action === 'pause'",
+    '!video.paused',
+    "d.action === 'resume'",
+    '!w.swUserPause && video.paused',
+    "d.action === 'switch'",
+    '!video.paused',
+    "d.action === 'none' && w.swState === 'paused' && !video.paused",
   ],
 };
 const parenEndAt = (text, open) => {
@@ -1406,7 +1436,7 @@ ok(`لا دالة ثابتة الإرجاع (return true/false وحدها) تُ�
 ok(`ولا دالة ثابتة الإرجاع في الملف المشحون أصلاً (المقيس الآن: ${crAll.length})`, crAll.length === 0, crAll.join(' · '));
 const syncCallees = (text) => {
   const b = syncBlocks(text);
-  const body = [b.gapTick, b.armGapJump, b.drift].join('\n');
+  const body = [b.gapTick, b.armGapJump, b.drift, b.machineTick].join('\n');
   const out = new Set();
   const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
@@ -1591,9 +1621,13 @@ const SCHED_NAMES = ['setInterval', 'setTimeout', 'requestAnimationFrame', 'setI
 const COUNT_WANT = {
   // on 11→12: ج-٣ (0.3.0) — معالج القفز الثاني على `seeking` في وضع الوحدات
   // (وعي القفز: موضع لا يغطيه المخزن ⇒ seekServe فورية من القرص).
-  setInterval: 5, setTimeout: 10, on: 12, addEventListener: 18,
+  // setInterval 5→6 وtimerProps 6→7: ج-٣-تحوّل (0.3.0) — نبضة آلة المواضع
+  // غير المفلترة كل 250ms (w.swTimer = setInterval(machineTick, 250)) — كل
+  // انتقال فيها مُسجَّل في السجل المرئي والقرار نقّي مُفسَّد.
+  // addEventListener 18→19: زرّ «أكمل دون فلترة» على طبقة الانتظار (§٢-2).
+  setInterval: 6, setTimeout: 10, on: 12, addEventListener: 19,
   requestAnimationFrame: 0, setImmediate: 0, queueMicrotask: 0,
-  propHandlers: 0, timerProps: 6,
+  propHandlers: 0, timerProps: 7,
 };
 const countScan = (text) => {
   const txt = stripLiterals(text);
@@ -1858,7 +1892,7 @@ const CONST_FALSE_RE = /\bif\s*\(\s*(?:false|0|null|undefined|''|""|!\s*(?:true|
 const constFalseHits = (text) => (stripComments(text).match(CONST_FALSE_RE) || []);
 ok(`لا شرط ثابت كاذب في الملف المشحون: if (false) · if (0) · if (null) · if (undefined) · if (!true) · if ('') (وجد ${constFalseHits(src).length})`,
   constFalseHits(src).length === 0, constFalseHits(src).join(' · '));
-const W_STATE_PROPS = ['audio', 'drift', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'tracePulse', 'url', 'video'];
+const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swState', 'swTimer', 'swUserPause', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة
 const wPropsOf = (text) => {
   const out = new Set();
   const re = /\bw\.([A-Za-z_$][\w$]*)/g;
@@ -1897,7 +1931,9 @@ ok(`ولا وصول محسوب إلى w: w[…] بمفتاح غير حرفي (و
   computedWKeys(src).length === 0, computedWKeys(src).join(' · '));
 // H3: `kept` مُعطى من مسار المعالجة (`LAST.kept`) ولا يُظلَّل — تظليله بمصفوفة فارغة كان
 // يُعطّل التسريع **صامتاً** (كل فجوة تُقرأ «لا مقاطع محفوظة» ⇒ cut دائماً).
-const KEPT_BINDING = 'const kept = LAST.kept;';
+// **ج-٣-تحوّل (0.3.0)**: الصيغة صارت بشرط — جلسة أول معالجة (بلا LAST) خريطتها
+// **هوية بالتصميم** (§٣-2)، وجلسة ذات خريطة تأخذ `LAST.kept` كما كان حرفياً.
+const KEPT_BINDING = "const kept = (LAST && Array.isArray(LAST.kept)) ? LAST.kept : [];";
 const keptBindings = (text) => (stripLiterals(text).match(/(?:const|let|var)\s+kept\b/g) || []);
 const keptParamsInStartWatch = (text) => {
   const b = extractBlock(stripLiterals(text), 'async function startWatch()');

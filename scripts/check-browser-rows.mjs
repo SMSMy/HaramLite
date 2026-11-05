@@ -1267,9 +1267,13 @@ async function measureSongClip(src, r, bridge) {
   const modeFieldHits = liveRefs(/last\.mode|last\['mode'\]/g);
 
   // مصدر خريطة الصفحة في content.js: تعريف واحد، ومن `LAST.kept` لا من خريطة أخرى.
+  // **ج-٣-تحوّل (0.3.0)**: الصيغة صارت بشرط — جلسة أول معالجة (بلا LAST) خريطتها
+  // **هوية بالتصميم** (باب ج-٣-تحوّل: وحدات الخط الكامل بلا قصّ حتى الاكتمال)،
+  // وجلسة ذات خريطة تأخذ `LAST.kept` كما هو حرفياً — فالمصدر يبقى LAST وحده.
   const live = stripComments(src.contentJs);
   const keptBindings = (live.match(/(?:const|let|var)\s+kept\b/g) || []).length;
-  const keptFromLast = live.includes('const kept = LAST.kept;');
+  const KEPT_FROM_LAST = 'const kept = (LAST && Array.isArray(LAST.kept)) ? LAST.kept : [];';
+  const keptFromLast = live.includes(KEPT_FROM_LAST);
 
   // عقد الجسر: ما طُبع فعلاً من الاختبارين المُشغَّلين.
   const wire = bridge.lines ? bridge.lines.wire : null;
@@ -1317,7 +1321,7 @@ async function measureSongClip(src, r, bridge) {
     `عبر: ${JSON.stringify(withMode.map((f) => f.mode))}`);
   r.ok('وما سواهما لا يعبر: وضع مُفسَد ووضع غائب ⇒ بلا حقل mode (فالتطبيق يحتفظ بإعداده)',
     reward.modesRejected === 2, JSON.stringify(forward.map((f) => `${f.label}:${f.mode}`)));
-  r.ok('خريطة الصفحة في content.js تُعرَّف مرة واحدة ومن `LAST.kept`',
+  r.ok('خريطة الصفحة في content.js تُعرَّف مرة واحدة ومن `LAST.kept` (بشرط ج-٣-تحوّل لأول معالجة)',
     keptBindings === 1 && keptFromLast, `تعريفات=${keptBindings} · من LAST=${keptFromLast}`);
 
   // ── عقد الجسر (`mode` و`page_kept`) ───────────────────────────────────────

@@ -21,6 +21,29 @@
  *      والثبات على المقطع نفسه لا يعيد البناء، **واللحاق يُزيل** (كانت
  *      الإزالة معلّقة على حدث بحث لاحق لا يأتي — العطل الميداني 2026-10-07)،
  *      وتغيّر المقطع يعيد البناء برقمه الجديد.
+ *   ⑪ **آلة ج-٣-تحوّل (0.3.0)**: `switchDecide` نقية — جدول الدول الثلاث
+ *      كاملاً: مفلتر+غير جاهز ⇒ **إيقاف افتراضي** (§٢-3 المالك: إيقاف لا
+ *      استمرار صامت)، متوقف+جاهز ⇒ **استئناف تلقائي**، بلا-فلترة+جاهز ⇒
+ *      **تبديل فوري إلى الفلترة** (§٢-2)، وكل حالة قارّة تبقى على حالها.
+ *   ⑫ **الجاهزية**: `bufferedCovers` نقية — المخزن يغطي الموضع بهامش تشغيل
+ *      آمن (50ms قبل حدّ النطاق — التسليم عند الحدّ نفسه كان يتهيأ)، والفجوة
+ *      بين النطاقات والمخزن الفارغ ليستا تغطية — **لا تسليم قبل ما يُسمَع
+ *      بلا فرقعة** (تصميم §٣-3).
+ *   ⑬ **باب الجلسة**: `gateOpen` نقية — مهمّة وحدات لهذه الصفحة وحدها تفتح
+ *      (`watch && mode=="song"` = شرط إنتاج الوحدات نفسه في `bridge.rs`،
+ *      و`running.url` يطابق الصفحة بـsameVideo) — فلا جلسة ميتة لمهمّة
+ *      `clip` (بلا وحدات عمداً — م٦-ب) ولا لمهمّة حفظ ولا لفيديو آخر.
+ *   ⑭ **سلوك الآلة على جلسة حقيقية (jsdom)**: الباب يفتح بلا خريطة (`running`
+ *      يطابق الصفحة) ⇒ جلسة وضع-وحدات تنتظر أول وحدة؛ الموضع غير المغطى ⇒
+ *      **إيقاف + طبقة بزرّين** («اجعل الأولوية» القائم و«أكمل دون فلترة»
+ *      الجديد)؛ الزرّ ⇒ **فك الكتم**؛ جاهزية الموضع ⇒ **تبديل فوري** (كتم
+ *      + صوت مفلتر على الموضع نفسه). وكل انتقال يُرسل سطر **سجل مرئي**
+ *      (`log` عبر الجسر — §٢-1: لا صمت تشخيصياً بعد اليوم).
+ *
+ * **والبوابات الرستية لهذه الوحدة**: `running.url/watch/mode` في حالة الجسر
+ * (تطابق الصفحة وشرط الوحدات) — و`state_run_done` واعية بالمهمّة الجارية
+ * (بعد ج-٥ كان اكتمالُ `last` المحفوظ يُقرأ اكتمالاً للمهمّة الجارية فيقتل
+ * مضخّة الوحدات على بابها) — و`dispatch_file` يستقبل مذكرات السجل.
  *
  * **ما لا يقيسه (بصراحة)**: لا متصفحاً حقيقياً ولا يوتيوباً حقيقياً؛ ولا تشغيل
  * المزامنة الكاملة (`startWatch`) على ملف نامٍ — مسار `mse` **ساكن** حتى يُشحن
@@ -28,8 +51,10 @@
  * المالك. وخطّاف `seeking` داخل `startWatch` يقاس بالبنية (عدّاد `on(` في
  * `check-extension-sync`) لا بسلوك هنا.
  *
- * **ومُفسِداته** في `check-extension-mutants.cjs` (عائلة «الدفعة ب»): الكسر
- * المبكر المعاد · الإلحاق المعكوس · برميز أولوية محرَّف.
+ * **ومُفسِداته** (selfcheck أدناه — عائلة «الدفعة ب» وما بعدها): الكسر المبكر
+ * المعاد · الإلحاق المعكوس · برميز أولوية محرَّف · مرساة مشتقّة · سباق الإقلاع
+ * · اللحاق لا يُخفي · القفز للخلف لا تُخدَم · **ج-٣-تحوّل: الإيقاف الافتراضي
+ * مُزال (م8) · الاستئناف مُزال (م9) · التبديل مُزال (م10)**.
  */
 const fs = require('fs');
 const path = require('path');
@@ -135,6 +160,11 @@ async function makeWindow({ responder, withMSE, src }) {
     },
   };
   if (withMSE) w.MediaSource = FakeMS;
+  // jsdom لا ينفّذ play إطلاقاً ويُعيد undefined — والمسارات المشحونة تعتمد
+  // الوعد (kickAudio → `audio.play().then`) فيرمي TypeError ويُسقط القياس.
+  // كروم يعيد وعداً دوماً ⇒ الوعد المُحلَّل هنا أقرب الواقع. (paused يبقى
+  // ثابتاً — القياس لا يعتمده، والدلالة على الكتم والحالة.)
+  w.HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };
   // jsdom لا ينفّذ createObjectURL — يُستبدل بمُلتقِط يسجّل حجم Blob.
   const blobs = [];
   w.URL.createObjectURL = (blob) => { blobs.push(blob); return 'blob:fake-' + blobs.length; };
@@ -235,13 +265,40 @@ const MUTANTS_B = [
       const U = hl(w2).UNIT_SECS;
       return !(A.some((a) => a.ts === 0)); // المُفسَد: مرسى الوحدة 1 غائب
     }],
+  // ── ج-٣-تحوّل (0.3.0): مُفسِّد دول الآلة الثلاث — كلٌّ يُسقط ضابط ⑪ ──────
+  ['م8: الإيقاف الافتراضي مُزال (§٢-3 — استمرار صامت على موضع غير مفلتر)',
+    (s2) => MUST_CHANGE(s2,
+      "    return covered\n      ? { next: 'filtered', action: 'none' }\n      : { next: 'paused', action: 'pause' };",
+      "    return covered\n      ? { next: 'filtered', action: 'none' }\n      : { next: 'filtered', action: 'none' }; // مُفسَد: لا إيقاف افتراضي"),
+    async (w2) => {
+      const D = hl(w2).switchDecide;
+      const r = D('filtered', false);
+      return !!r && r.action !== 'pause';
+    }],
+  ['م9: الاستئناف التلقائي مُزال (المتوقف لا يستأنف عند الجاهزية)',
+    (s2) => MUST_CHANGE(s2,
+      "    if (state === 'paused') {\n      return covered\n        ? { next: 'filtered', action: 'resume' }\n        : { next: 'paused', action: 'none' };\n    }",
+      "    if (state === 'paused') {\n      return { next: 'paused', action: 'none' }; // مُفسَد: لا استئناف\n    }"),
+    async (w2) => {
+      const D = hl(w2).switchDecide;
+      const r = D('paused', true);
+      return !!r && r.action !== 'resume';
+    }],
+  ['م10: التبديل التلقائي مُزال (بلا فلترة إلى الأبد — §٢-2 يسقط)',
+    (s2) => MUST_CHANGE(s2,
+      "    if (state === 'unfiltered') {\n      return covered\n        ? { next: 'filtered', action: 'switch' }\n        : { next: 'unfiltered', action: 'none' };\n    }",
+      "    if (state === 'unfiltered') {\n      return { next: 'unfiltered', action: 'none' }; // مُفسَد: لا تبديل\n    }"),
+    async (w2) => {
+      const D = hl(w2).switchDecide;
+      const r = D('unfiltered', true);
+      return !!r && r.action !== 'switch';
+    }],
 ];
 
 async function selfcheck() {
   let caught = 0;
   for (const [label, mutate, expectFall] of MUTANTS_B) {
     const mutated = mutate(CONTENT);
-    let unitsQueries = 0;
     let statusCalls = 0;
     const { w: w2, sent: sent2, blobs: blobs2 } = await makeWindow({ responder: async (m) => {
       if (m.type === 'status') {
@@ -251,11 +308,14 @@ async function selfcheck() {
         return { ok: true, state: { last: { ok: true, url: 'https://www.youtube.com/watch?v=abc', seconds: 10, kept: [] } } };
       }
       if (m.type === 'page_units') {
-        unitsQueries += 1;
+        // **مهمّة مكتملة** (runDone صادق من أول استطلاع): سيناريو م5 — مهمّة
+        // الفيديو اكتملت والنجدة الوحيدة **إعادة فحص الحال عند النقر**. (ولا
+        // وحدات «جاهزة وغير مكتملة» هنا: مع باب ج-٣-تحوّل كانت تفتح جلسة
+        // وضع-وحدات وتُخفي ثقب م5 — جلسة صحيحة تسلك طريقاً آخر.)
         return { ok: true, units: [
           { k: 1, total: 2, done: true },
           { k: 2, total: 2, done: true },
-        ], runDone: unitsQueries > 2 };
+        ], runDone: true };
       }
       if (m.type === 'page_unit') {
         return { ok: true, unit: { k: m.k, total: 2, offset: m.offset, data: m.offset > 0 ? '' : hex([0xA0 + m.k, 0x0B + m.k]), done: m.offset > 0 } };
@@ -530,6 +590,142 @@ async function main() {
       clickErr === null && blobs.length === 1 && !toastTxt.includes('Build the map first') && !toastTxt.includes('ابنِ الخريطة'),
       JSON.stringify({ samples, err: clickErr && clickErr.message }));
     w.close();
+  }
+
+  /* ⑪ آلة ج-٣-تحوّل: القرار النقي — جدول الدول الثلاث كاملاً (لكل فرع مُفسِّد:
+     م8 الإيقاف · م9 الاستئناف · م10 التبديل). */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true, state: { last: null } }) });
+    const D = hl(w).switchDecide;
+    const r1 = D('filtered', false);
+    report('⑪ مفلتر + موضع غير جاهز ⇒ إيقاف افتراضي (§٢-3)',
+      !!r1 && r1.next === 'paused' && r1.action === 'pause', JSON.stringify(r1));
+    const r2 = D('filtered', true);
+    report('⑪ مفلتر + جاهز ⇒ لا انتقال',
+      !!r2 && r2.next === 'filtered' && r2.action === 'none', JSON.stringify(r2));
+    const r3 = D('paused', false);
+    report('⑪ متوقف + غير جاهز ⇒ يبقى متوقفاً',
+      !!r3 && r3.next === 'paused' && r3.action === 'none', JSON.stringify(r3));
+    const r4 = D('paused', true);
+    report('⑪ متوقف + جاهز ⇒ استئناف تلقائي (§٣-3)',
+      !!r4 && r4.next === 'filtered' && r4.action === 'resume', JSON.stringify(r4));
+    const r5 = D('unfiltered', false);
+    report('⑪ بلا فلترة + غير جاهز ⇒ يبقى أصلياً',
+      !!r5 && r5.next === 'unfiltered' && r5.action === 'none', JSON.stringify(r5));
+    const r6 = D('unfiltered', true);
+    report('⑪ بلا فلترة + جاهز ⇒ تبديل فوري إلى الفلترة (§٢-2)',
+      !!r6 && r6.next === 'filtered' && r6.action === 'switch', JSON.stringify(r6));
+    w.close();
+  }
+
+  /* ⑫ الجاهزية (نقية): المخزن يغطي الموضع بهامش تشغيل آمن — لا تسليم عند
+     الحدّ نفسه (تهيّؤ فوري) ولا داخل فجوة بين نطاقات. */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true, state: { last: null } }) });
+    const C = hl(w).bufferedCovers;
+    const R = (ranges) => ({ length: ranges.length, start: (i) => ranges[i][0], end: (i) => ranges[i][1] });
+    report('⑫ نطاق يغطي الموضع ⇒ صحيح', C(R([[0, 10]]), 5) === true);
+    report('⑫ حدّ النطاق نفسه ليس تغطية (هامش 50ms)',
+      C(R([[0, 10]]), 10) === false && C(R([[0, 10]]), 9.9) === true);
+    report('⑫ بداية النطاق تُغطى بالتسامح', C(R([[5, 10]]), 4.98) === true);
+    report('⑫ فجوة بين النطاقات ⇒ غير مغطى', C(R([[0, 2], [8, 10]]), 5) === false);
+    report('⑫ مخزن فارغ ⇒ غير مغطى', C({ length: 0, start: () => 0, end: () => 0 }, 0) === false);
+    w.close();
+  }
+
+  /* ⑬ باب الجلسة (نقية): مهمّة وحدات لهذه الصفحة وحدها تفتح. */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true }) });
+    const G = hl(w).gateOpen;
+    const run = (over) => Object.assign(
+      { url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'song', stage: 'separate', pct: 0.4 },
+      over
+    );
+    report('⑬ مهمّة مشاهدة-أغنية لنفس الفيديو ⇒ الباب مفتوح',
+      G(run({}), 'https://www.youtube.com/watch?v=abc&list=x') === true,
+      JSON.stringify(G(run({}), 'https://www.youtube.com/watch?v=abc&list=x')));
+    report('⑬ مهمّة clip ⇒ مغلق (بلا وحدات عمداً — م٦-ب)',
+      G(run({ mode: 'clip' }), 'https://www.youtube.com/watch?v=abc') === false);
+    report('⑬ مهمّة حفظ (watch:false) ⇒ مغلق',
+      G(run({ watch: false }), 'https://www.youtube.com/watch?v=abc') === false);
+    report('⑬ فيديو آخر ⇒ مغلق (sameVideo حارس)',
+      G(run({ url: 'https://www.youtube.com/watch?v=other' }), 'https://www.youtube.com/watch?v=abc') === false);
+    report('⑬ لا مهمّة جارية ⇒ مغلق',
+      G(null, 'https://www.youtube.com/watch?v=abc') === false);
+    w.close();
+  }
+
+  /* ⑭ سلوك الآلة على جلسة حقيقية (jsdom): الباب يفتح بلا خريطة ⇒ الجلسة تنتظر
+     أول وحدة؛ الموضع غير المغطى ⇒ إيقاف + طبقة بزرّين؛ الزرّ ⇒ فك الكتم؛
+     جاهزية الموضع ⇒ تبديل فوري (كتم + إقلاع المفلتر). وكل انتقال يُرسل سطر
+     سجل مرئي (`log` عبر الجسر — §٢-1). */
+  {
+    const responder = async (m) => {
+      if (m.type === 'status') {
+        return { ok: true, state: { last: null, running: {
+          name: 'https://www.youtube.com/watch?v=abc',
+          url: 'https://www.youtube.com/watch?v=abc',
+          stage: 'separate', pct: 0.4, watch: true, mode: 'song',
+        } } };
+      }
+      if (m.type === 'page_units') return { ok: true, units: [], runDone: false };
+      return { ok: true };
+    };
+    const { w, sent } = await makeWindow({ responder, withMSE: true });
+    hl(w).FETCH_LIMITS.ms = 1;
+    hl(w).FETCH_LIMITS.polls = 500;
+    // `new Audio()` لا يُلحق بالمستند ⇒ يُعترض الباني ليلتقط العنصر (جلسة ⑭
+    // تحتاج إطلاق loadedmetadata يدوياً وحقن buffered مصنوعاً عند الجاهزية).
+    // **ولا يُعتمد على paused في القياس**: jsdom لا ينفّذ play/pause إطلاقاً
+    // (paused ثابت) — فالدلالة على الكتم والحالة (sw) وكليهما حقيقيان.
+    const RealAudio = w.Audio;
+    const audios = [];
+    w.Audio = class extends RealAudio { constructor(...a) { super(...a); audios.push(this); } };
+    // الحقن على مهلها — أول دورة حقن بعد ثانية (نمط ⑧ نفسه).
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(200); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (!btn) {
+      report('⑭ الباب يفتح جلسة وضع-وحدات بلا خريطة، والآلة تدير المواضع غير المفلترة', false, 'الزرّ لم يُحقَن');
+      w.close();
+    } else {
+      btn.click();
+      await sleep(60);
+      if (MS_LOG[0]) MS_LOG[0]._fire('sourceopen');   // مدة MSE تُضبط ⇒ loadedmetadata يدوياً
+      await sleep(30);
+      if (audios[0]) audios[0].dispatchEvent(new w.Event('loadedmetadata'));
+      await sleep(500);  // الجلسة تُفتح والنبضة الأولى للآلة تجري
+      const lw = (() => { try { return hl(w).liveWatch ? hl(w).liveWatch() : null; } catch { return null; } })();
+      const ov = w.document.getElementById('haramlite-priority-overlay');
+      const ovBtns = ov ? ov.querySelectorAll('button').length : 0;
+      const logMsgs = () => sent.filter((m) => m.type === 'native' && m.message && m.message.type === 'log').length;
+      report('⑭ الباب يفتح جلسة وضع-وحدات بلا خريطة (لا needMap) والموضع غير المغطى يبني الطبقة بزرّين',
+        !!lw && lw.route === 'units' && !!ov && ovBtns === 2 && lw.sw === 'paused',
+        JSON.stringify({ lw: lw && { route: lw.route, sw: lw.sw }, ovBtns }));
+      report('⑭ وكل انتقال يصل سطر سجل مرئي (بداية + إيقاف على الأقل)',
+        logMsgs() >= 2, 'log=' + logMsgs());
+      const btn2 = ov ? [...ov.querySelectorAll('button')].find((b) => b.textContent === 'أكمل دون فلترة' || b.textContent === 'Continue unfiltered') : null;
+      if (btn2) btn2.click();
+      await sleep(400);
+      const lw2 = (() => { try { return hl(w).liveWatch(); } catch { return null; } })();
+      report('⑭ «أكمل دون فلترة» يفكّ الكتم (§٢-2) — الصوت الأصلي مقصود',
+        !!lw2 && lw2.muted === false && lw2.sw === 'unfiltered',
+        JSON.stringify(lw2 && { muted: lw2.muted, sw: lw2.sw }));
+      // جاهزية الموضع: المخزن المصنوع يغطي الموضع 0 ⇒ النبضة التالية تُبدّل.
+      if (audios[0]) {
+        Object.defineProperty(audios[0], 'buffered', {
+          configurable: true,
+          value: { length: 1, start: () => 0, end: () => 10 },
+        });
+      }
+      await sleep(400);
+      const lw3 = (() => { try { return hl(w).liveWatch(); } catch { return null; } })();
+      report('⑭ جاهزية الموضع ⇒ تبديل فوري: كتم + العودة إلى الفلترة (بلا فرقعة — المخزن يغطي)',
+        !!lw3 && lw3.muted === true && lw3.sw === 'filtered',
+        JSON.stringify(lw3 && { muted: lw3.muted, sw: lw3.sw }));
+      report('⑭ وسطر التبديل في السجل المرئي (زمن التبديل مقيس)',
+        logMsgs() >= 4, 'log=' + logMsgs());
+      w.close();
+    }
   }
 
   console.log('');
