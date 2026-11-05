@@ -1984,6 +1984,20 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     audio.playbackRate = 1;
     audio.volume = video.volume;
     WATCH = w;
+    // **سطح التشخيص الحي (0.3.0)**: لقطة قابلة للقياس للجلسة الحية تُقرأ من
+    // سياق السكربت المعزول عبر CDP — تشخيصُ التشغيل بقياسٍ لا بتخمين (شكوى
+    // المالك الحية 2026-11-05: «يقسم ولا يشغل بشكل سريع وبطيء بشكل غريب»).
+    window.__hlIncremental.liveWatch = () => ({
+      videoT: +(video.currentTime || 0).toFixed(2),
+      audioT: +(audio.currentTime || 0).toFixed(2),
+      muted: video.muted,
+      videoPaused: !!video.paused,
+      audioPaused: !!audio.paused,
+      buffered: (() => { try { const b = audio.buffered; const out = []; for (let i = 0; i < b.length; i++) out.push([+b.start(i).toFixed(2), +b.end(i).toFixed(2)]); return out; } catch { return []; } })(),
+      rate: video.playbackRate,
+      route: inc ? (inc.seekServe ? 'units' : 'mse') : 'full',
+      overlay: !!document.getElementById('haramlite-priority-overlay'),
+    });
     w.drift = setInterval(() => {
       if (!WATCH) return;
       // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاقُ الإنتاج يُخفيها كل ثانية
@@ -2150,6 +2164,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     w.pace = null;
     w.selfRate = null;
     if (w.overlayRemove) { try { w.overlayRemove(); } catch { /* gone */ } w.overlayRemove = null; }
+    try { delete window.__hlIncremental.liveWatch; } catch { /* gone */ }
     for (const [el, ev, fn] of w.handlers) {
       try { el.removeEventListener(ev, fn); } catch { /* gone */ }
     }

@@ -93,7 +93,7 @@
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "f08593fa312f3cd1fa4e71a247a2206c441f7fc2f026acca4bfcf080354673e6"
+      "sha256": "6e454ba38b572b46f0c07e5c3dc0432814b035d3d8a22ba76f831a78f102a4ec"
     },
     {
       "path": "browser-extension/popup.js",
@@ -109,7 +109,7 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "09b0ce6a5523b42e1ef894934bcee20023ba60957d3a91768dda46ad2558280c"
+      "sha256": "e1f8388f41443107cd9a05a8a3b19635af5ca2462c8279d60480f4a4c9ab4b10"
     },
     {
       "path": "src-tauri/src/pipeline.rs",
