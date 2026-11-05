@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use notify::Watcher;
+// (استيراد notify::Watcher لم يعد لازماً بعد ب1: نداءات `watch` كلها الآن على
+// كائنات دور `dyn Watcher` ولا تحتاج استيراد الصفة، والاختبار يبني مراقبه
+// على النمط نفسه.)
 
 use crate::pipeline::{Mode, OutKind};
 use crate::settings::Settings;
@@ -1481,38 +1483,70 @@ fn bridge_loop(app: tauri::AppHandle, settings: Arc<Mutex<Settings>>, dir: PathB
     // ── watcher loop: dispatch requests, handle cancel IMMEDIATELY ──
     let (file_tx, file_rx) = mpsc::channel::<PathBuf>();
     let ftx = file_tx.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            if ev.kind.is_create() {
-                for p in ev.paths {
-                    let _ = ftx.send(p);
+    let install = move || {
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                if ev.kind.is_create() {
+                    for p in ev.paths {
+                        let _ = ftx.send(p);
+                    }
                 }
             }
-        }
-    })
-    .ok();
-
-    let dispatch = |path: &Path| dispatch_file(path, &ctx);
-
-    let Some(mut watcher) = watcher else {
-        tracing::error!(target: "bridge", "فشل إنشاء مراقب الطلبات");
-        return;
+        })
+        .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>)
+        .map_err(|e| e.to_string())
     };
-    if watcher
-        .watch(&dir, notify::RecursiveMode::NonRecursive)
-        .is_err()
-    {
-        return;
-    }
+    bridge_watcher_loop(&dir, &ctx, file_rx, install(), Duration::from_secs(5));
+}
+
+/// حلقة التقاط طلبات الجسر — والمراقب **خيط اختباري** (ب1): التثبيت يُمرَّر
+/// نتيجته (`Ok` مراقب حيّ أو `Err` سبب) فتُحقن كلتا العقبتين في القياس.
+///
+/// **ب1 (0.3.0) — والعلة المقيسة**: كان فشلُ إنشاء المراقب أو تسجيله على
+/// مجلد الطلبات يعود من الدالة مبكراً (`return` في الموضعين) — فحلقة
+/// الالتقاط نفسها لا تنشأ والمسح الدوري الخمسي (شبكة الأحداث المفقودة من
+/// نمط OneDrive/مضاد الفيروسات) لا يعمل أبداً ⇒ **كل طلب من المتصفح يُفقد
+/// صامتاً حتى إقلاع تالٍ**. الآن: فشلٌ في المراقب ⇒ تحذير مُسمّى **ودخول
+/// الحلقة** — كل فجوة مهلة هي مسحٌ للمجلد يلتقط ما فات الحدث.
+fn bridge_watcher_loop(
+    dir: &Path,
+    ctx: &DispatchCtx,
+    file_rx: mpsc::Receiver<PathBuf>,
+    install: Result<Box<dyn notify::Watcher + Send>, String>,
+    sweep_every: Duration,
+) {
+    // المراقب الحيّ يُمسَك هنا حتى نهاية الحلقة — عمرُه عمرُ الحلقة، وإسقاطه
+    // في فرع الخطأ كان يُنهي قناة الإشعار صامتاً (حاملُ المرسل الداخلي).
+    let _live_watcher: Option<Box<dyn notify::Watcher + Send>> = match install {
+        Ok(mut watcher) => {
+            if let Err(e) = watcher.watch(dir, notify::RecursiveMode::NonRecursive) {
+                tracing::warn!(
+                    target: "bridge",
+                    "فشل تسجيل مراقبة مجلد الطلبات ({e}) — الالتقاط بالمسح الدوري كل {:?}",
+                    sweep_every
+                );
+            }
+            Some(watcher)
+        }
+        Err(e) => {
+            tracing::warn!(
+                target: "bridge",
+                "فشل إنشاء مراقب الطلبات ({e}) — الالتقاط بالمسح الدوري كل {:?}",
+                sweep_every
+            );
+            None
+        }
+    };
 
     loop {
-        match file_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(p) => dispatch(&p),
+        match file_rx.recv_timeout(sweep_every) {
+            Ok(p) => dispatch_file(&p, ctx),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // safety net for missed events (OneDrive/AV-style drops)
-                if let Ok(entries) = std::fs::read_dir(&dir) {
+                // safety net for missed events (OneDrive/AV-style drops) —
+                // وب1: هو أيضًا شبكة المراقب الفاشل كله.
+                if let Ok(entries) = std::fs::read_dir(dir) {
                     for e in entries.flatten() {
-                        dispatch(&e.path());
+                        dispatch_file(&e.path(), ctx);
                     }
                 }
             }
@@ -2356,6 +2390,96 @@ mod tests {
     }
 
     #[test]
+    /// **ب1 (0.3.0) — شرط القبول حرفياً**: فشلُ إنشاء المراقب (seam: `Err`)
+    /// لا يقتل الالتقاط — الحلقة تدخل والمسح الدوري يلتقط الطلب المكتوب.
+    /// (قبل الإصلاح: `return` مبكّر كان يمنع الحلقة من الوجود أصلاً.)
+    #[test]
+    fn b1_a_failed_watcher_install_still_sweeps_requests() {
+        let dir = std::env::temp_dir().join(format!("hl_b1_install_{}", nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("https://example.invalid/b1a_{}", nanos());
+        let p = dir.join("req_b1a.json");
+        std::fs::write(&p, format!(r#"{{"type":"link","url":"{url}"}}"#)).unwrap();
+
+        let (file_tx, file_rx) = mpsc::channel::<PathBuf>();
+        let (ctx, pending) = ctx_with();
+        let job_rx = ctx.job_rx.clone();
+        let d2 = dir.clone();
+        std::thread::spawn(move || {
+            bridge_watcher_loop(
+                &d2,
+                &ctx,
+                file_rx,
+                Err("injected: no watcher".into()),
+                Duration::from_millis(30),
+            );
+        });
+        // الطلب يُلتقط بالمسح (فجوة 30ms ⇒ أول مسح فوري عمليًا).
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while pending.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            pending.load(Ordering::SeqCst) >= 1,
+            "فشلُ إنشاء المراقب أزال حلقة الالتقاط: الطلب لم يُلتقط بالمسح"
+        );
+        assert!(!p.exists(), "ملف الطلب يُستهلك كما هو");
+        let got = job_rx
+            .lock()
+            .unwrap_or_else(|q| q.into_inner())
+            .try_recv()
+            .expect("المهمّة في الطابور");
+        assert_eq!(got.url, url);
+        drop(file_tx); // ⇒ Disconnect ⇒ الحلقة تخرج والمجلد يُنظَّف
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **ب1 — العقدة الثانية**: مراقبٌ يُنشأ لكن تسجيله على المجلد يفشل
+    /// (seam: `Ok(مراقب)` مع حقن فشل تسجيل عبر مسار غائب لا يمكن مراقبته)
+    /// ⇒ المسح الدوري يغطي كذلك.
+    #[test]
+    fn b1_a_failed_watch_registration_still_sweeps_requests() {
+        let dir = std::env::temp_dir().join(format!("hl_b1_watch_{}", nanos()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("https://example.invalid/b1b_{}", nanos());
+        let p = dir.join("req_b1b.json");
+        std::fs::write(&p, format!(r#"{{"type":"link","url":"{url}"}}"#)).unwrap();
+
+        let (file_tx, file_rx) = mpsc::channel::<PathBuf>();
+        let (ctx, pending) = ctx_with();
+        let job_rx = ctx.job_rx.clone();
+        let d2 = dir.clone();
+        std::thread::spawn(move || {
+            // مراقب حقيقي يُنشأ بنجاح، ثم `watch` يُنادى على مجلدٍ غائب ⇒
+            // فشل التسجيل نفسه الذي كانت `return` الثانية تقتل الحلقة عنده.
+            let gone = d2.join("nowhere");
+            let w = notify::recommended_watcher(|_| {})
+                .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>);
+            let watch_res = match w {
+                Ok(mut w) => {
+                    if w.watch(&gone, notify::RecursiveMode::NonRecursive).is_err() {
+                        Err("injected: watch() failed".to_string())
+                    } else {
+                        Err("injected: watch() unexpectedly succeeded".to_string())
+                    }
+                }
+                Err(e) => Err(e.to_string()),
+            };
+            bridge_watcher_loop(&d2, &ctx, file_rx, watch_res, Duration::from_millis(30));
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while pending.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            pending.load(Ordering::SeqCst) >= 1,
+            "فشلُ تسجيل المراقبة أزال حلقة الالتقاط: الطلب لم يُلتقط بالمسح"
+        );
+        assert!(!p.exists(), "ملف الطلب يُستهلك كما هو");
+        drop(file_tx);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn duplicate_link_removed_and_queued_once() {
         let _guard = test_serial().lock().unwrap_or_else(|p| p.into_inner());
         let base = isolated_base("dup");
