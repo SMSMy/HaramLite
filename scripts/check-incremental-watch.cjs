@@ -220,6 +220,21 @@ const MUTANTS_B = [
       const r = D(S * 2, S * 5, 6); // اللحاق كان يُزيل — المُفسَد يُبقي
       return !!r && r.action !== 'remove';
     }],
+  ['م7: خدمة القفز للخلف مُعطَّلة (ج-٣ — الصمت يعود)',
+    (s2) => MUST_CHANGE(s2,
+      '          if (!units.some((u) => u.k === k && u.done)) continue;',
+      '          if (units.some((u) => u.k === k && u.done)) continue; // مُفسَد: معكوس — لا تُخدم جاهزة'),
+    async (w2) => {
+      const video = w2.document.querySelector('video');
+      video.currentTime = hl(w2).UNIT_SECS * 1.5;
+      const p = await hl(w2).pumpUnits(video, null, () => 0, () => 30);
+      MS_LOG[0]._fire('sourceopen');
+      await sleep(20);
+      await p.seekServe(0.2 * hl(w2).UNIT_SECS);
+      const A = MS_LOG[0].sourceBuffer.anchors;
+      const U = hl(w2).UNIT_SECS;
+      return !(A.some((a) => a.ts === 0)); // المُفسَد: مرسى الوحدة 1 غائب
+    }],
 ];
 
 async function selfcheck() {
@@ -395,6 +410,41 @@ async function main() {
     const r5 = D(S * 8 + 3, S * 5, 6);
     report('⑨ تجاوز مقطع جديد يعيد البناء برقمه',
       !!r5 && r5.action === 'show' && r5.segment === 9, JSON.stringify(r5));
+    w.close();
+  }
+
+  /* ⑩ خدمة القفز (ج-٣ 0.3.0): seekServe تملأ فجوة القفز للخلف من القرص فوراً
+     على المرسي المطلق، بإلحاق مُسلسَل لا يزاحم الأمامي، وتتجاهل غير الجاهزة. */
+  {
+    let served = 0;
+    const responder = async (m) => {
+      if (m.type === 'page_units') {
+        return { ok: true, units: [
+          { k: 1, total: 2, done: true },
+          { k: 2, total: 2, done: true },
+        ], runDone: served > 0 };
+      }
+      if (m.type === 'page_unit') {
+        if (m.k === 1 && m.offset === 0) served += 1;
+        return { ok: true, unit: { k: m.k, total: 2, offset: m.offset, data: m.offset > 0 ? '' : hex([0xA0 + m.k, 0x0B + m.k]), done: m.offset > 0 } };
+      }
+      return { ok: true };
+    };
+    const { w } = await makeWindow({ responder, withMSE: true });
+    const video = w.document.querySelector('video');
+    video.currentTime = hl(w).UNIT_SECS * 1.5;   // البدء من الوحدة 2 — الوحدة 1 فجوة القفز
+    const p = await hl(w).pumpUnits(video, null, () => 0, () => 30);
+    const ms = MS_LOG[0];
+    ms._fire('sourceopen');
+    await sleep(20);                              // المضخّة تلتقط sourceopen وتُنشئ sb
+    await p.seekServe(0.2 * hl(w).UNIT_SECS);     // قفزة للخلف: وحدة الموضع من القرص
+    const sb = ms.sourceBuffer;
+    const U = hl(w).UNIT_SECS;
+    const A = sb.anchors;
+    report('⑩ القفز للخلف تُخدَم وحدتها من القرص على مرساها المطلق (ج-٣)',
+      A.some((a) => a.ts === 0) && A.some((a) => a.ts === U)
+      && JSON.stringify(sb.appended).includes(JSON.stringify([0xA1, 0x0C])),
+      'anchors=' + JSON.stringify(A) + ' appended=' + JSON.stringify(sb.appended));
     w.close();
   }
 

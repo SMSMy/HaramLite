@@ -1589,7 +1589,9 @@ const SCHED_NAMES = ['setInterval', 'setTimeout', 'requestAnimationFrame', 'setI
 // معالج المزامنة لأن  يأخذ أول معالج seeking بالحرفيّة نفسها)
 // · addEventListener +2 ( + زرّ الطبقة).
 const COUNT_WANT = {
-  setInterval: 5, setTimeout: 10, on: 11, addEventListener: 18,
+  // on 11→12: ج-٣ (0.3.0) — معالج القفز الثاني على `seeking` في وضع الوحدات
+  // (وعي القفز: موضع لا يغطيه المخزن ⇒ seekServe فورية من القرص).
+  setInterval: 5, setTimeout: 10, on: 12, addEventListener: 18,
   requestAnimationFrame: 0, setImmediate: 0, queueMicrotask: 0,
   propHandlers: 0, timerProps: 6,
 };

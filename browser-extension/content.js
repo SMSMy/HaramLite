@@ -1372,13 +1372,54 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const url = URL.createObjectURL(ms);
     const sourceOpen = onceEvent(ms, 'sourceopen');
     const startUnit = unitAt(video.currentTime || 0);
+    let sb = null;
+    const appended = new Set();   // ما أُلحق فعلاً — مرجع seekServe لا التخمين
+    let marchK = startUnit;       // وحدة الإلحاق الأمامي القادمة
+    let serving = false;
+    // **ج-٣ (0.3.0)**: كل الإلحاقات تمرّ بسلسلة واحدة — خصائص النافذة/الإزاحة
+    // تُقرأ لحظة تنفيذ الإلحاق، فتداخلُ الإلحاق الأمامي مع خدمة القفز كان
+    // سيُرسى وحدةً على مرساة غيرها.
+    let appendChain = Promise.resolve();
+    const appendUnit = (k, bytes) => {
+      const job = appendChain.then(async () => {
+        if (!sb) return;
+        const anchor = unitAnchorSecs(k);
+        sb.appendWindowStart = anchor;
+        sb.appendWindowEnd = anchor + UNIT_SECS;
+        sb.timestampOffset = anchor;
+        await appendWithQuotaGuard(sb, bytes, frontSecs);
+        appended.add(k);
+      });
+      appendChain = job.catch(() => { /* انحدار وحدة لا يوقف السلسلة */ });
+      return job;
+    };
+    /** **ج-٣ (0.3.0) — وعي القفز**: قفزةٌ إلى موضع لا يغطيه المخزن (للخلف
+     * فوق ما حذفه حارس الامتلاء، أو فوق ما لم يصل الإلحاق الأمامي بعد)
+     * كانت تهبط في فجوة بلا صوت حتى يلحق الإلحاق — إن لحق. هذه تخدم الموضع
+     * فوراً: الجاهزة تُقرأ من القرص بلا انتظار، من وحدة الهدف حتى حدود
+     * المخزن الحالي فتُسدّ الفجوة كلها، والإلحاق الأمامي يمضي كما هو.
+     * والوحدة غير الجاهزة تُترك: الطبقة (ج-٢) وطلب الأولوية طريقهما. */
+    const seekServe = async (t) => {
+      if (serving || !sb) return;
+      serving = true;
+      try {
+        const k0 = unitAt(t || 0);
+        const stopK = Math.max(marchK, k0 + 1);
+        const { units } = await unitsList();
+        for (let k = k0; k < stopK; k++) {
+          if (appended.has(k)) continue;
+          if (!units.some((u) => u.k === k && u.done)) continue;
+          await appendUnit(k, await collectUnit(k, null));
+        }
+      } catch { /* انحدار: الفجوة تبقى والطبقة تُعلن */ }
+      finally { serving = false; }
+    };
     const pump = (async () => {
       await sourceOpen;
-      const sb = ms.addSourceBuffer('audio/mpeg');
+      sb = ms.addSourceBuffer('audio/mpeg');
       try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
       let quiet = 0;
       for (let k = startUnit; ; k++) {
-        const anchor = unitAnchorSecs(k);
         let bytes = null;
         while (bytes === null) {
           const { units, runDone } = await unitsList();
@@ -1394,14 +1435,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
           await sleepMs(FETCH_LIMITS.ms);
         }
-        sb.appendWindowStart = anchor;
-        sb.appendWindowEnd = anchor + UNIT_SECS;
-        sb.timestampOffset = anchor;
-        await appendWithQuotaGuard(sb, bytes, frontSecs);
+        await appendUnit(k, bytes);
+        marchK = k + 1;
         quiet = 0;
       }
     })();
-    return { url, pump, ms };
+    return { url, pump, ms, seekServe };
   }
 
   /** **بوابة الوحدات**: تبدأ المشاهدة بوضع الوحدات iff وحداتٌ جاهزة
@@ -1528,7 +1567,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           () => (audioRef.current ? audioRef.current.currentTime : 0),
           () => { try { return video.duration || 0; } catch { return 0; } });
         url = p.url;
-        inc = { pump: p.pump };
+        inc = { pump: p.pump, seekServe: p.seekServe };
       } else {
         const opened = await openPageAudio(onProg,
           () => (audioRef.current ? audioRef.current.currentTime : 0),
@@ -1922,6 +1961,20 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     };
     if (inc) {
       on(video, 'seeking', overlayEval);
+      // **ج-٣ (0.3.0)**: وعي القفز في وضع الوحدات — قفزةٌ إلى موضع لا يغطيه
+      // المخزن تُخدَم فوراً من القرص (الجاهزة) فلا صمت ينتظر الإلحاق الأمامي.
+      if (inc.seekServe) {
+        on(video, 'seeking', () => {
+          try {
+            const t = video.currentTime || 0;
+            const b = audio.buffered;
+            for (let i = 0; i < b.length; i++) {
+              if (t >= b.start(i) - 0.05 && t <= b.end(i) + 0.05) return; // يغطيه المخزن
+            }
+            void inc.seekServe(t);
+          } catch { /* gone */ }
+        });
+      }
     }
     on(video, 'ended', () => { stopWatch(); });
     // Declared mute + 1x clamp on both sides (+ player API guard).

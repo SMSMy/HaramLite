@@ -93,7 +93,7 @@
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "3d39742e4e874e10b9b990465eea966b80ab463b4f53c714d35a5ce34b43370a"
+      "sha256": "f08593fa312f3cd1fa4e71a247a2206c441f7fc2f026acca4bfcf080354673e6"
     },
     {
       "path": "browser-extension/popup.js",
