@@ -2279,6 +2279,39 @@ for (const [label, mutant] of sinkMuts) {
   ok(`  والحارس يسقط عليه (سقط: ${fell.join(' · ') || 'لا شيء'})`, mutant !== src && fell.length > 0);
 }
 
+// ─── ج-١ (0.3.0): ما يُحقن في سياق الصفحة يجب أن يكون web_accessible ───
+// `chrome.runtime.getURL('X')` داخل content.js يجلب الأصل في **سياق الصفحة**،
+// والمتصفح يرفض الجلب ما لم يعلن المانيفست `web_accessible_resources` له —
+// العطل الميداني ج-١ (2026-10-07): أيقونة الطبقة الدوّارة بلا صورة، لأن
+// المانيفست بلا المفتاح. الحارس يستخرج كل أصول getURL من content.js
+// ويشترط تغطيتها جميعاً، ويُفسَد بحذف المفتاح من المانيفست.
+const MANIFEST_FILE = path.resolve(__dirname, '..', 'browser-extension', 'manifest.json');
+const extManifest = JSON.parse(fs.readFileSync(MANIFEST_FILE, 'utf8'));
+const warEntries = Array.isArray(extManifest.web_accessible_resources)
+  ? extManifest.web_accessible_resources
+  : [];
+const warResources = new Set(
+  warEntries.flatMap((r) => (typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [])),
+);
+const pageInjected = [...src.matchAll(/chrome\.runtime\.getURL\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+ok('ج-١: content.js يحقن أصلاً واحداً على الأقل في سياق الصفحة (وإلا فالفحص بلا موضوع)', pageInjected.length > 0);
+ok(`ج-١: المانيفست يعلن web_accessible_resources (الأصول المحقونة: ${pageInjected.join(' · ') || 'لا شيء'})`, pageInjected.every((a) => warResources.has(a)) && warResources.size > 0);
+for (const asset of pageInjected) {
+  ok(`ج-١: ${asset} مُعلن`, warResources.has(asset));
+}
+{
+  // مُفسَد الذات: بحذف المفتاح من المانيفست يجب أن يسقط فحص التغطية كله.
+  const stripped = JSON.parse(JSON.stringify(extManifest));
+  delete stripped.web_accessible_resources;
+  const strippedRes = new Set(
+    (Array.isArray(stripped.web_accessible_resources) ? stripped.web_accessible_resources : []).flatMap((r) =>
+      typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [],
+    ),
+  );
+  const fell = pageInjected.filter((a) => !strippedRes.has(a));
+  ok(`مُفسَد ج-١: حذف web_accessible_resources من المانيفست ⇒ الحارس يسقط (سقط: ${fell.length})`, pageInjected.length > 0 && fell.length === pageInjected.length);
+}
+
 console.log('');
 if (failures.length) {
   console.error(`✗ فشل ${failures.length} من ${checks} فحصاً:`);

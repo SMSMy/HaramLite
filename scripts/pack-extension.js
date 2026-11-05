@@ -148,6 +148,17 @@ function main() {
   delete manifest.key;
   if (args.target === 'chrome') delete manifest.browser_specific_settings;
 
+  // Firefox before 128 knows only the flat string form of
+  // web_accessible_resources — flatten the Chrome object form there; the
+  // resource set itself is unchanged (field bug ج-١ 2026-10-07: the overlay
+  // icon loads from the page context, so it must stay web-accessible in
+  // both targets).
+  if (args.target === 'firefox' && Array.isArray(manifest.web_accessible_resources)) {
+    manifest.web_accessible_resources = manifest.web_accessible_resources.flatMap((r) =>
+      typeof r === 'string' ? [r] : r.resources,
+    );
+  }
+
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') },
   ];
