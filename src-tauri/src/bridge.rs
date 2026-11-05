@@ -1289,8 +1289,15 @@ pub fn init(app: tauri::AppHandle, settings: Arc<Mutex<Settings>>) {
     // host writes req_*.json THEN spawns us hidden) must not delete the very
     // file that woke us — keep anything fresher than the grace window.
     clear_stale_requests(&dir, std::time::SystemTime::now(), COLD_START_GRACE_SECS);
-    // and reset the live state so the panel never shows a dead job
-    write_state(&serde_json::json!({ "running": null, "queue": 0, "last": null }));
+    // and reset the live state so the panel never shows a dead job.
+    // **ج-٥**: `last` (خريطة إكمال سابقة) لا يُفرَغ — المهمة الميتة هي
+    // `running` وحدها؛ والخريطة تصف ملفًا اكتمل، والصفحة تطابقه بعنوانه
+    // فلا بابًا يُفتح لغير فيديوه، وتُستبدل بأول إكمال قادم.
+    let prev_last = read_state()
+        .get("last")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    write_state(&serde_json::json!({ "running": null, "queue": 0, "last": prev_last }));
     std::thread::Builder::new()
         .name("bridge".into())
         .spawn(move || bridge_loop(app, settings, dir))
@@ -1447,10 +1454,22 @@ fn handle_request(
     let url_label = url.to_string();
     let name_label = url_label.clone();
     let queued = pending.load(Ordering::SeqCst).saturating_sub(1);
+    // **ج-٥ (مُقاس حيًّا 2026-11-05)**: كانت كل كتابة حالة أثناء المهمة تُفرغ
+    // `last` — فبابُ المشاهدة (الذي يطابق `last.url` بصفحة المتصفح) يُغلق على
+    // إعادة معالجة فيديو مكتملٍ سابقًا رغم أن خريطة الإكمال السابق لا تزال
+    // **صالحة** (الشبكة والنموذج نفساهما)، وظهر للمالك «يقسم ولا يشغل»:
+    // توست «ابنِ الخريطة أولاً» بينما الوحدات تُنتج بنشاط (373 وحدة قياسًا).
+    // الحفاظ على آخر خريطة مكتملة أثناء المهمة هو الترتكيز: الإكمال يستبدلها
+    // بنتيجة المهمة، والفشل يكتب err_last، ومطابقة `sameVideo` في الصفحة
+    // تبقى الحارس — خريطة فيديو آخر لا تفتح بابًا لغير صفحته.
+    let prev_last = read_state()
+        .get("last")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     write_state(&serde_json::json!({
         "running": { "name": name_label, "stage": "download", "pct": 0.0 },
         "queue": queued,
-        "last": null
+        "last": prev_last.clone()
     }));
     // Functional gap: external jobs were invisible to the desktop UI —
     // announce the start so the unified jobs feed can track it.
@@ -1464,7 +1483,7 @@ fn handle_request(
         write_state_throttled(&serde_json::json!({
             "running": { "name": name_label, "stage": "download", "pct": p.clamp(0.0, 1.0) },
             "queue": queued,
-            "last": null
+            "last": prev_last.clone()
         }));
         !cancel_flag().load(Ordering::SeqCst)
     };
@@ -1504,7 +1523,7 @@ fn handle_request(
             write_state(&serde_json::json!({
                 "running": { "name": file_label, "stage": "normalize", "pct": 0.0 },
                 "queue": queued,
-                "last": null
+                "last": prev_last.clone()
             }));
             if watch {
                 // بداية مهمّة مشاهدة جديدة: وحدات المهمّة السابقة لا تصف
@@ -1553,7 +1572,7 @@ fn handle_request(
                     write_state_throttled(&serde_json::json!({
                         "running": { "name": file_label, "stage": stage, "pct": p.clamp(0.0, 1.0) },
                         "queue": queued,
-                        "last": null
+                        "last": prev_last.clone()
                     }));
                 },
                 if units_enabled { Some(&units) } else { None },
