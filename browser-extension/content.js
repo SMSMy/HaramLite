@@ -1427,6 +1427,21 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     return { url: p.url, mode: 'mse', pump: p.pump };
   }
 
+  /** قرار الطبقة (نقية — ضابط jsdom ⑨): أين يجب أن تكون طبقة «لم يصل الإنتاج»
+   * الآن؟ `want` موضع الصفحة بعد الخريطة بالثواني، `frontier` الحدّ المخدوم
+   * (نهاية المخزن)، `current` رقم مقطع الطبقة المعروضة (null إن لا طبقة).
+   * الإظهار عند تجاوز الهامش، و**الثبات** على المقطع نفسه (لا إعادة بناء كل
+   * نبضة فيُعاد تدوير الأيقونة)، والإزالة عند اللحاق — **ج-٢ (0.3.0)**:
+   * كانت الإزالة معلّقة على حدث بحثٍ لاحق لا يأتي إن جلس المستخدم مكانه
+   * بينما يلحق الإنتاج بموضعه (العطل الميداني 2026-10-07). */
+  function overlayDecide(want, frontier, current) {
+    const seg = Math.floor(want / SEGMENT_SECS) + 1;
+    if (want > frontier + OVERLAY_AHEAD_SECS) {
+      return { action: current === seg ? 'keep' : 'show', segment: seg };
+    }
+    return { action: current != null ? 'remove' : 'idle', segment: null };
+  }
+
   /** **الطبقة (المرحلة ٣)**: يقفز المشاهد إلى ما لم تُعالجه بعد ⇒ طبقة شبه
    * شفافة بأيقونة التطبيق دوّارة ونصّ الحال وزرّ «اجعل الأولوية» — الضغط
    * يرسل `prioritize_page_audio` برقم المقطع (خمس دقائق) ويخفي الطبقة.
@@ -1469,7 +1484,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   /* سطح قياس حارس الدفعة ب (jsdom): أسماء مساحة محدودة لا واجهة مستخدم. */
   window.__hlIncremental = {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
-    pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit,
+    pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
     PAGE_SLICE_LEN, SEGMENT_SECS, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
     UNIT_SAMPLES, UNIT_SR, UNIT_SECS,
   };
@@ -1879,23 +1894,34 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // المخدوم = نهاية ما أُلحق فعلاً (MSE buffered) — والوضع الكامل (اليوم)
     // بلا طبقة أصلاً لأن الملف كامل من النداء الأول.
     let overlayRemove = null;
+    let overlaySegment = null;
+    // **ج-٢ (0.3.0)**: قرار الطبقة دالةٌ نقية واحدة (`overlayDecide`) تستدعيها
+    // نقطةُ البحث **ونبضةٌ دورية** — كان الإظهار يولّده حدثُ `seeking` وحده،
+    // والإزالة معلّقة على حدث بحثٍ لاحق لا يأتي أبداً إن جلس المستخدم مكانه
+    // بينما يلحق الإنتاج بموضعه (العطل الميداني 2026-10-07: الطبقة باقية
+    // بعد سماع الصوت المفلتر). والنبضة في `w.drift` أسفل.
+    const overlayEval = () => {
+      try {
+        const want = mapFullToCut(video.currentTime || 0, kept);
+        const b = audio.buffered;
+        const frontier = b && b.length ? b.end(b.length - 1) : 0;
+        const d = overlayDecide(want, frontier, overlaySegment);
+        if (d.action === 'show') {
+          if (overlayRemove) overlayRemove();
+          overlaySegment = d.segment;
+          overlayRemove = showPriorityOverlay(video, d.segment);
+          w.overlayRemove = overlayRemove;
+        } else if (d.action === 'remove') {
+          overlayRemove();
+          overlayRemove = null;
+          overlaySegment = null;
+          w.overlayRemove = null;
+        }
+        // 'keep' و'idle': لا تغيير — الثبات يمنع إعادة بناء كل نبضة.
+      } catch { /* gone */ }
+    };
     if (inc) {
-      on(video, 'seeking', () => {
-        try {
-          const want = mapFullToCut(video.currentTime || 0, kept);
-          const b = audio.buffered;
-          const frontier = b && b.length ? b.end(b.length - 1) : 0;
-          if (want > frontier + OVERLAY_AHEAD_SECS) {
-            if (overlayRemove) overlayRemove();
-            overlayRemove = showPriorityOverlay(video, Math.floor(want / SEGMENT_SECS) + 1);
-            w.overlayRemove = overlayRemove;
-          } else if (overlayRemove) {
-            overlayRemove();
-            overlayRemove = null;
-            w.overlayRemove = null;
-          }
-        } catch { /* gone */ }
-      });
+      on(video, 'seeking', overlayEval);
     }
     on(video, 'ended', () => { stopWatch(); });
     // Declared mute + 1x clamp on both sides (+ player API guard).
@@ -1907,6 +1933,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     WATCH = w;
     w.drift = setInterval(() => {
       if (!WATCH) return;
+      // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاقُ الإنتاج يُخفيها كل ثانية
+      // بلا حدث بحث جديد (كانت الإزالة معلّقة على `seeking` لا يأتي).
+      if (inc) overlayEval();
       // The page player fights mute — pin it every tick.
       if (video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
       // التخطي إجباريّ (لا خيار للمستخدم): لا فرع «احتجاز عند الدرزة» — كان مخصّصاً

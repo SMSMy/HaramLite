@@ -17,6 +17,10 @@
  *      `done:false` — لا استثناء يفلت.
  *   ⑥ **طبقة الأولوية**: `showPriorityOverlay` تبني الطبقة بأيقونة ونصّ وزرّ،
  *      والنقر يرسل `prioritize_page_audio` برقم المقطع ويخفيها.
+ *   ⑨ **قرار الطبقة (ج-٢ 0.3.0)**: `overlayDecide` نقية — الأمام يُظهر،
+ *      والثبات على المقطع نفسه لا يعيد البناء، **واللحاق يُزيل** (كانت
+ *      الإزالة معلّقة على حدث بحث لاحق لا يأتي — العطل الميداني 2026-10-07)،
+ *      وتغيّر المقطع يعيد البناء برقمه الجديد.
  *
  * **ما لا يقيسه (بصراحة)**: لا متصفحاً حقيقياً ولا يوتيوباً حقيقياً؛ ولا تشغيل
  * المزامنة الكاملة (`startWatch`) على ملف نامٍ — مسار `mse` **ساكن** حتى يُشحن
@@ -206,6 +210,16 @@ const MUTANTS_B = [
       const txt = toast ? toast.textContent : '';
       return txt.includes('Build the map first') || txt.includes('ابنِ الخريطة');
     }],
+  ['م6: إزالة الطبقة عند اللحاق مُزالة (ج-٢ — الطبقة باقية بعد الإدراك)',
+    (s2) => MUST_CHANGE(s2,
+      "    return { action: current != null ? 'remove' : 'idle', segment: null };",
+      "    return { action: current != null ? 'keep' : 'idle', segment: null }; // مُفسَد: اللحاق لا يُخفي"),
+    async (w2) => {
+      const D = hl(w2).overlayDecide;
+      const S = hl(w2).SEGMENT_SECS;
+      const r = D(S * 2, S * 5, 6); // اللحاق كان يُزيل — المُفسَد يُبقي
+      return !!r && r.action !== 'remove';
+    }],
 ];
 
 async function selfcheck() {
@@ -356,6 +370,31 @@ async function main() {
     report('⑥ والنقر يرسل prioritize_page_audio برقم المقطع ويخفي الطبقة',
       !!prio && prio.message.segment === 3 && !w.document.getElementById('haramlite-priority-overlay'),
       prio ? JSON.stringify(prio.message) : 'لا رسالة');
+    w.close();
+  }
+
+  /* ⑨ قرار الطبقة (ج-٢ 0.3.0): دالة نقية — إظهار أمام الحدّ، ثبات على المقطع،
+     **إزالة عند اللحاق** (النبضة الدورية في `w.drift` تستدعيها بلا حدث بحث)،
+     وتحديث الرقم عند تجاوز مقطع جديد. */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true, state: { last: null } }) });
+    const D = hl(w).overlayDecide;
+    const S = hl(w).SEGMENT_SECS;
+    const r1 = D(S * 5 + 3, S * 5, null);
+    report('⑨ الأمام (فوق الهامش) يُظهر المقطع التالي',
+      !!r1 && r1.action === 'show' && r1.segment === 6, JSON.stringify(r1));
+    const r2 = D(S * 5 + 3, S * 5, 6);
+    report('⑨ الثبات على المقطع نفسه لا يعيد البناء',
+      !!r2 && r2.action === 'keep', JSON.stringify(r2));
+    const r3 = D(S * 2, S * 5, 6);
+    report('⑨ اللحاق يُزيل الطبقة بلا حدث بحث (ج-٢)',
+      !!r3 && r3.action === 'remove', JSON.stringify(r3));
+    const r4 = D(S * 2, S * 5, null);
+    report('⑨ لا طبقة ولا تجاوز ⇒ idle',
+      !!r4 && r4.action === 'idle', JSON.stringify(r4));
+    const r5 = D(S * 8 + 3, S * 5, 6);
+    report('⑨ تجاوز مقطع جديد يعيد البناء برقمه',
+      !!r5 && r5.action === 'show' && r5.segment === 9, JSON.stringify(r5));
     w.close();
   }
 

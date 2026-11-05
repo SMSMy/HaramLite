@@ -101,7 +101,7 @@
     },
     {
       "path": "browser-extension/manifest.json",
-      "sha256": "78ada100c194d656c5102adf1e0a12ce5155bb6ac87063c819b800a25a88d41f"
+      "sha256": "601a6af40e1e29849ae05f1bec10dd6cc074f3777a484dcc0d2005085ebd4f6a"
     },
     {
       "path": "scripts/check-browser-rows.mjs",

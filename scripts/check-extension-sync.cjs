@@ -1250,7 +1250,7 @@ const WANT_RETURNS = {
   ],
 };
 const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift: 'نبضة الانحراف', driftBeforeHeld: 'النبضة قبل فرع held-release' };
-const WANT_SYNC_CALLEES = ['audioPos', 'clearTimeout', 'gapTick', 'isGap', 'nextGapStart', 'paceEnter', 'paceExit', 'pacePlan', 'reanchorAudio', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'trace'];
+const WANT_SYNC_CALLEES = ['audioPos', 'clearTimeout', 'gapTick', 'isGap', 'nextGapStart', 'overlayEval', 'paceEnter', 'paceExit', 'pacePlan', 'reanchorAudio', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف
 const RESERVED_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function', 'new', 'do', 'else', 'in', 'of', 'await', 'yield', 'void', 'delete', 'instanceof', 'case', 'super', 'this']);
 const SYNC_PATH_OPENERS = [
   'const gapTick = (boundary, landing) =>', 'const armGapJump = () =>', 'w.drift = setInterval(',
@@ -1323,6 +1323,7 @@ const WANT_CONDITIONS = {
   ],
   drift: [
     '!WATCH',
+    'inc', // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاق الإنتاج يُخفيها بلا حدث بحث
     'video.muted === false',
     'w.pace',
     'w.held && !video.paused',
