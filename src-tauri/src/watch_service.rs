@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use notify::Watcher;
+// (استيراد notify::Watcher لم يعد لازماً بعد ب2: نداءات `watch` كلها الآن
+// على كائنات دور `dyn Watcher`.)
 
 use crate::pipeline::{Mode, OutFormat, OutKind};
 use crate::settings::Settings;
@@ -32,6 +33,24 @@ struct WatchHandle {
     cancel_file: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
     fingerprint: String,
+    /// **ب2 — تعليم الحالة**: هل نجا تثبيت مراقب نظام الملفات؟ فشلٌ فيه لا
+    /// يقتل الخدمة (المسح الدوري يغطي) لكن الطريق السريع (الأحداث الفورية)
+    /// ساقط، و`apply_settings` يقرأ العلم ليعيد الإنشاء ويستعيده.
+    watcher_ok: Arc<AtomicBool>,
+}
+
+impl WatchHandle {
+    fn watcher_ok(&self) -> bool {
+        self.watcher_ok.load(Ordering::SeqCst)
+    }
+}
+
+/// **ب2 — قرار إعادة إنشاء الخدمة، نقية للاختبار**: الإعدادات لم تتغير
+/// والمراقب حيّ ⇒ لا شيء؛ **الإعدادات كما هي والمراقب فاشل ⇒ إعادة إنشاء**
+/// (المجلد ربما توافر متأخراً — درج شبكة لم يُركَّب عند الإقلاع ففشل
+/// التسجيل، ثم ظهر) فتُستعاد المراقبة الفورية بدل خدمةٍ تعيش بالمسح وحده.
+fn should_restart_service(fp_matches: bool, watcher_ok: bool) -> bool {
+    !(fp_matches && watcher_ok)
 }
 
 /// The one way to reach the watch handle.
@@ -375,47 +394,103 @@ fn sweep(dir: &Path, tx: &mpsc::Sender<PathBuf>) {
 fn run_watch(
     stop: Arc<AtomicBool>,
     cancel_file: Arc<AtomicBool>,
+    watcher_ok: Arc<AtomicBool>,
     dir: PathBuf,
     opts: WatchOpts,
     fp: String,
 ) {
     let (tx, rx) = mpsc::channel::<PathBuf>();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut active: HashSet<PathBuf> = HashSet::new();
-    // Persistent done-set (functional gap): inputs finished in earlier
-    // sessions are skipped — the boot sweep below must not reprocess them.
-    let mut done = load_done_keys_at(&done_path(), &fp);
-
     // initial sweep — pick up anything already sitting in the folder
     sweep(&dir, &tx);
 
     // filesystem events (fast path)
     let tx2 = tx.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            let interesting = ev.kind.is_create()
-                || matches!(
-                    ev.kind,
-                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                );
-            if interesting {
-                for path in ev.paths {
-                    let _ = tx2.send(path);
+    let install = move || {
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let interesting = ev.kind.is_create()
+                    || matches!(
+                        ev.kind,
+                        notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    );
+                if interesting {
+                    for path in ev.paths {
+                        let _ = tx2.send(path);
+                    }
                 }
             }
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::error!(target: "watch", "فشل إنشاء المراقب: {e}");
-            return;
-        }
+        })
+        .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>)
+        .map_err(|e| e.to_string())
     };
-    if let Err(e) = watcher.watch(&dir, notify::RecursiveMode::NonRecursive) {
-        tracing::error!(target: "watch", "فشل مراقبة المجلد {}: {e}", dir.display());
-        return;
-    }
+    let ok = watch_receive_loop(
+        &stop,
+        &cancel_file,
+        &dir,
+        &opts,
+        &fp,
+        rx,
+        &tx,
+        install(),
+        &|p, o, s, c| process_watched(p.to_path_buf(), o, s, c),
+    );
+    watcher_ok.store(ok, Ordering::SeqCst);
+}
+
+/// حلقة استقبال مجلد المراقبة — بعقدَي حقن (ب2): نتيجة تثبيت المراقب
+/// (`Ok`/`Err`) ودالّة المعالجة، فتُقاس الحلقة كاملة بلا خط أنابيب.
+///
+/// **ب2 (0.3.0) — النمط نفسه في ب1**: فشلُ إنشاء المراقب أو تسجيله كان
+/// `return` مبكّراً يقتل الحلقة ⇒ المسح الدوري (شبكة الأحداث المفقودة من
+/// OneDrive/مضاد الفيروسات) لا يعمل أبداً ⇒ ملفٌّ يُرمى في المجلد بعد ذلك
+/// يبقى بلا معالجة صامتاً. الآن: تحذير مُسمّى **ودخول الحلقة** في الحالتين.
+///
+/// (`too_many_arguments` معلن هنا عمداً: الوسائط العشرة هي عقد الحقن نفسه —
+/// حالة الإيقاف والمجلد والخيارات والبصمة والقناتان ونتيجة التثبيت ودالّة
+/// المعالجة — وهي ما يجعل الحلقة قابلة للقياس بلا خط أنابيب.)
+#[allow(clippy::too_many_arguments)]
+fn watch_receive_loop(
+    stop: &AtomicBool,
+    cancel_file: &AtomicBool,
+    dir: &Path,
+    opts: &WatchOpts,
+    fp: &str,
+    rx: mpsc::Receiver<PathBuf>,
+    tx: &mpsc::Sender<PathBuf>,
+    install: Result<Box<dyn notify::Watcher + Send>, String>,
+    process: &dyn Fn(&Path, &WatchOpts, &AtomicBool, &AtomicBool) -> bool,
+) -> bool {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut active: HashSet<PathBuf> = HashSet::new();
+    // Persistent done-set (functional gap): inputs finished in earlier
+    // sessions are skipped — the boot sweep below must not reprocess them.
+    let mut done = load_done_keys_at(&done_path(), fp);
+
+    // المراقب الحيّ يُمسَك هنا حتى نهاية الحلقة (عمرُه عمرُها)، والنجاح
+    // يُعلَّم ليقرأه `apply_settings` (ب2: تعليم الحالة).
+    let (_live_watcher, installed_ok): (Option<Box<dyn notify::Watcher + Send>>, bool) =
+        match install {
+            Ok(mut watcher) => {
+                let ok = watcher
+                    .watch(dir, notify::RecursiveMode::NonRecursive)
+                    .is_ok();
+                if !ok {
+                    tracing::warn!(
+                        target: "watch",
+                        "فشل تسجيل مراقبة المجلد {} — الالتقاط بالمسح الدوري",
+                        dir.display()
+                    );
+                }
+                (Some(watcher), ok)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "watch",
+                    "فشل إنشاء مراقب المجلد ({e}) — الالتقاط بالمسح الدوري"
+                );
+                (None, false)
+            }
+        };
 
     let mut last_rescan = std::time::Instant::now();
     loop {
@@ -438,7 +513,7 @@ fn run_watch(
                     continue;
                 }
                 active.insert(path.clone());
-                let terminal = process_watched(path.clone(), &opts, &stop, &cancel_file);
+                let terminal = process(&path, opts, stop, cancel_file);
                 cancel_file.store(false, Ordering::SeqCst);
                 active.remove(&path);
                 // re-key AFTER processing: wait_stable may have settled the
@@ -448,7 +523,7 @@ fn run_watch(
                 if terminal {
                     seen.insert(final_key.clone());
                     done.insert(final_key);
-                    save_done_keys_at(&done_path(), &fp, &done);
+                    save_done_keys_at(&done_path(), fp, &done);
                 } else {
                     // Transient (still copying / cancelled): forget the
                     // pre-key so a later rescan retries instead of skipping
@@ -457,17 +532,18 @@ fn run_watch(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // periodic rescan — the safety net for missed events
+                // periodic rescan — the safety net for missed events، وب2:
+                // هو أيضًا شبكة المراقب الفاشل كله.
                 if last_rescan.elapsed().as_secs() >= opts.rescan_secs {
                     last_rescan = std::time::Instant::now();
-                    sweep(&dir, &tx);
+                    sweep(dir, tx);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let _ = watcher.unwatch(&dir);
     tracing::info!(target: "watch", "watch stopped: {}", dir.display());
+    installed_ok
 }
 
 fn fingerprint(s: &Settings) -> String {
@@ -501,7 +577,10 @@ pub fn apply_settings(s: &Settings) {
         // ٤.ب.٩: poison-tolerant (see handle_lock).
         let mut guard = handle_lock();
         if let Some(h) = guard.as_ref() {
-            if h.fingerprint == fp {
+            // **ب2 — تعليم الحالة**: ثباتُ البصمة ليس «لا تغيّر» إلا بمراقب
+            // حيّ — خدمةٌ عاشت بالمسح وحدها (مراقب فاشل عند الإقلاع، درجُ
+            // شبكةٍ لم يُركَّب بعد) تُعاد لمحاولة استعادة الطريق السريع.
+            if !should_restart_service(h.fingerprint == fp, h.watcher_ok()) {
                 return; // nothing changed
             }
         }
@@ -543,12 +622,14 @@ pub fn apply_settings(s: &Settings) {
     let dir = PathBuf::from(s.watch_path.clone().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let cancel_file = Arc::new(AtomicBool::new(false));
+    let watcher_ok = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let cancel2 = cancel_file.clone();
+    let ok2 = watcher_ok.clone();
     let fp2 = fp.clone();
     let join = std::thread::Builder::new()
         .name("watch".into())
-        .spawn(move || run_watch(stop2, cancel2, dir, opts, fp2))
+        .spawn(move || run_watch(stop2, cancel2, ok2, dir, opts, fp2))
         .ok();
     // ٤.ب.٩: poison-tolerant (see handle_lock).
     let mut guard = handle_lock();
@@ -557,6 +638,7 @@ pub fn apply_settings(s: &Settings) {
         cancel_file,
         join,
         fingerprint: fp,
+        watcher_ok,
     });
     tracing::info!(
         target: "watch",
@@ -589,6 +671,88 @@ mod tests {
         );
         assert!(load_done_keys_at(&dir.join("missing.json"), "fp1").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **ب2 (0.3.0) — شرط القبول حرفياً**: فشلُ المراقب محقون (`Err`) ⇒ ملفٌّ
+    /// جديد في المجلد يُلتقط بالمسح الدوري ويُسلَّم للمعالجة (الدالّة نفسها
+    /// محقونة هنا: سطر تسجيل لا خط أنابيب — الاختبار يقيس وصول الملف إلى
+    /// المعالجة لا المعالجة نفسها، وربط خط الأنابيب في ثنائي الاختبار ممنوع
+    /// بمانيفست comctl32 — انظر اختبار السمّ أدناه).
+    #[test]
+    fn b2_an_injected_watcher_failure_still_hands_new_files_to_processing() {
+        let dir = std::env::temp_dir().join(format!("hl_b2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("new_drop.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0, // المسح كل دورة مهلة (2s) — قياس سريع
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_file = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let got = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let got2 = got.clone();
+        let processed = move |p: &Path, _o: &WatchOpts, _s: &AtomicBool, _c: &AtomicBool| {
+            got2.lock().unwrap().push(p.to_path_buf());
+            true
+        };
+        let stop2 = stop.clone();
+        let cancel2 = cancel_file.clone();
+        let d2 = dir.clone();
+        let o2 = opts.clone();
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop2,
+                &cancel2,
+                &d2,
+                &o2,
+                "b2fp",
+                rx,
+                &tx,
+                Err("injected: no watcher".into()),
+                &processed,
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while got.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        let ok = h.join().unwrap_or(false);
+        assert!(
+            !got.lock().unwrap().is_empty(),
+            "فشلُ المراقب أبقى الملف الجديد بلا معالجة — المسح الدوري لم يُسلّمه"
+        );
+        assert_eq!(got.lock().unwrap()[0], file, "الملف نفسه وصل للمعالجة");
+        // والعلم يخرج من الحلقة: مراقب فاشل ⇒ watcher_ok=false يقرأه apply_settings.
+        assert!(!ok, "الحلقة تعلّم فشل التثبيت");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **ب2 — تعليم الحالة (نقية)**: ثبات البصمة لا يمنع إعادة الإنشاء إلا
+    /// بمراقب حيّ؛ خدمة عاشت بالمسح وحدها تُعاد.
+    #[test]
+    fn b2_a_same_fingerprint_dead_watcher_is_recreated() {
+        assert!(
+            !should_restart_service(true, true),
+            "لا تغيّر حقيقي ⇒ لا إعادة"
+        );
+        assert!(
+            should_restart_service(true, false),
+            "البصمة كما هي والمراقب ميت ⇒ إعادة إنشاء (استعادة الطريق السريع)"
+        );
+        assert!(should_restart_service(false, true), "تغيّر الإعدادات ⇒ إعادة");
+        assert!(should_restart_service(false, false), "تغيّر وفشل ⇒ إعادة");
     }
 
     /// Negative test for ٤.ب.٩: a poisoned watch lock must not panic. With the
@@ -624,6 +788,7 @@ mod tests {
             cancel_file: cancel_file.clone(),
             join: None,
             fingerprint: "poison-test".into(),
+            watcher_ok: Arc::new(AtomicBool::new(true)),
         });
         cancel_current();
         assert!(
