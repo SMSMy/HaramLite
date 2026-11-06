@@ -256,15 +256,56 @@ fn skip(p: &Path, reason: &str) {
     );
 }
 
-/// Process one watched file. Returns true when terminally handled (done,
-/// failed, or guard-rejected → remember and never retry this session) and
-/// false when transient (still copying, cancelled, stopped → allow retry).
+/// **ب3 (0.3.0) — مصير ملف مُراقَب بعد المحاولة**: هو ما يقود ما يُحفَظ في
+/// المجموعة الدائمة (`watch_done.json`). كانت النهايات كلها (نجاحاً كانت أم
+/// فشلاً أم رفضَ حارس) تدخل الملف الدائم — ف**فشلٌ نهائي لم يُعَد مُحاولةُه
+/// على إقلاعٍ تالٍ أبداً** رغم أن سببه (قرص ممتلئ، أداة غائبة، ملف تالف
+/// عابراً) قد يزول.
+enum WatchOutcome {
+    /// نجح الفصل — **الوحيد** الذي يدخل الملف الدائم (لا إعادة على إقلاع).
+    Success,
+    /// فشل نهائي — في ذاكرة الجلسة حصراً: تُخطى هذه الجلسة **وتُعاد محاولته
+    /// في إقلاع قادم**، والسجل يحمل التحذير.
+    FailedTerminal,
+    /// رفضه الحارس (حجم/مساحة) — في ذاكرة الجلسة حصراً كذلك: الحكم يُعاد على
+    /// كل إقلاع فتظهر حالة الملف من جديد (المساحة قد تتحرر، ورفعُ الحدّ
+    /// يغيّر البصمة فتبطل المجموعة أصلاً) — **النجاح وحده** يدخل الدائم.
+    GuardRejected,
+    /// مؤقّت (قيد النسخ/أُلغي/توقف) — يُنسي مفتاحه المسبق ليُعاد لاحقاً.
+    Transient,
+}
+
+impl WatchOutcome {
+    /// يُحفَظ في المجموعة الدائمة؟ — **النجاح وحده** (ب3).
+    fn persist_done(&self) -> bool {
+        matches!(self, WatchOutcome::Success)
+    }
+    /// يُمسَك في ذاكرة الجلسة (لا إعادة محاولة قبل الإقلاع)؟
+    fn session_skip(&self) -> bool {
+        !matches!(self, WatchOutcome::Transient)
+    }
+    /// ملاحظة السجل عند التخطي الجلسي — نصّ التحذير المعلن (ب3).
+    fn session_note(&self) -> Option<&'static str> {
+        match self {
+            WatchOutcome::FailedTerminal => Some(FAILED_TERMINAL_NOTE),
+            WatchOutcome::GuardRejected => Some(GUARD_SESSION_NOTE),
+            _ => None,
+        }
+    }
+}
+
+/// ب3: تحذير الفشل النهائي — نصّه ثابت ليُقاس.
+const FAILED_TERMINAL_NOTE: &str = "فشل نهائي — تُخطى هذه الجلسة وستُعاد محاولته في إقلاع قادم";
+const GUARD_SESSION_NOTE: &str = "رفضه الحارس — تُخطى هذه الجلسة ويُعاد الحكم عليه في إقلاع قادم";
+
+/// Process one watched file and report its outcome (ب3): the caller decides
+/// what is remembered from the outcome alone.
 fn process_watched(
     p: PathBuf,
     opts: &WatchOpts,
     stop: &AtomicBool,
     cancel_file: &AtomicBool,
-) -> bool {
+) -> WatchOutcome {
     // A `watch-start` event feeds the unified external-jobs feed in the GUI
     // (functional gap: external jobs used to be invisible).
     emit(
@@ -286,7 +327,7 @@ fn process_watched(
         Ok(len) => len,
         Err(e) => {
             skip(&p, &e);
-            return false;
+            return WatchOutcome::Transient;
         }
     };
 
@@ -300,7 +341,7 @@ fn process_watched(
                 opts.max_mb as f64
             ),
         );
-        return true;
+        return WatchOutcome::GuardRejected;
     }
 
     // ── disk guard 2: free space on the output volume ──
@@ -316,7 +357,7 @@ fn process_watched(
                     free as f64 / 1073741824.0
                 ),
             );
-            return true;
+            return WatchOutcome::GuardRejected;
         }
     }
 
@@ -361,6 +402,7 @@ fn process_watched(
             if opts.notify {
                 sys_notify("اكتملت المعالجة (مجلد المراقبة)", &name);
             }
+            WatchOutcome::Success
         }
         Err(e) => {
             emit(
@@ -371,9 +413,9 @@ fn process_watched(
             if opts.notify {
                 sys_notify("فشلت المعالجة (مجلد المراقبة)", &name);
             }
+            WatchOutcome::FailedTerminal
         }
     }
-    true
 }
 
 fn sweep(dir: &Path, tx: &mpsc::Sender<PathBuf>) {
@@ -458,7 +500,7 @@ fn watch_receive_loop(
     rx: mpsc::Receiver<PathBuf>,
     tx: &mpsc::Sender<PathBuf>,
     install: Result<Box<dyn notify::Watcher + Send>, String>,
-    process: &dyn Fn(&Path, &WatchOpts, &AtomicBool, &AtomicBool) -> bool,
+    process: &dyn Fn(&Path, &WatchOpts, &AtomicBool, &AtomicBool) -> WatchOutcome,
 ) -> bool {
     let mut seen: HashSet<String> = HashSet::new();
     let mut active: HashSet<PathBuf> = HashSet::new();
@@ -513,22 +555,30 @@ fn watch_receive_loop(
                     continue;
                 }
                 active.insert(path.clone());
-                let terminal = process(&path, opts, stop, cancel_file);
+                let outcome = process(&path, opts, stop, cancel_file);
                 cancel_file.store(false, Ordering::SeqCst);
                 active.remove(&path);
                 // re-key AFTER processing: wait_stable may have settled the
                 // file at a different size — remember the final key so the
                 // next rescan does not process the same file twice.
                 let final_key = key_of(&path).unwrap_or_else(|| key.clone());
-                if terminal {
+                // **ب3**: المجموعة الدائمة للنجاح وحده. الفشل النهائي ورفضُ
+                // الحارس في ذاكرة الجلسة حصراً (تحذيرٌ مُسمّى) فتُعاد محاولة
+                // الملف على إقلاعٍ تالٍ؛ والمؤقّت يُنسي مفتاحه المسبق كما كان.
+                if outcome.session_skip() {
                     seen.insert(final_key.clone());
-                    done.insert(final_key);
-                    save_done_keys_at(&done_path(), fp, &done);
                 } else {
                     // Transient (still copying / cancelled): forget the
                     // pre-key so a later rescan retries instead of skipping
                     // forever (functional gap: seen-poisoning).
                     seen.remove(&key);
+                }
+                if outcome.persist_done() {
+                    done.insert(final_key);
+                    save_done_keys_at(&done_path(), fp, &done);
+                }
+                if let Some(note) = outcome.session_note() {
+                    tracing::warn!(target: "watch", "{}", note);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -704,7 +754,7 @@ mod tests {
         let got2 = got.clone();
         let processed = move |p: &Path, _o: &WatchOpts, _s: &AtomicBool, _c: &AtomicBool| {
             got2.lock().unwrap().push(p.to_path_buf());
-            true
+            WatchOutcome::Success
         };
         let stop2 = stop.clone();
         let cancel2 = cancel_file.clone();
@@ -753,6 +803,235 @@ mod tests {
         );
         assert!(should_restart_service(false, true), "تغيّر الإعدادات ⇒ إعادة");
         assert!(should_restart_service(false, false), "تغيّر وفشل ⇒ إعادة");
+    }
+
+    /// **ب3 (0.3.0) — شرط القبول حرفياً**: فشلٌ ثم إقلاع ⇒ **يُعاد**؛ والنجاح
+    /// ثم إقلاع ⇒ لا يُعاد؛ والفشل النهائي لا يدخل `watch_done.json` أبداً.
+    /// «الإقلاع» هنا جلسةٌ جديدة للحلقة (seen فارغ والمجموعة تُحمَّل من
+    /// القرص) — وهو بالضبط ما يفعله الإقلاع الحقيقي.
+    #[test]
+    fn b3_a_final_failure_is_session_memory_only_and_retries_on_boot() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = std::env::temp_dir().join(format!("hl_b3_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        let dir = base.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("broken.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        // الجلسة الأولى: فشلٌ نهائي محقون. الملف يُعرض بمسحَين — يُعالج
+        // مرة واحدة (تخطٍّ جلسي).
+        let calls = Arc::new(Mutex::new(0usize));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let c1 = calls.clone();
+        let o2 = opts.clone();
+        let dir2 = dir.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir2,
+                &o2,
+                "b3fp",
+                rx,
+                &tx,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c1.lock().unwrap() += 1;
+                    WatchOutcome::FailedTerminal
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(2500)); // مسحٌ ثانٍ: التخطي الجلسي
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap_or(false);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "فشلٌ نهائي ⇒ تخطٍّ جلسي (لا إعادة فورية)"
+        );
+        assert!(
+            load_done_keys_at(&done_path(), "b3fp").is_empty(),
+            "الفشل النهائي لا يدخل watch_done.json"
+        );
+
+        // «الإقلاع»: جلسة جديدة (seen فارغ والمجموعة من القرص — فارغة) ⇒ يُعاد.
+        let calls2 = Arc::new(Mutex::new(0usize));
+        let (tx2, rx2) = mpsc::channel::<PathBuf>();
+        let c2 = calls2.clone();
+        let o3 = opts.clone();
+        let dir3 = dir.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
+        let h2 = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir3,
+                &o3,
+                "b3fp",
+                rx2,
+                &tx2,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c2.lock().unwrap() += 1;
+                    WatchOutcome::FailedTerminal
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls2.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop2.store(true, Ordering::SeqCst);
+        h2.join().unwrap_or(false);
+        assert_eq!(*calls2.lock().unwrap(), 1, "فشلٌ ثم إقلاع ⇒ يُعاد");
+        std::env::remove_var("HARAMLITE_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **ب3 — الوجه الآخر**: النجاح يدخل الملف الدائم فلا يُعاد على «إقلاع».
+    #[test]
+    fn b3_a_success_is_persisted_and_never_retried_on_boot() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = std::env::temp_dir().join(format!("hl_b3_ok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        let dir = base.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("good.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        let calls = Arc::new(Mutex::new(0usize));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let c1 = calls.clone();
+        let o2 = opts.clone();
+        let dir2 = dir.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir2,
+                &o2,
+                "b3ok",
+                rx,
+                &tx,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c1.lock().unwrap() += 1;
+                    WatchOutcome::Success
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap_or(false);
+        assert_eq!(*calls.lock().unwrap(), 1);
+        let done = load_done_keys_at(&done_path(), "b3ok");
+        assert_eq!(done.len(), 1, "النجاح وحده يدخل watch_done.json");
+
+        // «الإقلاع»: جلسة جديدة ⇒ مُتخطى من المجموعة الدائمة.
+        let calls2 = Arc::new(Mutex::new(0usize));
+        let (tx2, rx2) = mpsc::channel::<PathBuf>();
+        let c2 = calls2.clone();
+        let o3 = opts.clone();
+        let dir3 = dir.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
+        let h2 = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir3,
+                &o3,
+                "b3ok",
+                rx2,
+                &tx2,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c2.lock().unwrap() += 1;
+                    WatchOutcome::Success
+                },
+            )
+        });
+        std::thread::sleep(Duration::from_millis(2600)); // مسحان كاملان بلا معالجة
+        stop2.store(true, Ordering::SeqCst);
+        h2.join().unwrap_or(false);
+        assert_eq!(*calls2.lock().unwrap(), 0, "نجاحٌ ثم إقلاع ⇒ لا يُعاد");
+        std::env::remove_var("HARAMLITE_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **ب3 — جدول المصير النقّي**: النجاح وحده دائم؛ والتحذير المعلن يخرج
+    /// من المصير نفسه (فيصل السجل مقيس لا نصّ مكرر).
+    #[test]
+    fn b3_the_outcome_alone_decides_persistence_and_the_log_note() {
+        assert!(WatchOutcome::Success.persist_done());
+        assert!(!WatchOutcome::FailedTerminal.persist_done());
+        assert!(!WatchOutcome::GuardRejected.persist_done());
+        assert!(!WatchOutcome::Transient.persist_done());
+        assert!(WatchOutcome::Success.session_skip());
+        assert!(WatchOutcome::FailedTerminal.session_skip());
+        assert!(WatchOutcome::GuardRejected.session_skip());
+        assert!(
+            !WatchOutcome::Transient.session_skip(),
+            "المؤقّت يُعاد في الجلسة"
+        );
+        assert_eq!(
+            WatchOutcome::FailedTerminal.session_note(),
+            Some(FAILED_TERMINAL_NOTE)
+        );
+        assert!(
+            FAILED_TERMINAL_NOTE.contains("ستُعاد محاولته في إقلاع قادم"),
+            "التحذير يحمل وعد الإقلاع نصّاً"
+        );
+        assert!(WatchOutcome::GuardRejected.session_note().is_some());
+        assert!(WatchOutcome::Success.session_note().is_none());
+        assert!(WatchOutcome::Transient.session_note().is_none());
     }
 
     /// Negative test for ٤.ب.٩: a poisoned watch lock must not panic. With the
