@@ -339,14 +339,35 @@ function setJobKnowledge(next: 'unchecked' | 'idle' | 'running' | 'unknown'): vo
 type BatchItemState = 'pending' | 'run' | 'ok' | 'fail' | 'cancelled';
 const batchStatus = new Map<string, BatchItemState>();
 
-/** **من أين جاء الإلغاء؟** — موضع واحد يقرأ العلامة في رسالة الخلف.
+/** جملة الإلغاء الواحدة التي يبنيها الرست في **كل** مساراته (`CANCELLED_BY_USER`
+ *  في `pipeline.rs` — محروسة باختبارَي عقد الواجهة في الرست و
+ *  `cancelIsNotFailure.test.ts` الذي يشتقّ نصّها من المصدر في كل تشغيل). */
+const CANCEL_SENTENCE = 'تم إلغاء المعالجة من قبل المستخدم.';
+
+/** **من أين جاء الإلغاء؟** — موضع واحد يصنّف نتيجة الفصل.
  *
  *  كان في هذا الملف مسارٌ يميّزها أصلاً (`msg.includes('إلغاء')` في `runOne`)،
  *  ومسار الدفعة **لا** يميّزها فيُوسم الصفّ `fail` ويُسجَّل ERROR مع أن الخلف
  *  يقول `أُلغيت: true` (عطل ميداني مقيس بتشغيل التطبيق 2026-09-21). فوُحّد
- *  التمييز هنا، **والدالّة صافية** (نصّ ⟶ منطقي) فتُختبر بلا DOM ولا تطبيق. */
+ *  التمييز هنا، **والدالّة صافية** فتُختبر بلا DOM ولا تطبيق.
+ *
+ *  **د5 (0.3.0) — الرمز أولاً والنصّ احتياطاً**: الخلف (`separate_file` ⇒
+ *  غلاف `SeparateCmdError`) يرسل الإلغاء **برمزٍ صريح** `cancelled_by_user`
+ *  فيُحكَم عليه هنا بالرمز لا بتخمين النصّ — ففشلٌ رسالته تحمل «إلغاء» بغيره
+ *  (مسارٌ في مجلدٍ اسمه «إلغاء» مثلاً) كان يُصنَّف إلغاءً كذباً بالقاعدة
+ *  النصّية الواسعة `includes('إلغاء')`. والنصّ الاحتياطي (رسائل بلا غلاف:
+ *  `Error` من النداء، أو كائن بلا رمز) هو **جملة الإلغاء بعينها** مضمّنةً في
+ *  المتن — لا «أي نصٍّ يحمل الكلمة». والرمز المعلوم **يحكم وحده**: رمزٌ آخر
+ *  مع نصّ الإلغاء ⇒ ليس إلغاءً (المصدر يقول غيرَ ذلك). */
 export function isCancellation(message: unknown): boolean {
-  return String(message).includes('إلغاء');
+  if (message && typeof message === 'object') {
+    const obj = message as { code?: unknown; error?: unknown; message?: unknown };
+    if (obj.code !== undefined) return obj.code === 'cancelled_by_user';
+    const text = obj.error !== undefined ? obj.error
+      : obj.message !== undefined ? obj.message : message;
+    return String(text).includes(CANCEL_SENTENCE);
+  }
+  return String(message).includes(CANCEL_SENTENCE);
 }
 /** الحالة تُخزَّن في **موضعين متلازمين**: الخريطة (المصدر المنطقي) و`data-state`
  *  على الصفّ (المصدر الذي تقرأه `stopBatch` والفحوص). ولا تُكتب إحداهما دون

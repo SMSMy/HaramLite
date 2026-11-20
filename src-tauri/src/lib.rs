@@ -537,6 +537,44 @@ async fn remux_to_mp4(
 }
 
 /// M2: full separation pipeline — normalize any input → MDX-Net stems.
+/// **د5 (0.3.0) — غلاف خطأ `separate_file` المرمَّز**: الإلغاء يصل **برمزٍ
+/// صريح** (`cancelled_by_user`) فيصنّفه `isCancellation` في الواجهة
+/// **بالرمز أولاً** والنصّ احتياطاً — فلا يُخمَن الإلغاء من نصٍّ يحمل
+/// «إلغاء» بغيره (فشلٌ مسارُه في مجلدٍ اسمه «إلغاء» كان يُصنَّف إلغاءً
+/// كذباً بالقاعدة النصّية الواسعة). والفشل يصل **نصّاً كما كان بالحرف**:
+/// `serde(untagged)` يسطّح الصنف الأول إلى سلسلة، فلا يتغيّر شكله عند
+/// `errText` ولا عند أي فحص قائم (توافق خلفي كامل).
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum SeparateCmdError {
+    /// فشل عادي: النصّ الخام كما هو.
+    Plain(String),
+    /// إلغاء المستخدم: الرمز + جملة الإلغاء الواحدة.
+    Cancelled {
+        /// رمز ثابت تعرفه الواجهة (`code.cancelled_by_user` في `i18n.ts`).
+        code: &'static str,
+        /// متن الجملة كما يبنيه الرست.
+        error: String,
+    },
+}
+
+/// **د5: تصنيف خطأ الفصل إلى الغلاف المرمَّز** — نقية للاختبار.
+///
+/// الإلغاء بعينه هو ما متنُه **جملة الإلغاء الواحدة بعينها** (`CANCELLED_BY_USER`
+/// — كل مسارات `cancel_err` في pipeline تُخرجها، و`sep_err`/`media_err`/`dsp_err`
+/// تمرّرها كما هي عبر `run_separation`) — وسواه فشلٌ نصّي كما كان، ولو حمل
+/// «إلغاء» في متنه (مسار مجلدٍ باسمها مثلاً).
+fn separate_cmd_error(e: String) -> SeparateCmdError {
+    if e == crate::pipeline::CANCELLED_BY_USER {
+        SeparateCmdError::Cancelled {
+            code: "cancelled_by_user",
+            error: e,
+        }
+    } else {
+        SeparateCmdError::Plain(e)
+    }
+}
+
 /// Thin wrapper over pipeline::process_file (shared with CLI).
 ///
 /// P1 ROOT CAUSE (same as download_media_cmd): this body runs 3–20 minutes
@@ -545,6 +583,9 @@ async fn remux_to_mp4(
 /// renderer timers kept ticking. Now async + INTERNAL spawn_blocking; the
 /// cancel flag is reset up front on the fast path, and emits keep flowing
 /// from the worker. Frontend promise contract unchanged.
+///
+/// د5: الخطأ يعبر الآن الغلاف المرمَّز [`SeparateCmdError`] — الإلغاء برمزٍ،
+/// والفشل نصّاً كما كان بالحرف.
 #[tauri::command]
 async fn separate_file(
     app: tauri::AppHandle,
@@ -557,7 +598,7 @@ async fn separate_file(
     format: Option<String>,
     keep_instrumental: Option<bool>,
     use_cuda: Option<bool>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SeparateCmdError> {
     // Reset cancel flag before starting (fast path — never blocked).
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel = state.cancel_flag.clone();
@@ -592,7 +633,7 @@ async fn separate_file(
             if throttle::emit_4hz().allow("sep-stage") {
                 let _ = app.emit("sep-stage", serde_json::json!({ "stage": stage, "pct": p.clamp(0.0, 1.0) }));
             }
-        }, None, None)?;
+        }, None, None).map_err(separate_cmd_error)?;
         tracing::info!(target: "pipe", "program-path separate finished ({}; {})",
             throttle::emit_4hz().report("sep-progress"), throttle::emit_4hz().report("sep-stage"));
 
@@ -621,7 +662,57 @@ async fn separate_file(
         }))
     })
     .await
-    .map_err(|e| format!("separate worker failed: {e}"))?
+    .map_err(|e| SeparateCmdError::Plain(format!("separate worker failed: {e}")))?
+}
+
+/// د5: عقد الغلاف المرمَّز — الإلغاء برمزٍ والفشل نصّاً كما كان **ولو حمل
+/// «إلغاء» في متنه** (مجلدٌ باسمها — قبول د5 حرفياً)، والترميز نفسه كما
+/// تعاقدت الواجهة عليه (`untagged`: نصٌّ مسطَّح للفشل، وكائن بالرمز للإلغاء).
+#[cfg(test)]
+mod separate_cmd_error_tests {
+    use super::*;
+
+    #[test]
+    fn d5_cancellation_travels_as_a_code_and_failures_stay_plain_strings() {
+        // الإلغاء: الجملة الواحدة ⇒ رمز + متنها.
+        let e = separate_cmd_error(crate::pipeline::CANCELLED_BY_USER.to_string());
+        match e {
+            SeparateCmdError::Cancelled { code, error } => {
+                assert_eq!(code, "cancelled_by_user", "الرمز هو ما تعرفه الواجهة");
+                assert_eq!(
+                    error,
+                    crate::pipeline::CANCELLED_BY_USER,
+                    "المتن الجملة نفسها"
+                );
+            }
+            SeparateCmdError::Plain(_) => panic!("الإلغاء وصل نصّاً بلا رمز"),
+        }
+        // فشل في مجلد «إلغاء»: نصّه يحمل الكلمة ولا هو إلغاءً ⇒ نصّي كما كان.
+        let e = separate_cmd_error("فشل كتابة المخرج في C:\\out\\إلغاء\\x.mp3".into());
+        assert!(
+            matches!(e, SeparateCmdError::Plain(_)),
+            "فشلٌ يحمل «إلغاء» في مساره مرّ إلغاءً"
+        );
+        // وفشل عادي نصّي كما كان.
+        assert!(matches!(
+            separate_cmd_error("ffmpeg exited with code 1".into()),
+            SeparateCmdError::Plain(_)
+        ));
+        // والترميز: نصٌّ مسطَّح للفشل، وكائن {code, error} للإلغاء.
+        let plain = serde_json::to_value(separate_cmd_error("boom".into())).unwrap();
+        assert_eq!(plain, serde_json::json!("boom"));
+        let coded = serde_json::to_value(separate_cmd_error(
+            crate::pipeline::CANCELLED_BY_USER.to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            coded,
+            serde_json::json!({
+                "code": "cancelled_by_user",
+                "error": crate::pipeline::CANCELLED_BY_USER
+            })
+        );
+    }
 }
 
 /// v1 player surface (songs scope): session queue truth. All instant
