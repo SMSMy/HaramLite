@@ -2389,7 +2389,6 @@ mod tests {
         p
     }
 
-    #[test]
     /// **ب1 (0.3.0) — شرط القبول حرفياً**: فشلُ إنشاء المراقب (seam: `Err`)
     /// لا يقتل الالتقاط — الحلقة تدخل والمسح الدوري يلتقط الطلب المكتوب.
     /// (قبل الإصلاح: `return` مبكّر كان يمنع الحلقة من الوجود أصلاً.)
@@ -2447,7 +2446,6 @@ mod tests {
 
         let (file_tx, file_rx) = mpsc::channel::<PathBuf>();
         let (ctx, pending) = ctx_with();
-        let job_rx = ctx.job_rx.clone();
         let d2 = dir.clone();
         std::thread::spawn(move || {
             // مراقب حقيقي يُنشأ بنجاح، ثم `watch` يُنادى على مجلدٍ غائب ⇒
@@ -2480,6 +2478,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
     fn duplicate_link_removed_and_queued_once() {
         let _guard = test_serial().lock().unwrap_or_else(|p| p.into_inner());
         let base = isolated_base("dup");

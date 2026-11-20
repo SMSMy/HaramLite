@@ -902,8 +902,15 @@ fn persist_then_publish(
 
 /// Sprint D1/D2: persist settings, notify the UI, and apply watch-folder
 /// changes immediately (start/stop/restart the watcher thread).
+///
+/// **ب4 (0.3.0) — أمرٌ غير متزامن والعمل الحاجب في `spawn_blocking`**: كان
+/// الأمر متزامناً على خيط الواجهة، والحفظ (قرص) وتطبيق الخدمات (كان ينضم
+/// لخيط مراقبة في وسط مهمّة DSP) يُمسِكان الواجهة كلها. الآن: التحقق
+/// والقصّ متزامنان (رخيص)، والحفظ والتطبيق في `spawn_blocking` بالترتيب
+/// نفسه — **والقبول النهائي (<100ms على خيط مشغول) من القياس الحي
+/// للإقفال (§٧-5)**، وآلية عدم الامساك نفسها مقيسة في `watch_service::b4_*`.
 #[tauri::command]
-fn set_settings(
+async fn set_settings(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     value: serde_json::Value,
@@ -930,12 +937,21 @@ fn set_settings(
     // فبدون هذا السطر يُحفظ سقف 7 ويُعرض في الواجهة ويُرسل ثانيةً.
     let mut new: settings::Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
     new.normalize();
+    let mem = state.settings.clone();
     let app_data = paths::data_dir();
-    persist_then_publish(&state.settings, &new, |s| {
-        settings::save(&app_data, s).map_err(|e| e.to_string())
-    })?;
-    watch_service::apply_settings(&new);
-    telegram::apply_settings(&new);
+    let new_for_apply = new.clone();
+    // ب4: القرص وتطبيق الخدمات عمْلٌ حاجب — خارج خيط الواجهة، **بالترتيب
+    // نفسه** (النشر في الذاكرة بعد نجاح الكتابة فقط — ٤.ب.١).
+    tauri::async_runtime::spawn_blocking(move || {
+        persist_then_publish(&mem, &new_for_apply, |s| {
+            settings::save(&app_data, s).map_err(|e| e.to_string())
+        })?;
+        watch_service::apply_settings(&new_for_apply);
+        telegram::apply_settings(&new_for_apply);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     // م١: سقف الفتحات إعداد حيّ — يُطبَّق على المهامّ **الجديدة** بلا إعادة
     // تشغيل، ولا يُقاطع المهامّ الجارية (وهو المضمون المقيس في `slots.rs`).
     slots::set_limit(new.max_concurrent_jobs);

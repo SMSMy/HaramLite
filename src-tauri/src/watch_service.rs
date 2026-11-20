@@ -53,6 +53,23 @@ fn should_restart_service(fp_matches: bool, watcher_ok: bool) -> bool {
     !(fp_matches && watcher_ok)
 }
 
+/// **ب4 — إيقاف مقبض قائم بلا انتظار**: العلم مضبوط فوراً، والخيط القديم
+/// يخرج عند أول بوّابة إيقاف في حلقة المراقبة (وبمهمّته الجارية عبر علم
+/// التقدّم)، والانضمام يجري في **خيط منظّف جانبي** يعيد `JoinHandle` له
+/// (للاختبار) — كان `join()` المباشر يمسك المستدعي مدة مهمّة DSP كاملة.
+/// يجمع المورد بلا امساك، ويعيد خيط المنظّف (إن وُجد).
+fn stop_handle_without_blocking(h: &mut WatchHandle) -> Option<std::thread::JoinHandle<()>> {
+    h.stop.store(true, Ordering::SeqCst);
+    h.join.take().and_then(|j| {
+        std::thread::Builder::new()
+            .name("watch-join".into())
+            .spawn(move || {
+                let _ = j.join();
+            })
+            .ok()
+    })
+}
+
 /// The one way to reach the watch handle.
 ///
 /// Audit 2026-09-15 (٤.ب.٩): poison-tolerant. The three call sites below used
@@ -620,9 +637,11 @@ pub fn apply_settings(s: &Settings) {
             .unwrap_or(false);
     let fp = fingerprint(s);
 
-    // Take the old handle under the lock, then join OUTSIDE it: joining a
-    // long DSP job while holding HANDLE froze every other set_settings
-    // caller behind this mutex (audit 2026-09-03).
+    // Take the old handle under the lock, then stop it OUTSIDE the lock —
+    // **بلا join حاجب** (ب4): كان `join()` ينتظر نهاية مهمّة DSP كاملة
+    // (عشرات الدقائق) فيُمسِك كل مستدعي (واجهة الإعدادات عبر `set_settings`
+    // وحدها). العلم مضبوط فوراً والخيط القديم يخرج عند أول بوّابة إيقاف،
+    // والانضمام في خيط منظّف جانبي يجمع المورد بلا امساك.
     let old = {
         // ٤.ب.٩: poison-tolerant (see handle_lock).
         let mut guard = handle_lock();
@@ -637,12 +656,9 @@ pub fn apply_settings(s: &Settings) {
         guard.take()
     };
 
-    // stop whatever was running
+    // stop whatever was running — بلا امساك (ب4).
     if let Some(mut h) = old {
-        h.stop.store(true, Ordering::SeqCst);
-        if let Some(j) = h.join.take() {
-            let _ = j.join();
-        }
+        stop_handle_without_blocking(&mut h);
     }
 
     if !should_run {
@@ -1032,6 +1048,46 @@ mod tests {
         assert!(WatchOutcome::GuardRejected.session_note().is_some());
         assert!(WatchOutcome::Success.session_note().is_none());
         assert!(WatchOutcome::Transient.session_note().is_none());
+    }
+
+    /// **ب4 (0.3.0) — آلية عدم الامساك مقيسة** (والقياس الحيّ <100ms للإقفال
+    /// §٧-5): خيطٌ مشغول (150ms) ومقبضٌ يحمله ⇒ `stop_handle_without_blocking`
+    /// يرجع **قبل** انتهاء الخيط (زمناً وبالحالة)، والعلم مضبوط فوراً،
+    /// والمنظّف يجمعه بعد ذلك.
+    #[test]
+    fn b4_stopping_a_busy_handle_returns_without_joining() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (stop2, fin2) = (stop.clone(), finished.clone());
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150)); // مهمّة مشغولة
+            fin2.store(true, Ordering::SeqCst);
+        });
+        let mut h = WatchHandle {
+            stop,
+            cancel_file: Arc::new(AtomicBool::new(false)),
+            join: Some(worker),
+            fingerprint: "b4".into(),
+            watcher_ok: Arc::new(AtomicBool::new(true)),
+        };
+        let t0 = std::time::Instant::now();
+        let janitor = stop_handle_without_blocking(&mut h);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "أمساك المستدعي {:?} — join حاجب عاد",
+            elapsed
+        );
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "الخيط كان ما يزال مشغولاً لحظة الرجوع ⇒ لا انتظار"
+        );
+        assert!(stop2.load(Ordering::SeqCst), "العلم مضبوط فوراً");
+        janitor
+            .expect("المنظّف يوجد (كان في المقبض JoinHandle)")
+            .join()
+            .unwrap();
+        assert!(finished.load(Ordering::SeqCst), "المنظّف جمع الخيط القديم");
     }
 
     /// Negative test for ٤.ب.٩: a poisoned watch lock must not panic. With the
