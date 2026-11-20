@@ -1345,12 +1345,28 @@ fn dispatch_file(path: &Path, ctx: &DispatchCtx) {
             // Drain the queue: "cancel" must stop EVERYTHING queued, not
             // just the current item — otherwise the worker grabs the next
             // URL at once and starts another 20-minute job.
-            {
+            // **ب5 (0.3.0)**: الروابط المُفرَّغة تُجمع و**تُنسى** — كانت تبقى
+            // في مجموعة الجلسة (`SEEN`) فإعادةُ إرسالها بعد الإلغاء تردّ
+            // `duplicate_link` كذباً: طلبٌ ألغاه المستخدم لم يُعالَج قط.
+            // (والمهمّة الجارية تنسى رابطها في مسار فشلها القائم — الإلغاء
+            // يهبط `Err(cancelled)` في `handle_request` فالنداء القائم يكفي.)
+            let drained: Vec<String> = {
                 let guard = ctx.job_rx.lock().unwrap_or_else(|p| p.into_inner());
-                while guard.try_recv().is_ok() {}
+                let mut urls = Vec::new();
+                while let Ok(job) = guard.try_recv() {
+                    urls.push(job.url);
+                }
+                urls
+            };
+            for url in &drained {
+                forget_seen(url);
             }
             ctx.pending.store(0, Ordering::SeqCst);
-            tracing::warn!(target: "bridge", "أُرسل أمر الإلغاء — سيتوقف العمل الجاري وفُرّغ الطابور");
+            tracing::warn!(
+                target: "bridge",
+                "أُرسل أمر الإلغاء — توقف العمل الجاري وفُرّغ الطابور ({}) ونُسيت روابطه",
+                drained.len()
+            );
             write_state(&serde_json::json!({
                 "running": null,
                 "queue": 0,
@@ -2387,6 +2403,51 @@ mod tests {
         let p = requests_dir().join(name);
         std::fs::write(&p, body).unwrap();
         p
+    }
+
+    /// **ب5 (0.3.0) — شرط القبول حرفياً**: إلغاءٌ ثم إعادة الرابط ⇒ لا
+    /// `duplicate_link`. رابطٌ في الطابور أُفرِغ بالإلغاء لم يُعالَج قط —
+    /// كان يبقى في مجموعة الجلسة فتردّ إعادةُ إرساله «مكرر» كذباً.
+    /// (بعزل بيانات كامل: فرع الإلغاء يكتب ملف الحالة.)
+    #[test]
+    fn b5_a_cancelled_queued_link_is_not_a_duplicate_on_resend() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("b5");
+        let (ctx, pending) = ctx_with();
+        let url = format!("https://example.invalid/b5_{}", nanos());
+
+        // (١) الرابط يُصفّ في الطابور (مجموعة الجلسة تحفظه).
+        let p1 = write_req("req_1.json", &format!(r#"{{"type":"link","url":"{url}"}}"#));
+        dispatch_file(&p1, &ctx);
+        assert_eq!(pending.load(Ordering::SeqCst), 1, "الرابط صفّ");
+
+        // (٢) الإلغاء يفرّغ الطابور.
+        let p2 = write_req("req_2.json", r#"{"type":"cancel"}"#);
+        dispatch_file(&p2, &ctx);
+        assert_eq!(pending.load(Ordering::SeqCst), 0, "الطابور فُرِّغ");
+
+        // (٣) إعادة الرابط نفسه ⇒ يصّف من جديد — لا duplicate_link.
+        let p3 = write_req("req_3.json", &format!(r#"{{"type":"link","url":"{url}"}}"#));
+        dispatch_file(&p3, &ctx);
+        assert!(
+            !p3.exists(),
+            "ملف الإعادة يُستهلك كأي طلب (والسلوك القديم كان يتركه دورة المسح تُسكِته)"
+        );
+        assert_eq!(
+            pending.load(Ordering::SeqCst),
+            1,
+            "إعادةُ الرابط بعد الإلغاء تصّفه — لا تخطيّ مكرر كاذب"
+        );
+        let got = ctx
+            .job_rx
+            .lock()
+            .unwrap_or_else(|q| q.into_inner())
+            .try_recv()
+            .expect("المهمّة المُعادَة في الطابور (لا duplicate_link)");
+        assert_eq!(got.url, url);
+        teardown(&base);
     }
 
     /// **ب1 (0.3.0) — شرط القبول حرفياً**: فشلُ إنشاء المراقب (seam: `Err`)
