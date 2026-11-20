@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -966,9 +967,26 @@ fn write_state(st: &UpdateState) -> Result<(), YtError> {
     crate::atomic::write_atomic_str(&p, &body, "json").map_err(|e| YtError::Io(e.to_string()))
 }
 
+/// **أ4 (0.3.0)**: مهلة نداءَي `--version` — أمرٌ يفترض أنه يعود في ثوانٍ
+/// (بدء بايثون + طبع سطر)، والثنائي المعلّق كان يمسك خيطَ المستدعي إلى الأبد
+/// بـ`.output()` الحاجبة بلا سقف. ومهلةٌ سخيّةٌ للآلات البطيئة، قاطعةٌ
+/// للمعلّق: ‏٢٠ ث.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+
 pub fn local_version() -> Option<String> {
     let exe = resolve_ytdlp()?;
-    let out = make_cmd(&exe).arg("--version").output().ok()?;
+    // أ4: النداء بمهلة عبر `run_cancellable_with_cap_timeout` — المعلّق يُقتل
+    // ويُعاد خطأ مهلة فيصير `None` (كما كان فشلُ النداء)، ولا تغييراً في
+    // سلوك النجاح: مخرجاتُه نفسها تُقرأ كما كانت.
+    let out = crate::proc::run_cancellable_with_cap_timeout(
+        &exe,
+        &[],
+        &["--version"],
+        None,
+        64 * 1024,
+        VERSION_TIMEOUT,
+    )
+    .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .trim()
         .to_string()
@@ -1278,7 +1296,16 @@ pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
         tracing::warn!(target: "ytdlp", "{msg}");
         return UpdateOutcome::new(false, U_SWAP_FAILED, msg);
     }
-    let probe = make_cmd(&target).arg("--version").output();
+    // أ4: فحصُ السلامة بعد التثبيت بمهلة أيضاً — ثنائيٌّ جديدٌ معلّق لا يُمسك
+    // الخيطَ إلى الأبد بل يُقتل ويُعاد خطأ المهلة ⇒ مسار الاسترجاع القائم يشتغل.
+    let probe = crate::proc::run_cancellable_with_cap_timeout(
+        &target,
+        &[],
+        &["--version"],
+        None,
+        64 * 1024,
+        VERSION_TIMEOUT,
+    );
     match probe {
         Ok(o) if o.status.success() => {
             let ver = String::from_utf8_lossy(&o.stdout).trim().to_string();

@@ -37,7 +37,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// دورة الاستطلاع: `try_wait` كل 200 مللي. وهي أيضاً **حدّ الاستجابة المقيس**:
 /// من ضبط الرمز إلى قتل الشجرة لا يمرّ أكثر من دورة واحدة زائد زمن `taskkill`.
@@ -582,7 +582,9 @@ pub fn unregister_phase(pid: u32) {
 // ───────────────────────── تشغيل أداة قابلة للقتل ─────────────────────────
 
 /// **مخرجات أداة بقابلية إلغاء**: نفس ما كانت `.output()` تعيده، لكن الحصاد
-/// يقع في حلقة استطلاع لا في حجب أعمى.
+/// يقع في حلقة استطلاع لا في حجب أعمى. (و`Debug` لصالح `expect_err` في
+/// اختبار المهلة — أ4.)
+#[derive(Debug)]
 pub struct ToolOutput {
     pub status: std::process::ExitStatus,
     pub stdout: Vec<u8>,
@@ -655,8 +657,37 @@ pub fn run_cancellable_with_cap(
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    spawn_and_wait(cmd, args, cancel, cap)
+    spawn_and_wait(cmd, args, cancel, cap, None)
 }
+
+/// **أ4 (0.3.0)**: [`run_cancellable_with_cap`] **بمهلة صريحة** — النداءات
+/// القصيرة المفروض أن تعود بلا هذه المهلة (فحصُ `--version` بعد التحديث
+/// مثلاً) كانت `.output()` حاجبةً بلا سقف زمني: ثنائيٌّ معلّق يمسك خيطَه إلى
+/// الأبد. وبالمهلة تُقتل شجرتُه على حدّ الوقت ويُعاد [`TIMEOUT`] — خطأُ مهلة
+/// لا إلغاء (رمزُ الإلغاء لم يُضبَط) ولا فشلُ أداة.
+pub fn run_cancellable_with_cap_timeout(
+    program: &Path,
+    envs: &[(&str, &str)],
+    args: &[&str],
+    cancel: Option<&CancelToken>,
+    cap: usize,
+    timeout: Duration,
+) -> Result<ToolOutput, String> {
+    let deadline = Instant::now() + timeout;
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    spawn_and_wait(cmd, args, cancel, cap, Some(deadline))
+}
+
+/// **الرسالة الواحدة لمهلة الأداة (أ4)** — خطأُ مهلة مُسمّى لا إلغاء ولا فشل.
+pub const TIMEOUT: &str = "انتهت مهلة نداء الأداة — فُصلت العملية";
 
 /// [`run_cancellable`] بوسائط من نوع `OsString` — تستعمله اختبارات اليتيم
 /// (مسار أداة وهمية ووسائط مبنية في زمن التشغيل).
@@ -676,7 +707,7 @@ pub fn run_cancellable_cmd(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.args(args);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    wait_child_cap(child, cancel, TAIL_CAP)
+    wait_child_cap(child, cancel, TAIL_CAP, None)
 }
 
 fn spawn_and_wait(
@@ -684,6 +715,7 @@ fn spawn_and_wait(
     args: &[&str],
     cancel: Option<&CancelToken>,
     cap: usize,
+    deadline: Option<Instant>,
 ) -> Result<ToolOutput, String> {
     // **الحدّ هنا لا في المستدعي**: كل عمليات هذا المستودع تُشغَّل بمخرجات
     // موصولة تقرؤها خيوطنا — فلا طفل يكتب على أنبوب لا يقرؤه أحد.
@@ -691,7 +723,7 @@ fn spawn_and_wait(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd.args(args);
     let child = cmd.spawn().map_err(|e| e.to_string())?;
-    wait_child_cap(child, cancel, cap)
+    wait_child_cap(child, cancel, cap, deadline)
 }
 
 /// الحلقة الواحدة: تسجيل ⇒ استطلاع ⇒ (قتل) ⇒ حصاد ⇒ مخرجات.
@@ -712,6 +744,7 @@ fn wait_child_cap(
     mut child: Child,
     cancel: Option<&CancelToken>,
     cap: usize,
+    deadline: Option<Instant>,
 ) -> Result<ToolOutput, String> {
     // القاتل **في اليد** لا في السِجلّ وحده: به يُقتل الطفل من هذه الحلقة ولو
     // لم يكن على الخيط سياق مهمّة (فلا نافذة تعتمد على وجود سياق).
@@ -753,6 +786,18 @@ fn wait_child_cap(
             tracing::warn!(target: "proc", "إلغاء: قتل شجرة العملية {pid} (ومعها مخدّم مدمجها)");
             kill_now(pid);
             killed = true;
+        }
+        // **أ4 — المهلة**: حدُّ الوقت عَبَر ⇒ قتل الشجرة وخطأ المهلة المسمّى.
+        // (بعد فحص الإلغاء: قرارُ المستخدم يسبق السقف الزمني إن اجتمعا.)
+        if let Some(d) = deadline {
+            if Instant::now() >= d {
+                tracing::warn!(target: "proc", "انتهت مهلة العملية {pid} — قتل شجرتها");
+                kill_now(pid);
+                let _ = child.wait();
+                let _ = collect(out_thread, err_thread);
+                unregister_phase(pid);
+                return Err(TIMEOUT.into());
+            }
         }
         std::thread::sleep(POLL);
     };
@@ -962,6 +1007,40 @@ pub static DIRECT_KILLS: std::sync::atomic::AtomicUsize = std::sync::atomic::Ato
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **أ4 — المهلة**: ثنائيٌّ معلّق على نداءٍ قصير ⇒ خطأ [`TIMEOUT`] المسمّى
+    /// يرجع **بسرعة المهلة** لا بنهاية العملية، والنجاحُ بلا مهلةٍ تُضرب غيرُ
+    /// متغيَّر. (القتل نفسه بمسار الإلغاء القائم — نفس `kill_now`.)
+    #[test]
+    fn a_hanging_tool_hits_the_timeout_and_a_quick_tool_still_passes() {
+        let t0 = Instant::now();
+        let err = run_cancellable_with_cap_timeout(
+            std::path::Path::new("cmd"),
+            &[],
+            &["/C", "ping -n 60 127.0.0.1"],
+            None,
+            64 * 1024,
+            Duration::from_millis(800),
+        )
+        .expect_err("المعلّق يجب أن يفشل بالمهلة");
+        assert_eq!(err, TIMEOUT, "الرسالة المسمّاة لا فشل أداة: {err}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "الخيط عاد بمهلة لا بانتظار الستين ثانية"
+        );
+
+        // والسريع الصغير يمرّ بلا مساس — المهلة سقفٌ لا بوّابة.
+        let ok = run_cancellable_with_cap_timeout(
+            std::path::Path::new("cmd"),
+            &[],
+            &["/C", "echo hl-ok"],
+            None,
+            64 * 1024,
+            Duration::from_secs(20),
+        )
+        .expect("السريع لا يُمَس بالمهلة");
+        assert!(ok.status.success());
+    }
 
     /// **رمز المهمّة الواحد**: ما يضبطه `cancel_job` هو نفسه ما يقرؤه الجسم —
     /// نسخُ `CancelToken` تشير إلى العلم نفسه (ولو كانت نسخاً مستقلّة لكان
