@@ -581,11 +581,11 @@ export async function cancelQueueItem(
   invoker: JobInvoker = invoke,
 ): Promise<CancelOutcome> {
   const outcome = await cancelPath(invoker, file);
-  if (outcome.kind === 'local') {
-    // المهمّة لم تبدأ بعد (أو انتهت للتوّ): الإلغاء محلي — نفس ما يفعله
-    // مسار F-3 في زرّ الفصل، ولا إلغاء عامّ.
-    batchAbort = true;
-  }
+  // د4 (0.3.0): فرع 'local' **لا يضبط `batchAbort` بعد اليوم** — كان هنا
+  // `batchAbort = true` فيوقف بقية الطابور كلّه لأنّ مستخدماً ألغى صفاً
+  // واحداً مهمّتُه لم تُسجَّل بعد أو انتهت للتوّ. إلغاءُ الصفّ يلغي **مهمّته
+  // وحدها**، وإيقافُ الدفعة قرارٌ صريح لا يُخمَّن من نية إلغاء صفٍّ: زرّ
+  // الفصل أثناء دفعة (F-3، علم 913) أو `stopBatch`.
   reportCancelOutcome(outcome, file);
   return outcome;
 }
@@ -595,7 +595,16 @@ export async function cancelQueueItem(
 async function cancelRunningPath(): Promise<void> {
   const file = runInFlightPath;
   if (!file) {
-    // لا مسار معروف ⇒ لا نخمّن مهمّة ولا نقتل عريضاً: نقول ما نعرفه فقط.
+    // **د4-ب (0.3.0) — القرار الموثَّق لموضع `!file`** (زرّ الفصل يعمل إلغاءً
+    // F-3/F-4 والمهمّة الجارية غير معروفة — نافذة حقيقية: التشغيل المفرد لا
+    // يضبط `runInFlightPath`، وبين بدء الدفعة وتسجيل أول مهمّة):
+    // ١) **لا نخمّن مهمّة ولا نقتل عريضاً عامّاً** — الرسالة `stop_local_queued`
+    //    تقول ما نعرفه فقط (عقد م٢: لا `cancel_job` بلا هدف ولا `cancel_process`).
+    // ٢) **والعلم يُضبَط**: نية المستخدم كانت إيقاف العمل الجاري، فلا تكمل
+    //    الدفعة ما بقي لها خلف ظهر ضاغطٍ للإيقاف — بخلاف إلغاء الصفّ (د4)
+    //    الذي يستهدف مهمّة صفٍّ وحدها ولا يقرّر على ما سواها.
+    // ٣) **والعلم لا يتسرّب إلى دفعة قادمة**: حلقة الدفعة تضبطه false عند
+    //    بدئها (953) — واختبار stopBar يثبت السلوكين معاً.
     const note = document.getElementById('stop-note');
     if (note) {
       note.textContent = t('stop_local_queued');
