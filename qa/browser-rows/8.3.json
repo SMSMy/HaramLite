@@ -109,7 +109,7 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "64c9c01f3ecb0672a3828e7578813999d772e88bde2606817ab62609e67bda5a"
+      "sha256": "d8edb0427025db5ba2811b5ad58a244657c4782775fccac7b0fc7a03f46abbc6"
     },
     {
       "path": "src-tauri/src/pipeline.rs",

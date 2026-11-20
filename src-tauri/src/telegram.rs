@@ -402,13 +402,16 @@ impl TgConfig {
             token,
             owner_id: owner.parse::<i64>().ok(),
             audio_only: s.telegram_audio_only,
-            // A URL without a scheme is what people actually type.
-            local_url: if local.is_empty() {
-                None
-            } else if local.starts_with("http") {
-                Some(local.trim_end_matches('/').to_string())
-            } else {
-                Some(format!("http://{}", local.trim_end_matches('/')))
+            // A URL without a scheme is what people actually type — and the
+            // normalization is `normalize_local_url` alone (ج2: المصدر الواحد
+            // للبوابة والـconfig، فلا يُحكَم على نصٍّ ويُبنى آخر).
+            local_url: {
+                let normalized = normalize_local_url(&local);
+                if normalized.is_empty() {
+                    None
+                } else {
+                    Some(normalized)
+                }
             },
             group_mode: if crate::settings::clamp_group_mode(&s.telegram_group_mode)
                 == crate::settings::GROUP_MODE_ALL
@@ -444,6 +447,113 @@ impl TgConfig {
             .clone()
             .unwrap_or_else(|| "https://api.telegram.org".to_string());
         format!("{base}/bot{}", self.token)
+    }
+}
+
+// ── ج2 (0.3.0): بوابة حفظ عنوان خادم تيليجرام المحلي — نقية للاختبار ─────────
+//
+// **القرار المالكي**: العنوان المحلي على loopback هو الوعد الإعلاني
+// (سياسة الخصوصية تعد بخادم Bot API محلي بلا سقف 2GB للسحابة) ⇒ **تحذير +
+// تأكيد صريح عند الحفظ ولا رفض**؛ وعنوان **خارجي** بلا تأكيد صريح ⇒ لا حفظ
+// ولا `bot{token}` يُرسل إليه. **وقيد الأمان العام**: مخطط العنوان http/https
+// حصراً — وسواهما (file: · javascript: · ws:) رفضٌ دائماً لا تأكيدَ يعبره.
+
+/// تطبيع عنوان الخادم كما يفعله `from_settings` — **مصدر واحد** للبوابة
+/// والـconfig (لا يُحكَم على نصٍّ ويُحفَظ آخر).
+pub fn normalize_local_url(raw: &str) -> String {
+    let local = raw.trim();
+    if local.is_empty() {
+        return String::new();
+    }
+    if local.starts_with("http") {
+        local.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", local.trim_end_matches('/'))
+    }
+}
+
+/// مضيف العنوان المطبَّع (`scheme://host[:port]/…`) — نقية. المنفذ يُقصّ
+/// (وIPv6 بين قوسين يُستخلص كما هو) وإلا فـ`127.0.0.1:8081` لم تكن loopback.
+fn local_url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let hostport = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let host = if let Some(end) = hostport.strip_prefix('[') {
+        // IPv6 بين قوسين: [::1]:8081 ⇒ ::1
+        end.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// هل المضيف loopback (الجهاز نفسه)? — localhost · 127.x · ::1.
+/// الثابت: المستدعي الوحيد هو البوابة، ومضيفها آتٍ من `local_url_host` الذي
+/// يجرّد أقواس IPv6 سلفاً — فلا مضيفاً بقوسين يصل هنا (وقد كانت النسختان
+/// `"[::1]"` و`"[0000:…0001]"` هنا مقوّيتين بلا مستدعٍ يمرّ بهما، وحارس
+/// `no_bot_text_carries_literal_markdown_markup` يمنع `[`/`]` حرفيّتين في
+/// نصوص الإنتاج لأنها تنسيق تلغرام).
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost" || host.starts_with("127.") || host == "::1"
+}
+
+/// قرار البوابة: السماح (بتحذيرٍ اختياري يُسجَّل) أو الرفض (بسببه).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalUrlGate {
+    Allow { warning: Option<String> },
+    Refuse(String),
+}
+
+/// **بوابة حفظ `telegram_local_url`** — تُنادى عند **تغيّر** العنوان فقط
+/// (وإلا لاحتاج كل حفظٍ عَرَضيٍّ تأكيداً من جديد).
+pub fn telegram_local_url_gate(raw: &str, confirmed: bool) -> LocalUrlGate {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return LocalUrlGate::Allow { warning: None };
+    }
+    // **المخطط يُفحص على الخام قبل التطبيع** — وإلا فـ`ftp://…` (لا يبدأ بـ
+    // http) تُطبَّع `http://ftp://…` فيضيع مخططه فيُسمح به.
+    let url = if trimmed.contains("://") {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        // عنوان بلا مخطط هو ما يكتبه الناس فعلاً ⇒ http كما يفعل from_settings.
+        format!("http://{}", trimmed.trim_end_matches('/'))
+    };
+    // المخطط http/https حصراً (قيد الأمان العام) — لا تأكيدَ يعبر غيرهما.
+    let scheme_ok = url
+        .split_once("://")
+        .map(|(s, _)| s == "http" || s == "https")
+        .unwrap_or(false);
+    if !scheme_ok {
+        return LocalUrlGate::Refuse("مخطط العنوان غير مدعوم — http/https فقط".into());
+    }
+    let Some(host) = local_url_host(&url) else {
+        return LocalUrlGate::Refuse("عنوان بلا مضيف".into());
+    };
+    if is_loopback_host(&host) {
+        // الوعد الإعلاني: خادم محلي على جهاز المستخدم — تحذير وتأكيد، لا رفض.
+        LocalUrlGate::Allow {
+            warning: Some(format!(
+                "خادم Bot API محلي ({url}) — التوكن يُرسل إليه ضمن جهازك"
+            )),
+        }
+    } else if confirmed {
+        LocalUrlGate::Allow {
+            warning: Some(format!(
+                "خادم Bot API خارجي مؤكَّد ({url}) — التوكن يُرسل إليه صراحةً بإرادة المستخدم"
+            )),
+        }
+    } else {
+        LocalUrlGate::Refuse(
+            "عنوان خادم تيليجرام خارج جهازك يتطلب تأكيداً صريحاً عند الحفظ — لم يُحفَظ ولا يُرسل إليه التوكن".into(),
+        )
     }
 }
 
@@ -1747,6 +1857,39 @@ const TEXTS: &[(&str, &str)] = &[
     ("✗ فشلت المعالجة: {e}", "✗ processing failed: {e}"),
     ("✗ لم ينتج ملف", "✗ no file was produced"),
     ("✗ مسار الملف المحلي غير موجود", "✗ the local file path does not exist"),
+    // ج2: أخطاء تقييد file_path — تصل حوار تيليجرام عبر «تعذر استلام الملف».
+    (
+        "مسار الملف فارغ",
+        "the file path is empty",
+    ),
+    (
+        "مسار الملف يحمل صعوداً بمجلد العمل — رفض دائم",
+        "the file path climbs out of the working folder — refused",
+    ),
+    (
+        "مسار الملف يحمل مخططاً — رفض دائم",
+        "the file path carries a scheme — refused",
+    ),
+    (
+        "مسار الملف يحمل فاصل ويندوز — رفض",
+        "the file path carries a Windows separator — refused",
+    ),
+    (
+        "مسار الملف مطلق في مسار السحابة — رفض دائم",
+        "the file path is absolute on the cloud transport — refused",
+    ),
+    (
+        "مسار الملف بمحرك بلا جذر — رفض دائم",
+        "the file path has a drive without a root — refused",
+    ),
+    (
+        "مسار الملف خارج مجلد العمل — رفض دائم",
+        "the file path is outside the working folder — refused",
+    ),
+    (
+        "مسار الملف غير نسبّيّ — رفض دائم",
+        "the file path is not relative — refused",
+    ),
     (
         "❌ أ\u{64f}لغي الإرسال — الناتج باق\u{64d} في مجلد النتائج ولم ي\u{64f}حذف.",
         "❌ The upload was cancelled — the result is still in the results folder and was not deleted.",
@@ -1889,6 +2032,13 @@ const NON_SENT: &[&str] = &[
     "تعذ\u{651}ر حفظ لغة المحادثة: {e}",
     // ج1: سجلّ تطوير لحلقة إعادة مزامنة التراكم — لا يصل إلى تلغرام.
     "فشلت مزامنة التراكم (محاولة {attempts}): {e} — إعادة قبل دخول الحلقة",
+    // ج2: بوابة حفظ العنوان المحلي — الرفض يُعرض في واجهة البرنامج (حفظ
+    // الإعدادات) والتحذير سجلّ تطوير — لا نصٌّ منها يصل إلى تلغرام.
+    "مخطط العنوان غير مدعوم — http/https فقط",
+    "عنوان بلا مضيف",
+    "خادم Bot API محلي ({url}) — التوكن يُرسل إليه ضمن جهازك",
+    "خادم Bot API خارجي مؤكَّد ({url}) — التوكن يُرسل إليه صراحةً بإرادة المستخدم",
+    "عنوان خادم تيليجرام خارج جهازك يتطلب تأكيداً صريحاً عند الحفظ — لم يُحفَظ ولا يُرسل إليه التوكن",
     // ③ أخطاء إعداد البوت: تُعرَض في **واجهة البرنامج** لا في تلغرام، ولها
     //    ترجمتها في واجهته (`src/`) — فلا تُترجَم مرّتين.
     "تعذ\u{651}ر ضبط هوية البوت: {e}",
@@ -2306,7 +2456,89 @@ fn answer_callback(cfg: &TgConfig, id: &str, text: &str) {
     let _ = call(cfg, "answerCallbackQuery", &body, Duration::from_secs(10));
 }
 
-fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(String, u64), String> {
+// ── ج2 (0.3.0): تقييد `file_path` بمجلد العمل — في الحالتين بلا استثناء ──────
+//
+// **العلة**: المسار الذي يعيده الخادم كان يُستعمل كما وصل: السحابة تبني به
+// رابط الطلب (فـ`..` أو مسار مطلق أو `file:` كان يخرج من فضاء الملفات
+// الافتراضي)، والمحلي ينسخ به **أي مسار على القرص** (`std::fs::copy` بلا
+// قيد) فخادمٌ مخترق أو مخطئ يسلّم ملفاً من أي مكان فيُرسَل إلى المحادثة.
+// **العلاج**: المسار إمّا نسبّيّ نقيّ يُحلّ **داخل مجلد العمل**، أو مطلقٌ
+// يقع تحته فعلاً — وسواهما رفضٌ دائم لا تأكيدَ يعبره.
+
+/// المسار المقيَّد: نسبّيّ السحابة (يُبنى به رابط الطلب)، أو محليٌّ محلول
+/// **داخل مجلد العمل** (يُنسَخ منه مباشرة).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfinedPath {
+    CloudRelative(String),
+    LocalInsideWork(PathBuf),
+}
+
+/// مكوّنات المسار ممنوع منها الصعود أو الغرابة — نقية للاختبار.
+fn path_components_escape(p: &Path) -> bool {
+    p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )
+    })
+}
+
+/// **تقييد `file_path` بمجلد العمل** — نقية للاختبار.
+/// `local=false` ⇒ مسار نسبّيّ السحابة: بلا مخطط وبلا جذر وبلا صعود.
+/// `local=true` ⇒ إمّا نسبّيّ يُحلّ تحت `work` بالبناء، أو مطلقٌ يقع تحته
+/// (مقارنة المكوّنات بلا حسّ حالة الأحرف على ويندوز) — وسواهما رفض.
+pub fn confine_file_path(remote: &str, local: bool, work: &Path) -> Result<ConfinedPath, String> {
+    let raw = remote.trim();
+    if raw.is_empty() {
+        return Err("مسار الملف فارغ".into());
+    }
+    let p = Path::new(raw);
+    if path_components_escape(p) {
+        return Err("مسار الملف يحمل صعوداً بمجلد العمل — رفض دائم".into());
+    }
+    if !local {
+        // السحابة: فضاء الملفات الافتراضي نسبّيّ حصراً — والجذر المطلق على
+        // ويندوز قد لا يُعدّ "مطلقاً" لِـ`is_absolute` (بلا محرك) فالشرط صريح.
+        // والشرطة المعكوسة هنا ليست فاصلاً أصلياً (روابط الطلب بمائلة أمامية).
+        if raw.contains("://") {
+            return Err("مسار الملف يحمل مخططاً — رفض دائم".into());
+        }
+        if raw.contains('\\') {
+            return Err("مسار الملف يحمل فاصل ويندوز — رفض".into());
+        }
+        if p.is_absolute() || raw.starts_with('/') {
+            return Err("مسار الملف مطلق في مسار السحابة — رفض دائم".into());
+        }
+        return Ok(ConfinedPath::CloudRelative(raw.to_string()));
+    }
+    // المحلي: النسبيّ يُحلّ تحت مجلد العمل بالبناء، والمطلق يجب أن يقع تحته
+    // (مقارنة بلا حسّ حالة الأحرف وبحدّ مكوّن لا بادئة نصّية: `telegram-evil`
+    // لا تمرّ كبادئة لـ`telegram`). ومسارٌ بمحرك بلا جذر (`C:relative`)
+    // دلالته غريبة ⇒ رفض صريح لا تخمين.
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::Prefix(_)))
+        && !p.is_absolute()
+    {
+        return Err("مسار الملف بمحرك بلا جذر — رفض دائم".into());
+    }
+    if p.is_absolute() {
+        let wp = work.to_string_lossy().to_lowercase();
+        let pp = p.to_string_lossy().to_lowercase();
+        let inside = pp.starts_with(&wp) && {
+            let after = &pp[wp.len()..];
+            after.starts_with(['\\', '/'])
+        };
+        if !inside {
+            return Err("مسار الملف خارج مجلد العمل — رفض دائم".into());
+        }
+        return Ok(ConfinedPath::LocalInsideWork(p.to_path_buf()));
+    }
+    let resolved = work.join(p);
+    Ok(ConfinedPath::LocalInsideWork(resolved))
+}
+
+fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(ConfinedPath, u64), String> {
+    let work = work_dir(&crate::paths::data_dir());
     let v = call(
         cfg,
         "getFile",
@@ -2319,7 +2551,8 @@ fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(String, u64), String> {
         .ok_or("لا مسار للملف في رد تيليجرام")?
         .to_string();
     let size = v.get("file_size").and_then(Value::as_u64).unwrap_or(0);
-    Ok((path, size))
+    let confined = confine_file_path(&path, cfg.is_local(), &work).map_err(|e| format!("✗ {e}"))?;
+    Ok((confined, size))
 }
 
 /// Cloud transport: files come over HTTPS and the bot is capped at 20 MB.
@@ -2334,6 +2567,13 @@ fn download_cloud_file(
     cancel: &std::sync::Arc<AtomicBool>,
     progress: &dyn Fn(u64),
 ) -> Result<u64, String> {
+    // **ج2 — دفاعٌ ثانٍ بعمق**: المسار نسبّيّ فضاء الملفات الافتراضي حصراً —
+    // `get_file` يقيد أصلاً وهنا الحرس نفسه على مدخل البناء مباشرة.
+    let work = work_dir(&crate::paths::data_dir());
+    match confine_file_path(remote_path, false, &work)? {
+        ConfinedPath::CloudRelative(_) => {}
+        _ => return Err("مسار الملف غير نسبّيّ — رفض دائم".into()),
+    }
     let url = format!(
         "{}/file/bot{}/{}",
         cfg.local_url
@@ -6823,7 +7063,7 @@ fn run_job(
             status
                 .borrow_mut()
                 .set(cfg, RECEIVING_TEXT.to_string(), true);
-            let (remote, size) = match get_file(cfg, file_id) {
+            let (confined, size) = match get_file(cfg, file_id) {
                 Ok(v) => v,
                 Err(e) => {
                     status
@@ -6838,44 +7078,48 @@ fn run_job(
             }
             let safe = sanitize_name(name);
             let dest = scratch.join(format!("{}_{}", nanos(), safe));
-            if cfg.is_local() {
-                // A local Bot API server hands us a real path on this disk.
-                let src = PathBuf::from(&remote);
-                if src.is_file() {
-                    match std::fs::copy(&src, &dest) {
+            // **ج2**: المسار المقيَّد هو مصدر القراءة الوحيد — المحليّ محلول
+            // داخل مجلد العمل (نسبيّاً تحت `work` أو مطلقٍ يقع تحته)، والسحابيّ
+            // نسبّيّ فضاء الملفات الافتراضي. لا قراءة من خارج التقييم إطلاقاً.
+            match confined {
+                ConfinedPath::LocalInsideWork(src) => {
+                    if src.is_file() {
+                        match std::fs::copy(&src, &dest) {
+                            Ok(_) => {
+                                scratch_files.track(&dest);
+                                dest
+                            }
+                            Err(e) => {
+                                status
+                                    .borrow_mut()
+                                    .end(cfg, format!("✗ تعذر نسخ الملف: {e}"));
+                                return;
+                            }
+                        }
+                    } else {
+                        status
+                            .borrow_mut()
+                            .end(cfg, "✗ مسار الملف المحلي غير موجود".into());
+                        return;
+                    }
+                }
+                ConfinedPath::CloudRelative(remote) => {
+                    match download_cloud_file(
+                        cfg,
+                        &remote,
+                        &dest,
+                        CLOUD_DOWNLOAD_MAX_BYTES,
+                        &cancel,
+                        &|written| report_receive_progress(cfg, &status, size, written),
+                    ) {
                         Ok(_) => {
                             scratch_files.track(&dest);
                             dest
                         }
                         Err(e) => {
-                            status
-                                .borrow_mut()
-                                .end(cfg, format!("✗ تعذر نسخ الملف: {e}"));
+                            status.borrow_mut().end(cfg, format!("✗ {e}"));
                             return;
                         }
-                    }
-                } else {
-                    status
-                        .borrow_mut()
-                        .end(cfg, "✗ مسار الملف المحلي غير موجود".into());
-                    return;
-                }
-            } else {
-                match download_cloud_file(
-                    cfg,
-                    &remote,
-                    &dest,
-                    CLOUD_DOWNLOAD_MAX_BYTES,
-                    &cancel,
-                    &|written| report_receive_progress(cfg, &status, size, written),
-                ) {
-                    Ok(_) => {
-                        scratch_files.track(&dest);
-                        dest
-                    }
-                    Err(e) => {
-                        status.borrow_mut().end(cfg, format!("✗ {e}"));
-                        return;
                     }
                 }
             }
@@ -13133,6 +13377,121 @@ mod tests {
         );
         assert_eq!(process_status_text(0.0), "🎛️ فصل الصوت… ▱▱▱▱▱▱▱▱▱▱ 0%");
         assert_eq!(process_status_text(62.0), "🎛️ فصل الصوت… ▰▰▰▰▰▰▱▱▱▱ 62%");
+    }
+
+    /// **ج2 (0.3.0) — بوابة حفظ العنوان المحلي (شرط القبول حرفياً)**: عنوان
+    /// خارجي بلا تأكيد ⇒ رفض (لا حفظ ولا توكن) · مؤكَّد ⇒ يعمل · loopback ⇒
+    /// تحذير **ولا رفض أبداً** (وعد سياسة الخصوصية بخادم محلي) · المخطط
+    /// غير http/https ⇒ رفض دائم لا تأكيدَ يعبره.
+    #[test]
+    fn j2_the_local_url_gate_refuses_external_without_confirmation() {
+        // فارغ ⇒ السحابة بلا تحذير ولا تأكيد.
+        assert_eq!(
+            telegram_local_url_gate("", false),
+            LocalUrlGate::Allow { warning: None }
+        );
+        // loopback: تأكيدٌ أو بدونه ⇒ سماح بتحذير — **لا رفض** (الوعد الإعلاني).
+        for raw in [
+            "127.0.0.1:8081",
+            "localhost:8081",
+            "http://127.0.0.1:8081/",
+            "[::1]:8081",
+        ] {
+            match telegram_local_url_gate(raw, false) {
+                LocalUrlGate::Allow { warning } => {
+                    assert!(warning.is_some(), "loopback يحمل تحذيراً: {raw}");
+                }
+                LocalUrlGate::Refuse(r) => panic!("loopback لا يُرفض: {raw} ⇒ {r}"),
+            }
+        }
+        // خارجي بلا تأكيد ⇒ رفض (نصّه يذكر التأكيد وعدم الإرسال).
+        match telegram_local_url_gate("bot.example.org:8081", false) {
+            LocalUrlGate::Refuse(r) => {
+                assert!(r.contains("تأكيداً صريحاً"), "السبب يذكر التأكيد: {r}");
+            }
+            LocalUrlGate::Allow { .. } => panic!("خارجي بلا تأكيد مرّ"),
+        }
+        // خارجي مؤكَّد ⇒ يعمل بتحذير يذكر الإرادة الصريحة.
+        match telegram_local_url_gate("bot.example.org:8081", true) {
+            LocalUrlGate::Allow { warning } => {
+                assert!(warning.is_some());
+            }
+            LocalUrlGate::Refuse(r) => panic!("خارجي مؤكَّد رُفض: {r}"),
+        }
+        // المخطط غير http/https ⇒ رفض حتى مع التأكيد (قيد الأمان العام).
+        for raw in [
+            "ftp://127.0.0.1:8081",
+            "javascript://alert",
+            "ws://127.0.0.1:8081",
+        ] {
+            assert!(
+                matches!(telegram_local_url_gate(raw, true), LocalUrlGate::Refuse(_)),
+                "مخطط غير مدعوم رُفض: {raw}"
+            );
+        }
+        // والتطبيع مصدر واحد مع from_settings (حفظُ ما حُكِم عليه لا نصٍّ آخر).
+        assert_eq!(
+            normalize_local_url("127.0.0.1:8081"),
+            "http://127.0.0.1:8081"
+        );
+        assert_eq!(normalize_local_url("http://x:80/"), "http://x:80");
+    }
+
+    /// **ج2 — تقييد `file_path` بمجلد العمل (شرط القبول حرفياً)**: مسارٌ خارج
+    /// المجلد ⇒ **رفض دائم** في الحالتين (السحابة والمحلي) بلا استثناء.
+    #[test]
+    fn j2_file_path_never_leaves_the_working_folder() {
+        let work = Path::new("C:\\hl\\appdata\\telegram");
+        // السحابة: نسبّيّ نقيّ يمرّ، وكل ما يخرج من الفضاء الافتراضي يُرفض.
+        assert_eq!(
+            confine_file_path("documents/file_1.mp4", false, work).unwrap(),
+            ConfinedPath::CloudRelative("documents/file_1.mp4".into())
+        );
+        for bad in [
+            "../../etc/passwd",
+            "/absolute/cloud",
+            "file://C:/x",
+            "https://evil/x",
+            "a\\b",
+            "../x",
+        ] {
+            assert!(
+                confine_file_path(bad, false, work).is_err(),
+                "مسار سحابة خارج الفضاء رُفض: {bad}"
+            );
+        }
+        // المحلي: خارج المجلد ⇒ رفض دائم (مطلق خارجي، صعود، UNC، محرك نسبّي).
+        for bad in [
+            "C:\\Windows\\system32\\cmd.exe",
+            "C:\\hl\\appdata\\telegram-evil\\f.bin",
+            "C:\\hl\\appdata\\telegram\\..\\..\\x",
+            "\\\\server\\share\\f.bin",
+            "C:relative\\x",
+        ] {
+            assert!(
+                confine_file_path(bad, true, work).is_err(),
+                "مسار محلي خارج المجلد مرّ: {bad}"
+            );
+        }
+        // المحلي داخل المجلد: مطلقٌ يقع تحته يمرّ كما هو…
+        assert_eq!(
+            confine_file_path("C:\\hl\\appdata\\telegram\\doc\\f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from("C:\\hl\\appdata\\telegram\\doc\\f.mp4"))
+        );
+        // …والنسبيّ **يُحلّ تحت المجلد بالبناء** (لا يقرأ من CWD كما كان) —
+        // وبالفاصلين معاً (المعكوسة فاصلٌ أصليّ في ويندوز للمسارات المحلية).
+        assert_eq!(
+            confine_file_path("photos/f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from("C:\\hl\\appdata\\telegram\\photos/f.mp4"))
+        );
+        assert_eq!(
+            confine_file_path("photos\\f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from(
+                "C:\\hl\\appdata\\telegram\\photos\\f.mp4"
+            ))
+        );
+        // الفارغ رفض.
+        assert!(confine_file_path("  ", true, work).is_err());
     }
 
     /// **ج1 (0.3.0) — شرط القبول حرفياً**: فشلُ أول نداء تراكم ⇒ الحلقة لا

@@ -933,10 +933,36 @@ async fn set_settings(
             value[key] = serde_json::Value::String(existing);
         }
     }
+    // **ج2 (0.3.0) — بوابة حفظ عنوان خادم تيليجرام المحلي**: تُحكَم عند
+    // **التغيّر** فقط (كل حفظٍ عَرَضيٍّ يمرّ بالعنوان القائم كما هو)،
+    // وعلم التأكيد يُقرأ من الحمولة الخام قبل استهلاكها — رفضٌ هنا يعني
+    // **لا حفظاً ولا `bot{token}`** يُرسل إلى العنوان (البوابة قبل
+    // `persist_then_publish` والبقاء على الإعداد القائم).
+    let local_url_confirmed = value
+        .get("telegram_local_url_confirmed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     // م١: القصّ قبل الحفظ والنشر — `from_value` لا يمرّ بـ`settings::load`،
     // فبدون هذا السطر يُحفظ سقف 7 ويُعرض في الواجهة ويُرسل ثانيةً.
     let mut new: settings::Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
     new.normalize();
+    {
+        let old_local = current.telegram_local_url.trim().to_string();
+        let new_local = new.telegram_local_url.trim().to_string();
+        if !new_local.is_empty() && new_local != old_local {
+            match telegram::telegram_local_url_gate(&new.telegram_local_url, local_url_confirmed) {
+                telegram::LocalUrlGate::Allow { warning } => {
+                    if let Some(w) = warning {
+                        tracing::warn!(target: "telegram", "{w}");
+                        crate::logging::push_line("warn", &w);
+                    }
+                }
+                telegram::LocalUrlGate::Refuse(reason) => {
+                    return Err(reason);
+                }
+            }
+        }
+    }
     let mem = state.settings.clone();
     let app_data = paths::data_dir();
     let new_for_apply = new.clone();

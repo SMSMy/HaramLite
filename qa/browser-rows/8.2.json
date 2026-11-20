@@ -4,7 +4,7 @@
   "title": "مشغّل يوتيوب (صفحة مُحاكاة)",
   "evaluator": "scripts/check-browser-rows.mjs",
   "evaluator_sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f",
-  "engine": "cdp (Chrome/156.0.8078.80)",
+  "engine": "cdp (Chrome/157.0.8103.80)",
   "measured": true,
   "verdict": "pass",
   "outputs": [

@@ -15,7 +15,7 @@
  * main.ts — لا منطق جديد ولا تغيير سلوك.
  */
 import { invoke } from '@tauri-apps/api/core';
-import { currentLang } from './i18n';
+import { currentLang, t } from './i18n';
 import { logOpenState } from './log';
 
 /* ── unified settings sync (Sprint D1) ──────────────────────────────── */
@@ -158,10 +158,80 @@ export function collectSettings(): RustSettings {
     max_concurrent_jobs: clampConcurrentJobs(Number(localStorage.getItem('hl.max_jobs'))),
   };
 }
+/* ── ج2 (0.3.0) — تأكيد عنوان خادم تيليجرام عند الحفظ (مرآة الواجهة) ────────
+ * المرآة الواجهية لبوابة الرست: `telegram_local_url_gate` (telegram.rs) تُحكَم
+ * عند **تغيّر** العنوان فقط، و`set_settings` يقرأ `telegram_local_url_confirmed`
+ * من الحمولة الخام قبل استهلاكها. فقبل الدفع من هنا:
+ *   • عنوان غير فارغ يخالف آخر قيمة مؤكَّدة (`tgLocalConfirmed`) ⇒
+ *     `window.confirm` برسالة لغة القارئ — loopback تحذيراً، وخارجيّ تحذيراً
+ *     أقوى (تصنيف مطابق لبوابة الرست: المخطط على الخام، والمضيف بلا منفذ،
+ *     وIPv6 من الأقواس).
+ *   • التأكيد ⇒ الحمولة تحمل `telegram_local_url_confirmed: true` وتُسجَّل
+ *     القيمة في المرآة.
+ *   • الرفض (وأي حوارٍ مكتوم/فاشل — كل قيمة غير صادقة) ⇒ التخزين يعود إلى آخر
+ *     قيمة مؤكَّدة (قد تكون فارغة) والدفع يُعاد بها بلا حوارٍ ثانية (المرتَّدة
+ *     لا تخالف المرآة)، والحقل يعكسها عبر حدث `hl:tg-local-restored` في
+ *     `integration.ts` — فلا حفظاً ولا توكن يُرسل إلى العنوان المرفوض.
+ * المقارنة على **الخام المُقصوص** بعينها ما تقارن به بوابة الرست
+ * (`new_local != old_local` بعد trim) — فلا يفوت تغييرٌ تطلبه البوابة ولا
+ * حوارٌ زائد على قيمة لم تتغيّر. والمرآة تُبذر من حقيقة الخلف في
+ * `seedSettings` (نمط `autostartAsked`): ما في settings.json ما كان ليُحفَظ
+ * إلا عبر البوابة — فارغاً أو مؤكَّداً. */
+let tgLocalConfirmed = '';
+
+/** العنوان المطبَّع كما تبنيه بوابة الرست قبل فحص المخطط والمضيف — للعرض
+ *  والتصنيف (المخزَّن نفسه يبقى الخام المُقصوص كما تحفظه بوابة الرست). */
+function tgLocalNormalized(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed.includes('://')
+    ? trimmed.replace(/\/+$/, '')
+    : 'http://' + trimmed.replace(/\/+$/, '');
+}
+
+/** هل العنوان loopback؟ — مطابقة لـ`local_url_host` + `is_loopback_host` في
+ *  telegram.rs: المخطط على الخام (وإلا فـ`ftp://…` تُطبَّع `http://ftp://…`
+ *  فيضيع مخططها)، والمنفذ يُقصّ، وIPv6 من الأقواس (وإلا فـ`[::1]:8081` ليست
+ *  loopback)، والمضيف بلا حسّ حالة الأحرف. */
+function tgLocalIsLoopback(url: string): boolean {
+  const at = url.indexOf('://');
+  if (at < 0) return false;
+  const scheme = url.slice(0, at);
+  if (scheme !== 'http' && scheme !== 'https') return false;
+  const hostport = (url.slice(at + 3).split(/[/?#]/)[0] ?? '').replace(/\.+$/, '');
+  const host = hostport.startsWith('[')
+    ? (hostport.slice(1).split(']')[0] ?? '')
+    : (hostport.split(':')[0] ?? '');
+  const lower = host.toLowerCase();
+  return host !== '' && (lower === 'localhost' || lower.startsWith('127.') || lower === '::1');
+}
+
 export function pushSettings(): void {
   if (settingsSyncTimer) window.clearTimeout(settingsSyncTimer);
   settingsSyncTimer = window.setTimeout(() => {
-    invoke('set_settings', { value: collectSettings() }).catch((e) =>
+    const value = collectSettings();
+    const raw = String(value.telegram_local_url ?? '').trim();
+    if (raw && raw !== tgLocalConfirmed) {
+      const url = tgLocalNormalized(raw);
+      const key = tgLocalIsLoopback(url)
+        ? 'tg_local_confirm_loopback'
+        : 'tg_local_confirm_external';
+      let ok = false;
+      try {
+        ok = window.confirm(t(key, { url })) === true;
+      } catch {
+        ok = false; // حوار فاشل ⇒ حفظ محجوب
+      }
+      if (!ok) {
+        localStorage.setItem('hl.tg_local', tgLocalConfirmed);
+        window.dispatchEvent(new CustomEvent('hl:tg-local-restored'));
+        pushSettings();
+        return;
+      }
+      value.telegram_local_url_confirmed = true;
+      tgLocalConfirmed = raw;
+    }
+    invoke('set_settings', { value }).catch((e) =>
       console.error('set_settings failed', e));
   }, 300);
 }
@@ -173,6 +243,13 @@ export async function seedSettings(): Promise<void> {
     if (!s || typeof s !== 'object') return;
     // 1.10: seed the autostart_asked mirror from backend truth (Rust-only field).
     if (typeof s.autostart_asked === 'boolean') autostartAsked = s.autostart_asked;
+    // ج2: بذرة مرآة آخر قيمة مؤكَّدة من حقيقة الخلف — نمط `autostartAsked`:
+    // ما في settings.json ما كان ليُحفَظ إلا عبر البوابة، فهي «آخر قيمة
+    // مؤكَّدة» وكل حفظٍ عَرَضيٍّ بعدها يمرّ بلا حوارٍ زائد (البوابة الرستية
+    // نفسها لا تُحكَم إلا عند التغيّر).
+    if (typeof s.telegram_local_url === 'string') {
+      tgLocalConfirmed = s.telegram_local_url.trim();
+    }
     const bools: [keyof RustSettings, string][] = [
       ['cuda', 'hl.cuda'], ['notify', 'hl.notify'],
       ['keep_instrumental', 'hl.keep_inst'], ['watch_enabled', 'hl.watch'],

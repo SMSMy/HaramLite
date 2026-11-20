@@ -398,6 +398,12 @@ export function wireTelegram(): void {
   bindText('hl.tg_owner', owner);
   bindText('hl.tg_local', localUrl);
   bindText('hl.tg_api_id', apiId);
+  // ج2: بعد رفض حوار تأكيد العنوان الخارجي يعيد settings.ts التخزين إلى آخر
+  // قيمة مؤكَّدة (قد تكون فارغة) — والحقل هنا يعكس المحفوظ فعلاً فلا يعرض
+  // عنواناً رُفض حفظه (المعروض = المُرسَل = المُنفَّذ).
+  window.addEventListener('hl:tg-local-restored', () => {
+    if (localUrl) localUrl.value = localStorage.getItem('hl.tg_local') || '';
+  });
 
   audioOnly?.addEventListener('change', () => {
     localStorage.setItem('hl.tg_audio', audioOnly.checked ? '1' : '0');
