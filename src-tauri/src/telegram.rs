@@ -1597,6 +1597,10 @@ const TEXTS: &[(&str, &str)] = &[
     ("تنقية وتحسين", "Cleaning and enhancing"),
     ("ترميز الناتج", "Encoding the result"),
     ("تعذر الاتصال بتيليجرام: {e}", "Could not reach Telegram: {e}"),
+    (
+        "تعذر مزامنة تراكم تيليجرام (محاولة {attempts}): {e} — لن ي\u{64f}عال\u{64e}ج التراكم قبل نجاحها",
+        "Could not sync the Telegram backlog (attempt {attempts}): {e} — the backlog will not be processed before it succeeds",
+    ),
     ("تم", "Done"),
     ("تم الاقتران بالمعر\u{651}ف {from_id}", "paired with id {from_id}"),
     ("جار\u{64d} التنفيذ بالفعل", "Already running"),
@@ -1883,6 +1887,8 @@ const NON_SENT: &[&str] = &[
     "ن\u{64f}ظ\u{651}ف مجلد تيليجرام المؤقت: {n} ملفا\u{64b} ({:.1}MB)",
     "لغات المحادثات المحفوظة: {}",
     "تعذ\u{651}ر حفظ لغة المحادثة: {e}",
+    // ج1: سجلّ تطوير لحلقة إعادة مزامنة التراكم — لا يصل إلى تلغرام.
+    "فشلت مزامنة التراكم (محاولة {attempts}): {e} — إعادة قبل دخول الحلقة",
     // ③ أخطاء إعداد البوت: تُعرَض في **واجهة البرنامج** لا في تلغرام، ولها
     //    ترجمتها في واجهته (`src/`) — فلا تُترجَم مرّتين.
     "تعذ\u{651}ر ضبط هوية البوت: {e}",
@@ -3484,6 +3490,53 @@ fn fetch_identity(cfg: &TgConfig) -> BotIdentity {
     }
 }
 
+/// مرساة التراكم من ردّ `getUpdates(offset:-1)`: آخر `update_id` + 1 —
+/// نقية للاختبار (ج1)، وغيابُ الحقل/المصفوفة ⇒ 0.
+fn offset_of_updates(v: &Value) -> i64 {
+    v.as_array()
+        .and_then(|a| a.last())
+        .and_then(|u| u.get("update_id"))
+        .and_then(Value::as_i64)
+        .map(|id| id + 1)
+        .unwrap_or(0)
+}
+
+/// **ج1 (0.3.0) — مزامنة التراكم قبل الحلقة، بعقد حقن**.
+///
+/// نداءُ `offset:-1` (إسقاطُ الروابط المتراكمة والتطبيق مغلق — معالجتُها
+/// بلا طلبٍ تُحرِق الآلة عند الإقلاع) كان **محاولةً واحدة**: فشلُه (شبكةٌ
+/// متعثرة عند الإقلاع) يعني `offset=0` ودخولَ الحلقة فيُعالَج التراكم
+/// كاملاً — العطل الذي وُجد هذا النداء ليمنعه. الآن: نداءُ المزامنة يُعاد
+/// (بفاصل مُمرَّر) حتى ينجح أو يوقف المستخدم الخدمة، و**الحلقة لا تدخل
+/// قبل نجاحها** — فشل أول نداء ⇒ لا يُعالَج التراكم أبداً.
+///
+/// يعيد `(offset, synced)`: المرساة وعلم النجاح — والفشل يمرّر سببه
+/// للخطأ المعروض عبر [`set_error`] كما كان.
+fn sync_backlog(
+    probe: &dyn Fn() -> Result<i64, String>,
+    between: &dyn Fn(),
+    stop: &AtomicBool,
+) -> (i64, bool) {
+    let mut attempts = 0u32;
+    while !stop.load(Ordering::SeqCst) {
+        match probe() {
+            Ok(offset) => return (offset, true),
+            Err(e) => {
+                attempts += 1;
+                set_error(format!(
+                    "تعذر مزامنة تراكم تيليجرام (محاولة {attempts}): {e} — لن يُعالَج التراكم قبل نجاحها"
+                ));
+                tracing::warn!(
+                    target: "telegram",
+                    "فشلت مزامنة التراكم (محاولة {attempts}): {e} — إعادة قبل دخول الحلقة"
+                );
+                between();
+            }
+        }
+    }
+    (0, false)
+}
+
 fn spawn_poll_thread(
     cfg: TgConfig,
     stop: Arc<AtomicBool>,
@@ -3519,51 +3572,46 @@ fn spawn_poll_thread(
                 "لغات المحادثات المحفوظة: {}",
                 langs.entries.len()
             );
-            // Drop the backlog: links sent while the app was closed are stale,
-            // and processing them unasked would burn the machine at startup.
-            let mut offset = match call(
-                &cfg,
-                "getUpdates",
-                &json!({ "offset": -1 }),
-                Duration::from_secs(20),
-            ) {
-                Ok(v) => v
-                    .as_array()
-                    .and_then(|a| a.last())
-                    .and_then(|u| u.get("update_id"))
-                    .and_then(Value::as_i64)
-                    .map(|id| id + 1)
-                    .unwrap_or(0),
-                Err(e) => {
-                    set_error(format!("تعذر الاتصال بتيليجرام: {e}"));
-                    0
-                }
+            // **ج1**: مزامنة التراكم قبل الحلقة — إسقاطُ الروابط المتراكمة
+            // لا يُختصّ بمحاولةٍ واحدة تعثرت فيه الشبكة.
+            let probe = || {
+                call(
+                    &cfg,
+                    "getUpdates",
+                    &json!({ "offset": -1 }),
+                    Duration::from_secs(20),
+                )
+                .map(|v| offset_of_updates(&v))
             };
-            let mut poll = PollState {
-                identity,
-                access,
-                ..Default::default()
-            };
-            while !stop.load(Ordering::SeqCst) {
-                match get_updates(&cfg, offset) {
-                    Ok(updates) => {
-                        if let Ok(mut st) = status().lock() {
-                            st.last_error.clear();
-                        }
-                        for u in updates {
-                            if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
-                                offset = offset.max(id + 1);
+            let pause = || std::thread::sleep(Duration::from_secs(5));
+            let (mut offset, synced) = sync_backlog(&probe, &pause, &stop);
+            if synced {
+                let mut poll = PollState {
+                    identity,
+                    access,
+                    ..Default::default()
+                };
+                while !stop.load(Ordering::SeqCst) {
+                    match get_updates(&cfg, offset) {
+                        Ok(updates) => {
+                            if let Ok(mut st) = status().lock() {
+                                st.last_error.clear();
                             }
-                            if stop.load(Ordering::SeqCst) {
-                                break;
+                            for u in updates {
+                                if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
+                                    offset = offset.max(id + 1);
+                                }
+                                if stop.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                handle_update(&cfg, &mut poll, &oversize, &u, &tx);
                             }
-                            handle_update(&cfg, &mut poll, &oversize, &u, &tx);
                         }
-                    }
-                    Err(e) => {
-                        set_error(e);
-                        // Backoff: a bad token must not spin the CPU.
-                        std::thread::sleep(Duration::from_secs(5));
+                        Err(e) => {
+                            set_error(e);
+                            // Backoff: a bad token must not spin the CPU.
+                            std::thread::sleep(Duration::from_secs(5));
+                        }
                     }
                 }
             }
@@ -13085,6 +13133,84 @@ mod tests {
         );
         assert_eq!(process_status_text(0.0), "🎛️ فصل الصوت… ▱▱▱▱▱▱▱▱▱▱ 0%");
         assert_eq!(process_status_text(62.0), "🎛️ فصل الصوت… ▰▰▰▰▰▰▱▱▱▱ 62%");
+    }
+
+    /// **ج1 (0.3.0) — شرط القبول حرفياً**: فشلُ أول نداء تراكم ⇒ الحلقة لا
+    /// تدخل (`synced=false`) فيُعاد النداء حتى النجاح؛ وعند نجاحه المرساة
+    /// من ردّه نفسه (آخر `update_id` + 1) — السلوك القديم كان يهبط بـ
+    /// `offset=0` إلى الحلقة فيُعالَج التراكم (روابطُ أُرسلت والتطبيق مغلق).
+    #[test]
+    fn j1_a_failed_backlog_probe_never_enters_the_loop_and_retries() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // (١) فشلٌ دائم مع طلبِ توقفٍ أثناءه ⇒ لا دخول للحلقة (والتوقف يخرج
+        // من حلقة الإعادة — هنا يضبطه النداء نفسه بعد ثلاث محاولات).
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c2 = calls.clone();
+            let stop2 = stop.clone();
+            let (offset, synced) = sync_backlog(
+                &|| {
+                    let n = c2.fetch_add(1, Ordering::SeqCst);
+                    if n >= 2 {
+                        stop2.store(true, Ordering::SeqCst);
+                    }
+                    Err("network down".into())
+                },
+                &|| {},
+                &stop,
+            );
+            assert!(!synced, "فشلٌ دائم ⇒ لا مزامنة ⇒ لا معالجة تراكم");
+            assert_eq!(offset, 0);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                3,
+                "ثلاث محاولات (الثالثة تضبط التوقف) ثم الخروج"
+            );
+        }
+
+        // (٢) فشلان ثم نجاح ⇒ يُعاد حتى النجاح والمرساة من الردّ الناجح.
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pauses = Arc::new(AtomicUsize::new(0));
+            let (c2, p2) = (calls.clone(), pauses.clone());
+            let (offset, synced) = sync_backlog(
+                &|| {
+                    let n = c2.fetch_add(1, Ordering::SeqCst);
+                    if n < 2 {
+                        Err("flaky".into())
+                    } else {
+                        // 4243 كما يعيده النداء الإنتاجي (‏`offset_of_updates`
+                        // على ردٍّ آخره 4242) — الاستخراج النقّي في (٣) أدناه.
+                        Ok(4243)
+                    }
+                },
+                &|| {
+                    p2.fetch_add(1, Ordering::SeqCst);
+                },
+                &stop,
+            );
+            assert!(synced, "نجاحُ النداء ⇒ مزامنة ودخول الحلقة");
+            assert_eq!(offset, 4243, "المرساة من الردّ الناجح — التراكم مُسقَط");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                3,
+                "محاولتان فاشلتان ثم الناجحة"
+            );
+            assert_eq!(
+                pauses.load(Ordering::SeqCst),
+                2,
+                "فاصلٌ بين المحاولات الفاشلة"
+            );
+        }
+
+        // (٣) مرساة الردّ النقية: آخر تحديث + 1 والغائب ⇒ 0.
+        assert_eq!(offset_of_updates(&json!([{ "update_id": 41 }])), 42);
+        assert_eq!(offset_of_updates(&json!([])), 0);
+        assert_eq!(offset_of_updates(&json!("garbage")), 0);
     }
 
     /// و**الشريط يصل السلك**: يُقرأ من جسم `editMessageText` الذي استقبله الخادم
