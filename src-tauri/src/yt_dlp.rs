@@ -2181,6 +2181,10 @@ fn download_media_inner(
                             kill_now();
                             let _ = c.wait();
                         }
+                        // **ج3 (0.3.0)**: الإلغاءُ/الفشلُ لا يترك جزئيّ الخانة في
+                        // مجلد النتائج — الكنس كان عند رأس كل محاولة لا على أبواب
+                        // الخطأ، فالجزئيّ من **هذه** المحاولة كان يبقى.
+                        clear_slots(out_dir, &meta.id);
                         return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
                     }
                 }
@@ -2189,9 +2193,15 @@ fn download_media_inner(
 
         let status = child
             .lock()
-            .map_err(|e| YtError::Process(format!("فشل انتظار yt-dlp: {e}")))?
+            .map_err(|e| {
+                clear_slots(out_dir, &meta.id);
+                YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
+            })?
             .wait()
-            .map_err(|e| YtError::Process(format!("فشل انتظار yt-dlp: {e}")))?;
+            .map_err(|e| {
+                clear_slots(out_dir, &meta.id);
+                YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
+            })?;
 
         // ── **قاعدة الإلغاء: يُفحَص أولاً ولا يُفسَّر نجاحاً** ────────────────────
         //
@@ -2210,6 +2220,8 @@ fn download_media_inner(
                 target: "ytdlp",
                 "انتهت عمليّة yt-dlp ({status}) **بعد إلغاء المستخدم** ({url}) — لا يُسلَّم ما في الخانة ولا يُعاد"
             );
+            // ج3: و«لا يُسلَّم» تشمل عدم بقاءه بقايا — تُكنَس الخانة.
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
         }
         if stalled.load(Ordering::SeqCst) {
@@ -2224,6 +2236,7 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "توقف التنزيل لانقطاع التقدم ({url}) — ذيل المخرجات:\n{tail_txt}");
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(format!(
                 "توقف التنزيل: لا تقدم منذ {} دقيقة — قد يكون الاتصال متجمداً\n{}",
                 STALL_SECS / 60,
@@ -2258,6 +2271,7 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "yt-dlp خرج بـ{status} لـ {url} — ذيل المخرجات:\n{tail_txt}");
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(format!(
                 "yt-dlp خرج بـ{status}\n{}",
                 failure_tail(&tail, &mut stderr_tail, 12)
@@ -2272,6 +2286,7 @@ fn download_media_inner(
         }
         let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
         tracing::warn!(target: "ytdlp", "نجح yt-dlp دون ملف صالح في الخانة ({url}) — ذيل المخرجات:\n{tail_txt}");
+        clear_slots(out_dir, &meta.id);
         return Err(YtError::Process(format!(
             "yt-dlp نجح دون ملف ناتج صالح — أعد المحاولة\n{}",
             failure_tail(&tail, &mut stderr_tail, 12)
@@ -3102,6 +3117,7 @@ fn main() {
     let retry_always = dir_name.contains("retry_always");
     let retry_mode = retry_always || dir_name.contains("retry_once");
     let permanent_fail = dir_name.contains("permanent_fail");
+    let partial_fail = dir_name.contains("partial_fail");
     let valid_leftover = dir_name.contains("valid_leftover");
     let transient_after_valid = dir_name.contains("transient_after_valid");
     let transient_then_wait = dir_name.contains("transient_then_wait");
@@ -3199,6 +3215,23 @@ fn main() {
         let _ = bump_calls(dir.as_deref());
         for i in 1..=2 {
             progress(&format!("step {i}"));
+        }
+        eprintln!("ERROR: [youtube] AJOOve4s0_8: Video unavailable");
+        let _ = std::io::stderr().flush();
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+
+    // ③.و **ج3 — الفشل النهائي بجزئيٍّ في الخانة**: يكتب جزئيّاً في الخانة ثم
+    //    يخرج بـ1 بفشلٍ دائم — وكان الجزئيّ يبقى في مجلد النتائج بعد الفشل
+    //    النهائي (الكنس كان عند رأس كل محاولة لا على أبواب الخطأ).
+    if partial_fail {
+        let _ = bump_calls(dir.as_deref());
+        for i in 1..=2 {
+            progress(&format!("step {i}"));
+        }
+        if let Some(t) = tmpl.as_deref() {
+            let _ = std::fs::write(t.replace("%(ext)s", "mp4"), b"partial-slot");
         }
         eprintln!("ERROR: [youtube] AJOOve4s0_8: Video unavailable");
         let _ = std::io::stderr().flush();
@@ -3555,6 +3588,57 @@ fn main() {
             .unwrap_or_else(|p| p.into_inner()) = None;
         let _ = std::fs::remove_dir_all(&tmp);
         probe
+    }
+
+    /// **ج3 (0.3.0) — قبول البند حرفياً: فشل تنزيل ⇒ مجلد النتائج نظيف** —
+    /// الفشلُ النهائي الذي كتبت الخانةُ في محاولتها جزئيّاً كان يتركه في مجلد
+    /// المستخدم (الكنس عند رأس كل محاولة لا على أبواب الخطأ).
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_download_leaves_no_slot_residue_in_the_results_dir() {
+        // الأوفررايد عالميّ بين خيوط الاختبار — القفل المتسلسل يمنع أن ينال
+        // اختبارٌ آخر ثنائيّنا في وسط تنزيلنا.
+        let _serial = crate::paths::serial_guard();
+        let root = std::env::temp_dir().join(format!("hl_ytdlp_j3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = fake_variant(&root, "partial_fail");
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(fake);
+        let out_dir = root.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let err = download_media(
+            "https://youtube.com/watch?v=faketest1",
+            &out_dir,
+            &|_| true,
+            &cancel,
+            Source::Telegram,
+        )
+        .expect_err("الفشل المحقون يجب أن يفشل");
+        assert!(
+            matches!(err, YtError::Process(_)),
+            "فشل الأداة من نوعه: {err:?}"
+        );
+
+        // القبول: لا بقايا `hl_*` في مجلد النتائج بعد الفشل النهائي.
+        let junk: Vec<String> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("hl_"))
+            .collect();
+        assert!(
+            junk.is_empty(),
+            "مجلد النتائج نظيف بعد فشل التنزيل: {junk:?}"
+        );
+
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// يبني الثنائي المزيّف **مرّة** وينسخه إلى مجلدين: صورة عملية واحدة،
