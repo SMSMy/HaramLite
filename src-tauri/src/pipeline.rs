@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::proc::CancelToken;
+use crate::scratch::ScratchGuard;
 use crate::{decide, media, separator, silence, v1proto};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -858,6 +859,14 @@ pub fn process_file(
         stage(name, p);
     };
     let work_dir = out_dir.join("_haramlite_work");
+    // **أ3 (0.3.0) — لا بقايا في مجلد الإخراج**: كل ما تكتبه هذه الدالة في
+    // `out_dir` يُتتبَّع لحظة قرار مساره (مجلد العمل، الجذوع،
+    // `_haramlite_enhanced.wav`، أسماء ما بعد كل `rename`، المُرمَّزات، هدف
+    // الفيديو) — فأي مسار خطأ بعدها (`?` مبكّر، إلغاء حدّ، فشل ترميز) يمسح
+    // البقايا كلها عند الإفلات، والنجاح يُفكّ الحرس (`defuse`) فلا يمسّ
+    // المُسلَّم. نمط scratch.rs: «أشكال المواضع المُسِرّة هي التي تُسِرّ»
+    // — والإفلات لا يمكن تخطّاه بمسار `?` مبكّر.
+    let mut scratch = ScratchGuard::new(&work_dir);
     // (كان هنا `name_tag = if preview_seconds.is_some() { "_preview" } else { "" }`
     // لأجل «المعاينة السريعة» — حُذف مع الميزة في جولة settings2 الرابعة: لم يكن
     // يتحقّق قطّ (`None` في كل المسارات)، فوسم `_preview` لم يظهر في اسم ملف.
@@ -917,6 +926,7 @@ pub fn process_file(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "audio".into());
             let direct_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
+            scratch.track(&direct_path);
             separator::write_wav_stereo_f32_pub(&direct_path, &ml, &mr, dsr).map_err(|e| {
                 let _ = std::fs::remove_dir_all(&work_dir);
                 sep_err(e)
@@ -959,6 +969,12 @@ pub fn process_file(
         })?;
         (stems.vocals, Some(stems.instrumental))
     };
+    // أ3: الجذوع في مجلد الإخراج لحظة إنتاجها — فشلٌ بعدها (مؤثرات، خريطة،
+    // ترميز) لا يتركها ملفاتٍ يتيمة في مجلد المستخدم.
+    scratch.track(&vocals_raw);
+    if let Some(ip) = &instrumental_raw {
+        scratch.track(ip);
+    }
     stage("separate", 1.0);
     // **أول حدّ بعد نداء الاستدلال** (م٢): نداء ONNX غير قابل للقطع داخل
     // العملية، فالإلغاء الذي وصل أثناءه يسقط العمل **هنا** بلا إنتاج ناتج.
@@ -980,6 +996,9 @@ pub fn process_file(
         stage("effects", 0.0);
         tracing::info!(target: "pipe", "Starting DSP phase (CPU bound) for audio enhancement...");
         let tmp_enhanced = out_dir.join("_haramlite_enhanced.wav");
+        // أ3: الجزئيّ المكتوب في وسط سلسلة المؤثرات يُحذف على كل مسار خطأ
+        // (`dsp_err` ولا رفضُ إعادة التسمية بعدها لا يتركانه).
+        scratch.track(&tmp_enhanced);
         // Audit 2026-09-03: DSP checkpoints share the cancel flag AND move
         // the progress bar (it used to freeze through the whole phase).
         let dsp_progress = |p: f32| {
@@ -1055,12 +1074,14 @@ pub fn process_file(
         let new_vocals = vocals_path.with_file_name(format!("{orig_stem}_(Vocals)_haramlite.wav"));
         if new_vocals != vocals_path {
             std::fs::rename(&vocals_path, &new_vocals).map_err(err)?;
+            scratch.track(&new_vocals);
             vocals_path = new_vocals;
         }
         if let Some(ip) = &mut instrumental_path {
             let new_i = ip.with_file_name(format!("{orig_stem}_(Instrumental)_haramlite.wav"));
             if new_i != *ip {
                 std::fs::rename(&*ip, &new_i).map_err(err)?;
+                scratch.track(&new_i);
                 *ip = new_i;
             }
         }
@@ -1088,6 +1109,8 @@ pub fn process_file(
             checkpoint(0.97)?;
             stage("encode", 0.0);
             let vid_target = out_dir.join(format!("{orig_stem}_(Clean)_haramlite.mp4"));
+            // أ3: الجزئيّ في وسط تصدير الفيديو يُحذف على كل مسار خطأ.
+            scratch.track(&vid_target);
             let ranges_for_video: &[(f64, f64)] = if matches!(mode, Mode::Song) {
                 &kept_ranges
             } else {
@@ -1111,11 +1134,15 @@ pub fn process_file(
             if fmt != OutFormat::Wav {
                 checkpoint(0.96)?;
                 stage("encode", 0.0);
-                let encode_one = |p: &mut PathBuf| -> Result<(), PipelineError> {
+                let mut encode_one = |p: &mut PathBuf| -> Result<(), PipelineError> {
                     let encoded =
                         media::extract_audio(p, fmt.as_str(), out_dir).map_err(media_err)?;
+                    // أ3: المُرمَّز الجزئيّ واسمه النهائي كلاهما متتبَّعان — فشلُ
+                    // الترميز أو إعادة التسمية لا يترك الملفين.
+                    scratch.track(&encoded);
                     let _ = std::fs::remove_file(&*p);
                     let clean = p.with_extension(fmt.as_str());
+                    scratch.track(&clean);
                     if encoded != clean {
                         std::fs::rename(&encoded, &clean).map_err(err)?;
                         *p = clean;
@@ -1156,6 +1183,11 @@ pub fn process_file(
             instrumental_path.as_deref(),
         ],
     )?;
+    // أ3: آخر مسار خطأ عُبر (`finish_run` — إلغاء الحدّ الأخير) نجا منه
+    // التتبّع: ما بقي متتبَّعاً الآن هو المُسلَّم بعينه، فتُفكّ الحركة ولا
+    // يُمسّ شيء. (وفشلُ `finish_run` نفسه يحذف المخرجات بنفسه، والإفلات
+    // بعده يجد المفقود — وليس خطأً.)
+    scratch.defuse();
     let out = PipelineOutput {
         vocals: final_vocals,
         instrumental: instrumental_path,

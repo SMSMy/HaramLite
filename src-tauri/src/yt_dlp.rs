@@ -1060,9 +1060,6 @@ fn download_verified(
     expected: &str,
     progress: &dyn Fn(f32),
 ) -> Result<(), YtError> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-
     let resp = ureq::get(url)
         .timeout(std::time::Duration::from_secs(30))
         .set("User-Agent", USER_AGENT)
@@ -1074,11 +1071,31 @@ fn download_verified(
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
 
+    let reader = resp.into_reader();
+    write_verify_stream(reader, dest, total, expected, progress)
+}
+
+/// **أ3 (0.3.0)**: جسم التنزيل بلا شبكة — مفصولة لتُختبَر بلا اتصال (نمط
+/// `write_verified` في cuda_runtime.rs). والجزئيّ `<dest>.download` متتبَّع
+/// بحرس [`ScratchGuard`](crate::scratch::ScratchGuard) فحذفُه على **كل** مسار
+/// خطأ — القراءة المنقطعة والكتابة الفاشلة وفشل الترقية كانت تتركه (`?`
+/// يتخطّى أي تنظيف يدوي) — والنجاح أعاد التسمية فالإفلات يجد المفقود ولا
+/// يتجاوب (المفقود ليس خطأً).
+fn write_verify_stream(
+    mut reader: impl std::io::Read,
+    dest: &Path,
+    total: u64,
+    expected: &str,
+    progress: &dyn Fn(f32),
+) -> Result<(), YtError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
     let tmp = dest.with_extension("download");
+    let _scratch = crate::scratch::ScratchGuard::new(&tmp);
     let mut file =
         std::fs::File::create(&tmp).map_err(|e| YtError::Io(format!("{}: {e}", tmp.display())))?;
     let mut hasher = Sha256::new();
-    let mut reader = resp.into_reader();
     let mut gotten: u64 = 0;
     let mut chunk = [0u8; 64 * 1024];
     loop {
@@ -2262,6 +2279,45 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// **أ3 (0.3.0)**: انقطاعُ التدفّق في وسطه (قارئٌ محقون يكتب بايتات ثم
+    /// يفشل) ⇒ لا بقايا `<dest>.download` — كان الجزئيّ يبقى لأن `?` يتخطّى
+    /// أي تنظيفٍ يدوي (مسارا القراءة والكتابة)، والتحقق البصمي وحده كان ينظّف.
+    #[test]
+    fn a_mid_stream_failure_leaves_no_download_tmp() {
+        struct MidFail {
+            gave: bool,
+        }
+        impl std::io::Read for MidFail {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.gave {
+                    self.gave = true;
+                    buf[..8].copy_from_slice(&[0xABu8; 8]);
+                    return Ok(8);
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected",
+                ))
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hl_yt_tmp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("yt-dlp.exe");
+        let tmp = dest.with_extension("download");
+
+        let err = write_verify_stream(MidFail { gave: false }, &dest, 0, "00", &|_| {})
+            .expect_err("القارئ المحقون يجب أن يفشل");
+        assert!(
+            matches!(err, YtError::Net(_)),
+            "خطأ القراءة يبقى من نوعه: {err:?}"
+        );
+        assert!(!tmp.exists(), "لا بقايا .download بعد انقطاع التدفّق");
+        assert!(!dest.exists(), "ولا ترقية لملفٍ لم يكتمل");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn sums_parser_extracts_official_digest() {

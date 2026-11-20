@@ -749,6 +749,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// **أ3 (0.3.0)**: انقطاعُ القراءة في وسط التدفّق (قارئٌ محقون يكتب بايتات
+    /// ثم يفشل) ⇒ لا بقايا `.download` في المجلد — كان الجزئيّ يبقى لأن `?`
+    /// يتخطّى أي تنظيف يدوي (مسارا القراءة والكتابة)، والتحقق البصمي وحده
+    /// كان ينظّف.
+    #[test]
+    fn a_mid_stream_read_failure_leaves_no_download_tmp() {
+        struct MidFail {
+            gave: bool,
+        }
+        impl std::io::Read for MidFail {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.gave {
+                    self.gave = true;
+                    buf[..8].copy_from_slice(&[0xABu8; 8]);
+                    return Ok(8);
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected",
+                ))
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hl_cuda_dl2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("cudart64_12.dll");
+        let tmp = dest.with_extension("download");
+
+        let err = write_verified(MidFail { gave: false }, &tmp, &dest, 0, "00", &|_| {})
+            .expect_err("القارئ المحقون يجب أن يفشل");
+        assert!(err.contains("انقطع التنزيل"), "الرسالة الأصلية باقية: {err}");
+        assert!(!tmp.exists(), "لا بقايا .download بعد انقطاع القراءة");
+        assert!(!dest.exists(), "ولا ترقية لملفٍ لم يكتمل");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// الشرط 2 — حل مسار القراءة: يُستدعى أول سطر في `run()` و`cli_entry()`
@@ -943,6 +980,11 @@ fn write_verified(
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
+    // **أ3 (0.3.0)**: الجزئيّ `<dest>.download` متتبَّع بحرس `ScratchGuard`
+    // فحذفُه على **كل** مسار خطأ — انقطاعُ القراءة وفشلُ الكتابة وفشلُ الترقية
+    // كانت تتركه (`?` يتخطّى أي تنظيف يدوي، والتحقق البصمي وحده كان ينظّف) —
+    // والنجاح أعاد التسمية فالإفلات يجد المفقود ولا يتجاوب.
+    let _scratch = crate::scratch::ScratchGuard::new(tmp);
     let mut file = std::fs::File::create(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let mut hasher = Sha256::new();
     let mut gotten: u64 = 0;
