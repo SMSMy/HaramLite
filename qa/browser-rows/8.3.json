@@ -113,7 +113,7 @@
     },
     {
       "path": "src-tauri/src/pipeline.rs",
-      "sha256": "1017c22103d0ea0a640deb1d416e1de80011c25c446bd069d23b9ebf72eb51ce"
+      "sha256": "e7bbf715f0c38da1199b679890a57e6e4a10be7779be10890d8e2fd9281b521e"
     },
     {
       "path": "src-tauri/src/m6b_clip_guard.rs",
