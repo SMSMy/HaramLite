@@ -1133,6 +1133,11 @@ fn mix_analysis<'a>(
 ///
 /// `analysis` is the caller's own scan when it already has one (٤.ب.٧);
 /// `None` ⇒ this call scans once, only to fill the log line.
+///
+/// م٢/أ١-أ: هذا الغلاف يقرأ المزيج من القرص ثم يسلّم العينات إلى
+/// [`separate_with_samples`] — المستدعي الذي حمل المزيج أصلاً (البوابة
+/// `pipeline.rs:899` في مسار المقطع الكثيف) ينادي [`separate_with_samples`]
+/// مباشرةً فلا قراءة ثانية للقرص.
 pub fn separate(
     input_wav: &Path,
     out_dir: &Path,
@@ -1143,9 +1148,39 @@ pub fn separate(
     priority: Option<&dyn Fn() -> usize>,
 ) -> Result<StemPaths, SepError> {
     let (left, right, sample_rate) = read_wav_stereo(input_wav)?;
-    tracing::info!(target: "sep", "mix loaded: {} samples @{}", left.len(), sample_rate);
+    separate_with_samples(
+        [left, right],
+        sample_rate,
+        input_wav,
+        out_dir,
+        use_cuda,
+        progress,
+        analysis,
+        sink,
+        priority,
+    )
+}
 
-    let mut mix = [left, right];
+/// م٢/أ١-أ: الفصل **بالعينات المحمَّلة** — المستدعي الذي قرأ المزيج أصلاً
+/// يسلّمها هنا فلا قراءة ثانية للقرص ولا نسخة ثانية من المزيج حيّة. المزيج
+/// **يُمتلَك** (لا استعارته): التسوية والدفع نحو الاستدلال يعدّلانه أصلاً،
+/// وم٢/أ١-ب يعيد استعماله في مكانه. `input_wav` يبقى لاسم الجذع حصراً —
+/// **الملف لا يُقرأ هنا إطلاقاً** (سطر «mix loaded» يُكتب عند التبنّي وحده —
+/// مرة واحدة في المسارين، والقبول يقيسه).
+#[allow(clippy::too_many_arguments)]
+pub fn separate_with_samples(
+    mix: [Vec<f32>; 2],
+    sample_rate: u32,
+    input_wav: &Path,
+    out_dir: &Path,
+    use_cuda: bool,
+    progress: &dyn Fn(f32) -> bool,
+    analysis: Option<&MixAnalysis>,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<StemPaths, SepError> {
+    tracing::info!(target: "sep", "mix loaded: {} samples @{}", mix[0].len(), sample_rate);
+    let mut mix = mix;
     let peak = normalize(&mut mix);
     tracing::info!(
         target: "sep",
@@ -2921,5 +2956,311 @@ mod tests {
             vec![2, 0, 1, 3, 4],
             "الفائز يُقدَّم ثم يُستكمل الطبيعيّ بلا تكرار"
         );
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  م٢/أ١ — قياس ذروة الذاكرة على الساعة الكثيفة (قبل/بعد)
+    //
+    //  العمليةان منفصلتان عمداً: ذروة الـWorking Set تراكمية للعملية كلّها،
+    //  فتوليد الفيكشر (~1.27GB في الذاكرة) داخل عملية القياس كان يثبّت الذروة
+    //  قبل نداء `separate` أصلاً ويُفسد المقارنة. المولّد رياضياً نقيّ فيكتب
+    //  البايتات ذاتها في كل مرة — فالفيكشر نفسه في قياس «قبل» وقياس «بعد».
+    //
+    //  التشغيل (بالترتيب):
+    //    1) cargo test --lib a1_generate_dense_hour_fixture -- --ignored --exact --nocapture
+    //    2) cargo test --lib a1_dense_hour_peak_measurement -- --ignored --exact --nocapture
+    //  والمخرجات سطور `A1PEAK` (الذروة التراكمية والزمن) — قياس أثر التغيير
+    //  على الثنائي الاختباري ذاته، لا حكم أداء (الإقفال على النسخة النهائية).
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// طول الساعة الكثيفة بالثواني — الفيكشر المرجعيّ لقياس الذروة والزمن.
+    const A1_SECS: f32 = 3600.0;
+
+    /// مسار الفيكشر الثابت — ذاته في المولّد والقياس.
+    fn a1_fixture_path() -> std::path::PathBuf {
+        std::env::temp_dir().join("hl_a1_peak").join("mix_hour.wav")
+    }
+
+    /// ذروة الـWorking Set الحالية للعملية (ويندوز: `GetProcessMemoryInfo`
+    /// — ‏psapi) مع الـWorking Set اللحظي، أو صفران على غير ويندوز.
+    #[cfg(windows)]
+    fn a1_working_set() -> (usize, usize) {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct PROCESS_MEMORY_COUNTERS {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        #[link(name = "psapi")]
+        extern "system" {
+            fn GetProcessMemoryInfo(
+                process: isize,
+                counters: *mut PROCESS_MEMORY_COUNTERS,
+                cb: u32,
+            ) -> i32;
+            fn GetCurrentProcess() -> isize;
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+        if ok != 0 {
+            (pmc.PeakWorkingSetSize, pmc.WorkingSetSize)
+        } else {
+            (0, 0)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn a1_working_set() -> (usize, usize) {
+        (0, 0)
+    }
+
+    /// يولّد الساعة الكثيفة ويكتب الفيكشر مرة واحدة — **عملية مستقلة عمداً**
+    /// (أعلاه). البايتات حتمية من `e2e_synthetic_mix` (موسيقى مستمرة كثيفة —
+    /// لا صمتاً: الهدباء الحامل 0.35..1.0 والنغمتان باقيتان طول المدة).
+    #[test]
+    #[ignore = "أ١ — يكتب فيكشر 1.27GB مرة واحدة؛ شغّله في عملية مستقلة قبل القياس"]
+    fn a1_generate_dense_hour_fixture() {
+        let (l, r) = e2e_synthetic_mix(E2E_SR, A1_SECS);
+        let dir = std::env::temp_dir().join("hl_a1_peak");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = a1_fixture_path();
+        write_wav_stereo_f32(&path, &l, &r, E2E_SR).unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        println!("A1FIXTURE {} bytes={bytes}", path.display());
+    }
+
+    /// طبقة عدّ محلّية بالخيط — نمط `EpWatchLayer` أعلاه — تعُدّ سطور
+    /// «mix loaded» على هدف `sep` وتأخذ ذروة الذاكرة في كل حدث تقدّم. لا
+    /// مستمع عامّ: لا سباق مع `logging::init` الذي ينصّبه اختبار آخر (وهنا
+    /// العملية معزولة `--exact` أصلاً).
+    struct A1CountLayer {
+        mix_loaded: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// متن الحدث بالشكل الذي يقرؤه السجلّ (`record_str` وإلا `record_debug`).
+    struct A1Text(String);
+
+    impl tracing::field::Visit for A1Text {
+        fn record_debug(&mut self, _f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            self.0.push_str(&format!("{v:?}"));
+        }
+
+        fn record_str(&mut self, _f: &tracing::field::Field, v: &str) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            self.0.push_str(v);
+        }
+    }
+
+    impl<S> tracing_subscriber::Layer<S> for A1CountLayer
+    where
+        S: tracing::Subscriber,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sep" {
+                return;
+            }
+            if event.metadata().level() != &tracing::Level::INFO {
+                return;
+            }
+            let mut text = A1Text(String::new());
+            event.record(&mut text);
+            if text.0.starts_with("mix loaded") {
+                self.mix_loaded
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// **م٢/أ١ — رقم «قبل» الذروة على الساعة الكثيفة**، يُسجَّل في §٩ قبل أي
+    /// تعديل إنتاجيّ (بلا رقمٍ قبلٍ لا وعدَ ذاكرة يُعلَن).
+    ///
+    /// نمط الإنتاج المُعاكَس (المقطع الكثيف، البوابة `pipeline.rs:899`):
+    /// المستدعي يقرأ العينات ويحلّلها ثم — اليوم — يُسقِطها ونداء `separate`
+    /// يجري على الملف فيعيد القراءة من القرص داخلياً. بعد أ١-أ تُسلَّم العينان
+    /// بدل الإسقاط — **يُعدَّل هذا الموضع مع التغيير** (الفيكشر والقراءتان
+    /// ذاتان)، فالمقارنة على النمط الإنتاجيّ في كل حالة لا على harness ثابت
+    /// يحاكي حالةً لن توجد.
+    ///
+    /// **القبول المُقاس هنا**: `mix_loaded_count=1` حرفياً · الجذعان كُتبا
+    /// بطول الساعة · الذروة والزمن مطبوعان للمقارنة قبل/بعد.
+    #[test]
+    #[ignore = "أ١ — قياس الذروة على الساعة الكثيفة؛ شغّل المولّد أولاً في عملية مستقلة"]
+    fn a1_dense_hour_peak_measurement() {
+        assert!(
+            resolve_model().is_ok(),
+            "القياس يقتضي نموذج {MODEL_FILENAME}: ضعه في `models/` أو اضبط HARAMLITE_MODELS_DIR \
+             (ولا يُتخطّى صامتاً — القياس بلا نموذج ليس قياساً)"
+        );
+        let fixture = a1_fixture_path();
+        assert!(
+            fixture.is_file(),
+            "الفيكشر الكثيف غائب — شغّل المولّد أولاً في عملية مستقلة: \
+             cargo test --lib a1_generate_dense_hour_fixture -- --ignored --exact --nocapture"
+        );
+        let out_dir = std::env::temp_dir().join("hl_a1_peak").join("out");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let (baseline, _) = a1_working_set();
+        println!("A1PEAK baseline_ws_bytes={baseline}");
+
+        // نمط الإنتاج (أ١-أ): قراءة المستدعي + المسح ثم **التسليم** — لا إسقاط
+        // ولا قراءة ثانية. (رقم «قبل» في §٩ قِيس بالنمط القديم — الإسقاط
+        // وإعادة القراءة — فالمقارنة بين النمطين موثّقة هناك لا هنا.)
+        let ((mix_samples, sr), analysis) = {
+            let (l, r, sr) = read_wav_stereo(&fixture).expect("fixture readable");
+            let a = analyze_mix(&l, &r, sr);
+            let (ws_now, _) = a1_working_set();
+            println!(
+                "A1PEAK caller_read_ws_bytes={ws_now} dense={} samples={}",
+                a.dense,
+                l.len()
+            );
+            (([l, r], sr), a)
+        };
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let mix_loaded = Arc::new(AtomicUsize::new(0));
+        let peak_during = Arc::new(AtomicUsize::new(0));
+
+        let sep_res = {
+            use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+            let layer = A1CountLayer {
+                mix_loaded: mix_loaded.clone(),
+            };
+            let sub = tracing_subscriber::registry().with(layer);
+            let dispatch = tracing::dispatcher::Dispatch::new(sub);
+            let _guard = tracing::dispatcher::set_default(&dispatch);
+            let t = std::time::Instant::now();
+            let progress = |_p: f32| {
+                let (pk, _) = a1_working_set();
+                peak_during.fetch_max(pk, Ordering::Relaxed);
+                true
+            };
+            let res = separate_with_samples(
+                mix_samples,
+                sr,
+                &fixture,
+                &out_dir,
+                false,
+                &progress,
+                Some(&analysis),
+                None,
+                None,
+            );
+            println!("A1PEAK separate_secs={:.1}", t.elapsed().as_secs_f64());
+            res
+        };
+        let stems = sep_res.expect("الفصل يجب أن ينجح على الساعة الكثيفة");
+
+        // الجذعان بطول الساعة (~1.27GB كلٌّ منهما) — قصارٌ منهما يعني مقطعاً
+        // لم يُعالَج كاملاً والقياس كاذب.
+        for p in [&stems.vocals, &stems.instrumental] {
+            let md = std::fs::metadata(p).expect("stem written");
+            assert!(
+                md.len() > 1_000_000_000,
+                "الجذع مشكوك فيه: {} ({bytes} بايت)",
+                p.display(),
+                bytes = md.len()
+            );
+        }
+
+        let (final_peak, final_now) = a1_working_set();
+        println!(
+            "A1PEAK mix_loaded_count={} peak_during_ws_bytes={} final_peak_ws_bytes={final_peak} final_ws_bytes={final_now}",
+            mix_loaded.load(Ordering::Relaxed),
+            peak_during.load(Ordering::Relaxed),
+        );
+
+        // أثر القياس يُمسح — الجذعان هما البقايا الوحيدة المتوقّعة (2.5GB).
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    /// م٢/أ١-أ **القبول المقيس**: العينات المسلَّمة هي المزيج فعلاً — **الملف
+    /// على القرص لا يُقرأ إطلاقاً**. القياس: اكتب المزيج في ملف ثم **افسد
+    /// الملف على القرص قبل التسليم** وسلّم العينات الجيدة من الذاكرة — فمع
+    /// إعادة قراءة لكان الفصل فشلَ قراءة، وبالتسليم ينجح على العينات. وسطر
+    /// `mix loaded` يُكتب **مرة واحدة** (عند التبنّي — والغلاف لا يكرره).
+    /// والعكس مثبت: المسار القائم (`separate` من القرص) على الملف الفاسد
+    /// نفسه يفشل — فالفساد حقيقي والإنقاذ من التسليم.
+    #[test]
+    fn a_handed_samples_skip_the_disk_read_and_log_mix_loaded_once() {
+        assert!(
+            resolve_model().is_ok(),
+            "القياس يقتضي نموذج {MODEL_FILENAME} في `models/` أو عبر HARAMLITE_MODELS_DIR"
+        );
+        let (l, r) = e2e_synthetic_mix(E2E_SR, 2.0);
+        let tmp = std::env::temp_dir().join(format!("hl_a1_handed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mix_path = tmp.join("mix.wav");
+        write_wav_stereo_f32(&mix_path, &l, &r, E2E_SR).unwrap();
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // **الفساد قبل التسليم**: ما في الذاكرة هو الصحيح، وما على القرص ثقبة.
+        std::fs::write(&mix_path, b"corrupted before handover - not a wav").unwrap();
+
+        let mix_loaded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let res = {
+            use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+            let layer = A1CountLayer {
+                mix_loaded: mix_loaded.clone(),
+            };
+            let sub = tracing_subscriber::registry().with(layer);
+            let dispatch = tracing::dispatcher::Dispatch::new(sub);
+            let _guard = tracing::dispatcher::set_default(&dispatch);
+            let progress = |_p: f32| true;
+            separate_with_samples(
+                [l, r],
+                E2E_SR,
+                &mix_path,
+                &out_dir,
+                false,
+                &progress,
+                None,
+                None,
+                None,
+            )
+        };
+        let stems = res.expect("الفصل بالعينات المسلَّمة يجب أن ينجح رغم فساد الملف على القرص");
+        // الجذوع المكتوبة ملفات واو مقروءة فعلاً (ما في الذاكرة هو ما كُتب).
+        let (vl, vr, vsr) = read_wav_stereo(&stems.vocals).expect("vocals stem readable");
+        assert_eq!(vsr, E2E_SR);
+        assert!(!vl.is_empty() && vl.len() == vr.len());
+        assert_eq!(
+            mix_loaded.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "سطر mix loaded مرة واحدة في مسار التسليم"
+        );
+
+        // والعكس: المسار القائم على القرص على الملف الفاسد نفسه يفشل —
+        // فالإنقاذ في أ١-أ هو التسليم لا الصدفة.
+        let out_dir2 = tmp.join("out2");
+        std::fs::create_dir_all(&out_dir2).unwrap();
+        assert!(
+            separate(&mix_path, &out_dir2, false, &|_| true, None, None, None).is_err(),
+            "القراءة من القرص على ملف فاسد يجب أن تفشل — وإلا كان الفساد بلا معنى"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

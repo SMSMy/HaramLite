@@ -895,6 +895,10 @@ pub fn process_file(
     // hand that same analysis to `separate` (a dense clip takes full MDX there)
     // instead of letting it scan the entire mix a second time for the log.
     let mut clip_analysis: Option<separator::MixAnalysis> = None;
+    // أ١-أ: عينات المقطع الكثيف تبقى حيّة بعد المسح — **تُسلَّم** إلى
+    // `separate_with_samples` أدناه فلا قراءة ثانية للقرص ولا نسخة ثانية من
+    // المزيج. الفرع الهابط (sparse) استهلكها في `ml`/`mr` فلا شيء هنا.
+    let mut clip_samples: Option<([Vec<f32>; 2], u32)> = None;
     if matches!(mode, Mode::Clip) {
         let (dl, dr, dsr) = separator::read_wav_stereo(&normalized).map_err(|e| {
             let _ = std::fs::remove_dir_all(&work_dir);
@@ -934,6 +938,10 @@ pub fn process_file(
             stage("separate", 1.0);
             checkpoint(0.90)?;
             clip_direct_vocals = Some(direct_path);
+        } else {
+            // أ١-أ: المزيج الكثيف يبقى في الذاكرة — يُسلَّم إلى
+            // `separate_with_samples` (مسار MDX) بدل إسقاطه وإعادة قراءته.
+            clip_samples = Some(([dl, dr], dsr));
         }
         // Audit 2026-09-15 (٤.ب.٧): keep the scan for the MDX call below. Only
         // a DENSE clip reaches it (a sparse one is detect-then-mute, no MDX at
@@ -951,7 +959,31 @@ pub fn process_file(
             tracing::warn!(target: "pipe", "sparse clip has no instrumental (MDX skipped) — vocals only");
         }
         (v, None)
+    } else if let Some((samples, sr)) = clip_samples.take() {
+        // أ١-أ: المزيج محمَّل أصلاً (قراءة البوابة أعلاه) — **يُسلَّم** لا يُعاد
+        // قراءته من القرص. `separate_with_samples` يملكه فيكفيه التسوية
+        // والاستدلال في مكانه.
+        let stems = separator::separate_with_samples(
+            samples,
+            sr,
+            &normalized,
+            out_dir,
+            use_cuda,
+            &sep_progress,
+            clip_analysis.as_ref(),
+            // مصرف الوحدات (٤أ/٣): `Some` يُوصَل من الجسر، و`None` =
+            // السلوك القائم حرفياً.
+            sink,
+            priority,
+        )
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&work_dir);
+            sep_err(e)
+        })?;
+        (stems.vocals, Some(stems.instrumental))
     } else {
+        // مسار الأغنية: لا عينات محمَّلة — القراءة من القرص داخل `separate`
+        // كما كانت (لا قراءة مسبقة هنا أصلاً).
         let stems = separator::separate(
             &normalized,
             out_dir,
