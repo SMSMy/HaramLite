@@ -54,6 +54,8 @@
       "../bin": "bin",
       "../models": "models",
       "../licenses": "licenses",
+      "../THIRD-PARTY-NOTICES.md": ".",
+      "../THIRD-PARTY-NOTICES.en.md": ".",
       "vc_redist.x64.exe": "."
     },
     "windows": {
