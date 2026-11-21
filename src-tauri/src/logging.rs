@@ -107,6 +107,8 @@ static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Install logging + panic capture. Returns the log directory.
 pub fn init(log_dir: PathBuf) -> PathBuf {
     let _ = std::fs::create_dir_all(&log_dir);
+    // م٢/ب٨: الصيانة عند الإقلاع — سجلّات ١٤ يوماً + سقف ملف الانهيار.
+    prune_logs_in(&log_dir, std::time::SystemTime::now());
     let _ = LOG_DIR.set(log_dir.clone());
     let file_appender = tracing_appender::rolling::daily(&log_dir, "haramlite.log");
 
@@ -145,6 +147,8 @@ pub fn init_cli() {
 
     let dir = dirs_data().join("logs");
     let _ = std::fs::create_dir_all(&dir);
+    // م٢/ب٨: الصيانة نفسها في مسار الـCLI.
+    prune_logs_in(&dir, std::time::SystemTime::now());
     let _ = LOG_DIR.set(dir.clone());
     let file_appender = tracing_appender::rolling::daily(&dir, "haramlite.log");
     let (file_writer, guard) = tracing_appender::non_blocking(file_appender);
@@ -182,6 +186,86 @@ fn dirs_data() -> PathBuf {
     base.join("com.harammute.haramlite")
 }
 
+// ── م٢/ب٨: صيانة السجلات ────────────────────────────────────────────────────
+
+/// عمر الاحتفاظ بسجلّات الأيام: ١٤ يوماً — ما أقدم يُحذف عند الإقلاع.
+const LOG_RETENTION_DAYS: u64 = 14;
+
+/// سقف ملف الانهيار: ٥ ميغابايت — تجاوزه يدوِّره (القديم إلى `.1`).
+const CRASH_LOG_CAP_BYTES: u64 = 5 * 1024 * 1024;
+
+/// م٢/ب٨ — صيانة السجلّات عند الإقلاع: سجلّات الأيام الأقدم من ١٤ يوماً
+/// تُحذف، وملف الانهيار فوق سقفه يُدوَّر. **الآن معاملةً** (وقتُ المرجع
+/// يُمرَّر) فالقياس على مجلدٍ مؤقت حتميّ بلا نوم ولا حالة عامة.
+///
+/// **الحذف بالاسم لا بالمضمون**: المُتدرِّج اليوميّ يسمّي ملفاته
+/// `haramlite.log.YYYY-MM-DD` — فالبادئة هي عقد الاسم، وملف اليوم نفسه
+/// يبقى (زمن تعديله طازج). وملفّا الانهيار وأرشيفه **لا يُحذفان بالعمر
+/// إطلاقاً** — هما الأدلة الجنائية، وسقفهما بالتدوير وحده.
+pub(crate) fn prune_logs_in(dir: &std::path::Path, now: std::time::SystemTime) {
+    let cutoff = now - std::time::Duration::from_secs(LOG_RETENTION_DAYS * 24 * 60 * 60);
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut dropped: Vec<String> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        if name.starts_with("haramlite.log.") {
+            let old = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .map(|m| m <= cutoff)
+                .unwrap_or(false);
+            if old && std::fs::remove_file(&p).is_ok() {
+                dropped.push(name);
+            }
+        }
+    }
+    if !dropped.is_empty() {
+        // سجلّ صيانة — لا يصل المستخدم؛ حارس النصوص غير معنيّ بهذا الملف.
+        tracing::info!(
+            target: "logs",
+            "ب8: حُذفت {} سجلّاً أقدم من {} يوماً: {}",
+            dropped.len(),
+            LOG_RETENTION_DAYS,
+            dropped.join(" · ")
+        );
+    }
+    rotate_crash_if_over_cap(dir);
+}
+
+/// م٢/ب٨ — تدوير ملف الانهيار عند تجاوز السقف: القديم يصير `.1`
+/// (بديلاً عن أي قديم سابق — فلا تراكم أرشيفٍ بلا سقف بدوره) والجديد يبدأ
+/// عند أول كتابة انهيار قادمة. يُنادى عند الإقلاع **وقبل كل كتابة انهيار**
+/// فلا جلسة واحدة تبتلع القرص مهما تكررت الأعطال.
+pub(crate) fn rotate_crash_if_over_cap(dir: &std::path::Path) {
+    let crash = dir.join("haramlite-crash.log");
+    let Ok(md) = std::fs::metadata(&crash) else {
+        return;
+    };
+    if md.len() < CRASH_LOG_CAP_BYTES {
+        return;
+    }
+    let rolled = dir.join("haramlite-crash.log.1");
+    // الدوران الواحد مقصود: الأقدم القديم يفقد مكانه للدوران الأحدث —
+    // أرشيفٌ بسقف ثابت لا نموّ بلا حدّ.
+    let _ = std::fs::remove_file(&rolled);
+    // (ب8: نقل ملف موجود فعلاً — ترقية أرشيف لا كتابة-ثم-ترقية؛ معلَن
+    // في قائمة حارس renames.)
+    match std::fs::rename(&crash, &rolled) {
+        Ok(_) => tracing::warn!(
+            target: "logs",
+            "ب8: دُوِّر ملف الانهيار إلى haramlite-crash.log.1 (تجاوز السقف {} بايت)",
+            CRASH_LOG_CAP_BYTES
+        ),
+        Err(e) => tracing::warn!(target: "logs", "ب8: تعذر تدوير ملف الانهيار: {e}"),
+    }
+}
+
 fn dirs_home() -> PathBuf {
     std::env::var("USERPROFILE")
         .map(PathBuf::from)
@@ -213,6 +297,9 @@ fn install_panic_hook() {
         // exactly why the random crashes left no trace. Write the panic line
         // straight to a dedicated crash file — it survives process death.
         if let Some(dir) = LOG_DIR.get() {
+            // م٢/ب٨: السقف قبل كل كتابة انهيار — جلسة أعطال متكررة لا تبتلع
+            // القرص (التدوير نفسه الذي يقيسه الاختبار مباشرة).
+            rotate_crash_if_over_cap(dir);
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -268,6 +355,94 @@ mod tests {
         assert!(
             content.contains("hook test marker"),
             "crash file must contain the panic line, got: {content}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// م٢/ب٨ **القبول**: سجلّات الأيام الأقدم من ١٤ يوماً تُحذف عند الإقلاع
+    /// والطازج يبقى — والملفات الأخرى (انهيار وأرشيفه وأي ملف غريب) لا
+    /// تُحذف بالعمر إطلاقاً (الأدلة الجنائية لا تمسّ بالتقادم).
+    #[test]
+    fn logs_older_than_fourteen_days_are_pruned_and_fresh_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("hl_b8_prune_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_time =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 24 * 60 * 60);
+        let mk_old = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, b"x").unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(old_time))
+                .unwrap();
+        };
+        mk_old("haramlite.log.2026-01-01"); // يوميّ قديم ⇒ يُحذف
+        mk_old("unrelated.txt"); // ملف غريب قديم ⇒ يبقى (الحذف بالاسم حصراً)
+                                 // طازج + ملفات الانهيار بأزمنة قديمة لكنها محروسة بالاسم.
+        std::fs::write(dir.join("haramlite.log.today"), b"x").unwrap();
+        mk_old("haramlite-crash.log");
+        mk_old("haramlite-crash.log.1");
+
+        prune_logs_in(&dir, std::time::SystemTime::now());
+
+        assert!(
+            !dir.join("haramlite.log.2026-01-01").exists(),
+            "القديم يُحذف"
+        );
+        assert!(dir.join("haramlite.log.today").exists(), "الطازج يبقى");
+        assert!(
+            dir.join("haramlite-crash.log").exists(),
+            "الانهيار لا يُحذف بالعمر"
+        );
+        assert!(dir.join("haramlite-crash.log.1").exists(), "وأرشيفه كذلك");
+        assert!(dir.join("unrelated.txt").exists(), "الغريب لا يُمسّ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// م٢/ب٨ **القبول**: ملف الانهيار فوق السقف (٥ ميغابايت) يُدوَّر —
+    /// المحتوى القديم يصير `.1` والجديد يبدأ فارغاً — ودون السقف لا تدوير.
+    #[test]
+    fn a_crash_log_at_the_cap_rotates_and_the_new_one_starts_empty() {
+        let dir = std::env::temp_dir().join(format!("hl_b8_rotate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // دون السقف: لا تدوير.
+        std::fs::write(dir.join("haramlite-crash.log"), vec![7u8; 1024]).unwrap();
+        rotate_crash_if_over_cap(&dir);
+        assert!(
+            dir.join("haramlite-crash.log").exists() && !dir.join("haramlite-crash.log.1").exists(),
+            "دون السقف لا تدوير"
+        );
+        // فوق السقف (٥MB + 1 بايت): القديم إلى `.1` والجديد غائب حتى أول كتابة.
+        std::fs::write(
+            dir.join("haramlite-crash.log"),
+            vec![9u8; 5 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+        rotate_crash_if_over_cap(&dir);
+        assert!(
+            !dir.join("haramlite-crash.log").exists(),
+            "القديم انتقل من مكانه"
+        );
+        let rolled = std::fs::metadata(dir.join("haramlite-crash.log.1")).unwrap();
+        assert_eq!(
+            rolled.len(),
+            5 * 1024 * 1024 + 1,
+            "أرشيف `.1` يحمل محتوى القديم كاملاً"
+        );
+        // والدوران الثاني يستبدل الأرشيف (لا تراكم بلا سقف).
+        std::fs::write(
+            dir.join("haramlite-crash.log"),
+            vec![1u8; 5 * 1024 * 1024 + 7],
+        )
+        .unwrap();
+        rotate_crash_if_over_cap(&dir);
+        assert_eq!(
+            std::fs::metadata(dir.join("haramlite-crash.log.1"))
+                .unwrap()
+                .len(),
+            5 * 1024 * 1024 + 7,
+            "الأرشيف يحمل الدوران الأحدث لا القديم"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
