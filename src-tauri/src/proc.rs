@@ -35,7 +35,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -61,39 +61,63 @@ const TAIL_CAP: usize = 256 * 1024;
 
 // ─────────────────────────── رمز الإلغاء ───────────────────────────
 
-/// الرمز الحقيقي: `Arc<AtomicBool>` **لكل مهمّة**. وهو **مشترك**: نسخُه تشير
-/// إلى العلم نفسه — و`slots.rs` ينسخه إلى المهمّة فيراه `cancel_job(id)`،
-/// ويمرّره إلى `pipeline::process_file` فيراه كل حدّ مرحلة. (المهمّة الواحدة
-/// **رمزها واحد**: لا يفرّق بين «رمز السِجلّ» و«رمز الجسم» — فإلغاء السِجلّ
-/// هو نفسه ما يقرؤه الجسم، بلا مزامنة إضافية.)
+/// الرمز الحقيقي: `Arc<AtomicBool>` **لكل مهمّة** + **جيل الإلغاء** (م٢/ب6).
+/// وهو **مشترك**: نسخُه تشير إلى العلم نفسه — و`slots.rs` ينسخه إلى المهمّة
+/// فيراه `cancel_job(id)`، ويمرّره إلى `pipeline::process_file` فيراه كل حدّ
+/// مرحلة. (المهمّة الواحدة **رمزها واحد**: لا يفرّق بين «رمز السِجلّ» و«رمز
+/// الجسم» — فإلغاء السِجلّ هو نفسه ما يقرؤه الجسم، بلا مزامنة إضافية.)
+///
+/// **الجيل (م٢/ب6)**: كل `set()` يضبط العلم **ثم يرفع الجيل** (الترتيب
+/// مقصود): قارئٌ يقرأ (علم، ثم جيل) — فأي إلغاء اكتمل قبل قراءته يظهر في
+/// أحدهما حتماً، حتى لو قرأ العلم قبل ضبطه.
 #[derive(Clone, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    gen: Arc<AtomicU64>,
+}
 
 impl CancelToken {
     pub fn new() -> Self {
-        Self(Arc::new(AtomicBool::new(false)))
+        Self {
+            flag: Arc::new(AtomicBool::new(false)),
+            gen: Arc::new(AtomicU64::new(0)),
+        }
     }
 
     pub fn set(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        // ب6: العلم أولاً ثم الجيل — القارئ (علم ثم جيل) لا يفلت منه إلغاءً
+        // مكتمل: اكتمالُه يظهر في أحدهما حتماً.
+        self.flag.store(true, Ordering::SeqCst);
+        self.gen.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst)
+    }
+
+    /// م٢/ب6: جيل الإلغاء — **صفر يعني «لم يُطلب إلغاء قط»**؛ كل ضبط ناجح
+    /// يرفعه واحداً. مهمّةٌ وُلد جيلها صفراً عند التسجيل وإن تخلف عند بدء
+    /// جسمها فقد أُلغيَت في النافذة — فتُلغى فوراً بلا جسم يبدأ.
+    pub fn generation(&self) -> u64 {
+        self.gen.load(Ordering::SeqCst)
     }
 
     /// العلم الخام — لمن يحتاج `&Arc<AtomicBool>` (‏`yt_dlp::download_media`
     /// مثلاً) فيكون **رمز المهمّة نفسه** لا نسخةً منه: إلغاء السِجلّ يوقف
     /// التنزيل فعلاً، بلا علمٍ ثانٍ يُزامَن.
     pub fn raw(&self) -> &Arc<AtomicBool> {
-        &self.0
+        &self.flag
     }
 
     /// **رمز من علم قائم** — العلم **نفسه** لا نسخة منه (فمن ضبط العلم أوقف
     /// هذا الرمز). يُستعمل في مسار التنزيل الذي يملك علماً خاماً
     /// (`Arc<AtomicBool>`) ويريد تمريره إلى [`run_cancellable_with_cap`].
+    /// (جيله مستقلٌّ يبدأ صفراً — يرفَع عند ضبطه عبر هذا الرمز.)
     pub fn from_flag(flag: Arc<AtomicBool>) -> Self {
-        Self(flag)
+        Self {
+            flag,
+            gen: Arc::new(AtomicU64::new(0)),
+        }
     }
 }
 

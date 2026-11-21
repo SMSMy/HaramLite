@@ -1409,6 +1409,19 @@ fn run_body_in<T>(
             id = job.id()
         );
     }
+    // **م٢/ب6 — الولادة لا تنام عن الإلغاء**: إلغاءٌ بين قبول المهمة (تسجيلها)
+    // وبداية جسمها كان يُدخلها الجسم ليُسقطه أول حدّ — الآن تُلغى **هنا**
+    // بلا جسم يبدأ أصلاً: علمٌ مضبوط **أو** جيلٌ تقدّم منذ التسجيل (الرمز
+    // وُلد جيله صفراً في `register_job`، وكل `set()` ناجح يرفعه — الترتيب
+    // علم-ثم-جيل قارئاً وضابطاً فلا إلغاءً مكتمل يفلت من الثنائي).
+    if token.is_cancelled() || token.generation() != 0 {
+        tracing::info!(
+            target: "slots",
+            "المهمة #{id} ({label}) أُلغيَت قبل بدء جسمها — لا جسم يبدأ (الفتحة تعود فوراً)",
+            id = job.id()
+        );
+        return Err(crate::pipeline::CANCELLED_BY_USER.to_string());
+    }
     body(&token)
 }
 
@@ -1639,6 +1652,66 @@ mod tests {
         assert!(
             active_jobs().iter().find(|j| j.id == id).unwrap().cancelled,
             "الحالة المعروضة تقول إن الإلغاء مطلوب"
+        );
+    }
+
+    /// م٢/ب6 — **السباق الحتمي**: حاجز بين أخذ المهمة وضبط الإلغاء — خيط
+    /// المهمة يُسجِّل ثم **يحاجز** حتى يُضبَط الإلغاء بنداء `cancel_job`
+    /// الإنتاجيّ نفسه (العلامة يضبطها النداء لا واضِعُ اختبار)، ثم يدخل
+    /// `run_body_in` ⇒ يُلغى **قبل الجسم** فلا جسم يبدأ، والخطأ هو جملة
+    /// الإلغاء الواحدة، والفتحة تعود فوراً لمهمّة أخرى (لا احتجاز).
+    #[test]
+    fn a_cancel_between_acceptance_and_body_start_aborts_before_the_body() {
+        use std::sync::mpsc;
+
+        let name = unique_name("b6-prebody");
+        let name_for_thread = name.clone();
+        let early = register_early("b6-prebody-job", None);
+        let id = early.id();
+        let flag = early.cancel_flag();
+        assert_eq!(early.token().generation(), 0, "الرمز وُلد جيله صفراً");
+
+        let (accepted_tx, accepted_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered_c = entered.clone();
+
+        // خيط المهمة: يأخذ المهمة، يُعلن القبول، **يحاجز** حتى يُضبَط
+        // الإلغاء، ثم يدخل الجسم.
+        let handle = std::thread::spawn(move || {
+            accepted_tx.send(()).expect("إشعار القبول");
+            go_rx.recv().expect("حاجز الإطلاق");
+            run_body_in(early, &name_for_thread, 1, move |_token| {
+                entered_c.store(true, Ordering::SeqCst);
+                Ok::<_, String>(())
+            })
+        });
+
+        accepted_rx.recv().expect("قبول المهمة");
+        assert!(cancel_job(id), "cancel_job لم يجد المهمة المبكرة");
+        assert!(flag.load(Ordering::SeqCst), "العلامة يضبطها النداء نفسه");
+        go_tx.send(()).expect("فتح الحاجز");
+
+        let res = handle.join().expect("خيط المهمة يكتمل");
+        let err = res.expect_err("المهمة يجب أن تُلغى قبل الجسم لا أن تجري");
+        assert_eq!(
+            err,
+            crate::pipeline::CANCELLED_BY_USER,
+            "الخروج بجملة الإلغاء الواحدة لا بنصّ آخر: {err}"
+        );
+        assert!(
+            !entered.load(Ordering::SeqCst),
+            "الجسم بدأ فعلاً — الفحص قبل الجسم لم يعمل"
+        );
+
+        // والفتحة عادت فوراً — لا احتجاز خلف مهمّةٍ أُلغيَت قبل جسمها.
+        let t0 = std::time::Instant::now();
+        let got = run_registered_with(&name, "b6-after", None, 1, |_| Ok::<_, String>(()));
+        assert!(got.is_ok(), "الفتحة لم تعُد بعد الإلغاء المبكر: {got:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "الفتحة احتُجزت بعد الإلغاء المبكر: {:?}",
+            t0.elapsed()
         );
     }
 
