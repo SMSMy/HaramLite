@@ -1599,7 +1599,13 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // م٣/ز8 — سطر إضافة المُحدِّث الذاتي حُذف من هنا (كان
+        // `.plugin(tauri_plugin_updater::Builder::new().build())`): التحديث الذاتي لم يكن
+        // نافذاً أصلاً — `plugins.updater.active=false` في tauri.conf.json، التوقيع مؤجَّل
+        // بقرار المالك، و`includeUpdaterJson: false` في سير الإصدار. الإزالة الكاملة
+        // (الاعتماد · هذا السطر · الصلاحية · سطر مصفوفة الاختبار) تشحن 0.3.0 بلا إضافة
+        // معطَّلة، ومقطع `plugins.updater` يُبقى في tauri.conf.json **عمداً** (موثَّق في
+        // docs/AUDIT.md) ليظل مفتاح إعادة التفعيل مستقبلاً بصمةً واحدة.
         .manage(AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             settings: shared_settings.clone(),
@@ -2424,9 +2430,10 @@ mod open_file_tests {
                 "opener:allow-open-path",
                 "opener:allow-open-url",
                 "dialog:default",
-                "notification:default",
-                "updater:default"
+                "notification:default"
             ],
+            // م٣/ز8: `updater:default` حُذفت من القدرة ومن هنا معاً — مصفوفة
+            // الصلاحيات تُعلَن هنا وتُقاس من capabilities/default.json في كل تشغيل.
             "توسيع صلاحيات بلا سبب مقيس: {perms:?}"
         );
         assert!(

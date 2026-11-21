@@ -56,6 +56,14 @@ ignore = [
     { id = "RUSTSEC-2025-0081", reason = "unic-common unmaintained: pulled by urlpattern <- tauri-utils; no fixed release upstream." },
     { id = "RUSTSEC-2025-0098", reason = "unic-ucd-version unmaintained: pulled by urlpattern <- tauri-utils; no fixed release upstream." },
     { id = "RUSTSEC-2025-0100", reason = "unic-ucd-ident unmaintained: pulled by urlpattern <- tauri-utils; no fixed release upstream." },
+    # م٣/ز8 (2026-11-21): عائلة zbus v5 — مُدمَجة في zbus 6.0.0 كوحدات داخلية،
+    # والرأي الرسمي للبلاغات «لا ترقية آمنة متاحة» للثلاثة معاً. والوصول عبر
+    # notify-rust / tauri-plugin-opener — مسارات D-Bus مقيدة بـLinux في المصدَرين،
+    # وقِيس: `cargo tree --target x86_64-pc-windows-msvc -i zbus` لا يطبع شيئاً —
+    # فهي لا تُجمَّع في بناء الويندوز هذا أصلاً.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained: merged into zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained: merged into zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained: derives provided by zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
 ]
 
 [licenses]
