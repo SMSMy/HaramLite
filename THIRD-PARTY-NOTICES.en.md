@@ -29,7 +29,7 @@
 | FFprobe | `bin/ffprobe.exe` (125.9 MiB · 132,033,536 bytes) | `n8.1.2-52-g5a03dfa0f6-20260914` (the same build) | **LGPLv3** | ✅ the same configuration line · and the hash of our published asset is `sha256:01af86fa…5b94dab` |
 | yt-dlp | `bin/yt-dlp.exe` (17.0 MB · 17,840,399 bytes) | **`2026.08.19`** (measured 2026-09-25 with `yt-dlp --version` on the shipped binary) | **Unlicense** | ✅ the GitHub page: `yt-dlp/yt-dlp` · and the hash of our asset is `sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a` (pinned in `repair.rs` and `fetch_redist.js`) |
 | Separation model | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB) | UVR-MDX-NET | **MIT** — with mandatory attribution | ✅ its original is published in `TRvlvr/model_repo` (the `all_public_uvr_models` release) under the same name and size |
-| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB) | Microsoft | Microsoft's redistribution licence | ✅ the official page: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (its existence is verified) — and our obligation: including the reference to it alongside the distribution |
+| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB · 25,635,768 bytes) | Microsoft | Microsoft's redistribution licence | ✅ the official page: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (its existence is verified) — and our obligation: including the reference to it alongside the distribution |
 
 > **Re-measured 2026-09-25:** the five components above are all present on disk with the exact byte
 > counts recorded here (the first four at the root of the source tree, and `vc_redist.x64.exe` inside

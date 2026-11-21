@@ -25,8 +25,8 @@
 | FFmpeg | `bin/ffmpeg.exe` (126.1 MiB · 132,238,848 بايت) | `n8.1.2-52-g5a03dfa0f6-20260914` (بناء `BtbN/FFmpeg-Builds` · `win64-lgpl`) | **LGPLv3** | ✅ `ffmpeg -version`: سطر التكوين يحمل `--enable-version3` و**لا** يحمل `--enable-gpl` · وبصمة أصلنا المنشور `sha256:799b9ee9…61dd4b` |
 | FFprobe | `bin/ffprobe.exe` (125.9 MiB · 132,033,536 بايت) | `n8.1.2-52-g5a03dfa0f6-20260914` (نفس البناء) | **LGPLv3** | ✅ نفس سطر التكوين · وبصمة أصلنا المنشور `sha256:01af86fa…5b94dab` |
 | yt-dlp | `bin/yt-dlp.exe` (17.0 MB · 17,840,399 بايت) | **`2026.08.19`** (مقيس 2026-09-25 بـ`yt-dlp --version` على الثنائي المشحون) | **Unlicense** | ✅ واجهة GitHub: `yt-dlp/yt-dlp` · وبصمة أصلنا `sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a` (مثبَّتة في `repair.rs` و`fetch_redist.js`) |
-| نموذج الفصل | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB) | UVR-MDX-NET | **MIT** — مع إسناد إلزامي | ✅ أصله منشور في `TRvlvr/model_repo` (نشرة `all_public_uvr_models`) بنفس الاسم والحجم |
-| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB) | مايكروسوفت | رخصة إعادة التوزيع لمايكروسوفت | ✅ الصفحة الرسمية: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (وجودها مُتحقَّق) — والتزامنا: إدراج الإشارة إليها مع التوزيع |
+| نموذج الفصل | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB · 66,762,490 بايت) | UVR-MDX-NET | **MIT** — مع إسناد إلزامي | ✅ أصله منشور في `TRvlvr/model_repo` (نشرة `all_public_uvr_models`) بنفس الاسم والحجم |
+| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB · 25,635,768 بايت) | مايكروسوفت | رخصة إعادة التوزيع لمايكروسوفت | ✅ الصفحة الرسمية: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (وجودها مُتحقَّق) — والتزامنا: إدراج الإشارة إليها مع التوزيع |
 
 ### FFmpeg — التزامات LGPLv3 (بعد تبديل 0.2.5)
 
