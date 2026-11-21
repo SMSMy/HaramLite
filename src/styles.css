@@ -119,13 +119,16 @@ body.settings-mode .settings-tab-panel:not([hidden]) {
   background: #DA7756; 
 }
 
-/* ─── Material Symbols Outlined (self-hosted — Sprint A2, offline 100%) ─── */
+/* ─── Material Symbols Outlined (self-hosted — Sprint A2, offline 100%) ───
+    م٢/و٢: الملف subset من الأيقونات المستعملة فعلاً (حارس
+    scripts/check-icons-subset.cjs يقيسه) بدل الخطّ الكامل (~3700 أيقونة).
+    الأصل يبقى بجانبه مصدراً للتجديد: node scripts/build-icons-subset.cjs */
 @font-face {
   font-family: 'Material Symbols Outlined';
   font-style: normal;
   font-weight: 100 700;
   font-display: swap;
-  src: url("./assets/fonts/material-symbols-outlined.woff2") format('woff2');
+  src: url("./assets/fonts/material-symbols-outlined.subset.woff2") format('woff2');
 }
 
 .material-symbols-outlined {

@@ -42,6 +42,8 @@
     "redist:guard": "node scripts/check-fetch-redist.cjs",
     "atomic:guard": "node scripts/check-atomic-renames.cjs",
     "atomic:guard:selfcheck": "node scripts/check-atomic-renames.cjs --selfcheck",
+    "icons:subset": "node scripts/build-icons-subset.cjs",
+    "icons:guard": "node scripts/check-icons-subset.cjs",
     "release:parity": "node scripts/check-release-parity.cjs",
     "site:latest-trust": "node scripts/check-site-latest-trust.cjs",
     "guards:selfcheck": "node scripts/check-guards-selfcheck.cjs",
