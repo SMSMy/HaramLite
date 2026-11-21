@@ -1695,6 +1695,9 @@ const TEXTS: &[(&str, &str)] = &[
     ),
     ("انتهت صلاحية سؤال تجاوز للـ{}", "an oversize question expired for {}"),
     ("انتهت صلاحية هذا الطلب — أعد الإرسال", "This request expired — send it again"),
+    // ج5: بطاقة الموافقة المنتهية عمراً — الجواب المسمّى للضغطة وتجميد البطاقة.
+    ("⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.", "⏱️ The approval request expired — send it again."),
+    ("⏱️ انتهت صلاحية هذا الطلب (٢٤ ساعة) — أعد الإرسال.", "⏱️ This request expired (24 hours) — send it again."),
     (
         "انتهت مهلة انتظار معر\u{651}ف الرسالة من طابور الإرسال",
         "timed out waiting for a message id from the send queue",
@@ -1999,8 +2002,7 @@ const TEXTS: &[(&str, &str)] = &[
 /// ① سجلّات التطوير (`tracing`)، ② أخطاء إعداد البوت التي تُعرَض في **واجهة
 /// البرنامج** ولها ترجمتها هناك، ③ أسماء اللغات بلغتها (`endonym`).
 #[cfg(test)]
-const NON_SENT: &[&str] = &[
-    // ① أسماء اللغات بلغتها (`Lang::endonym`) — تُعرَض كما هي في قائمة `/lang`.
+const NON_SENT: &[&str] = &[    // ① أسماء اللغات بلغتها (`Lang::endonym`) — تُعرَض كما هي في قائمة `/lang`.
     "العربية",
     "الإنجليزية",
     // ② سجلّات التطوير (`tracing`) — لا تصل إلى تلغرام.
@@ -2012,6 +2014,8 @@ const NON_SENT: &[&str] = &[
     "نص\u{651} بلا ترجمة ({lang:?}): {text}",
     "getMe فشل: {e}",
     "قائمة السماح: {} مدخلا\u{64b}",
+    // ج5: سجلّ التطهير الدوري (سجلّ تطوير — لا يصل تلغرام).
+    "تطهير ج5: أ\u{64f}سقط {} معل\u{64e}\u{651}قا\u{64b} و{} بطاقة موافقة تجاوزت عمرها ({} مللي ث)",
     "تعذ\u{651}ر تدوين إحصاءات {user_id}: {e}",
     "س\u{64f}ج\u{651}لت أوامر المالك في محادثته وحدها: {n} أمرا\u{64b}",
     "قائمة الأوامر مخالفة لحدود Bot API ({} أمرا\u{64b} · المخالف {bad:?}) — لم ت\u{64f}سج\u{64e}\u{651}ل",
@@ -2734,6 +2738,84 @@ fn nanos() -> u128 {
         .unwrap_or(0)
 }
 
+/// م٢/ج5 — **سقف عمر المعلَّق وبطاقة الموافقة**: ٢٤ ساعة. يومٌ كامل كافٍ لأي
+/// قرار وضع أو موافقة، وما تجاوزه عنصرٌ لم يُقرَّر مصيره فيُطهَّر دورياً وزرُّه
+/// يُردّ بردٍ مسمّى (لا صمتاً ولا نجاحاً كاذباً).
+const PENDING_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// **وفي الاختبارات وحدها** يمكن خفض العمر ([`ttl_ms_test_override`]) — نمط
+/// `stall_test_override` في yt_dlp: `#[cfg(test)]` لا يصل إلى بناء الإصدار،
+/// والرقم الإنتاجي مثبَّت باختبار (`the_production_ttl_is_twenty_four_hours`).
+fn ttl_ms() -> u64 {
+    #[cfg(test)]
+    if let Ok(g) = ttl_ms_test_override().lock() {
+        if let Some(v) = *g {
+            return v;
+        }
+    }
+    PENDING_TTL_MS
+}
+
+/// منفذ الساعة الوهمية لج5: خفض عمر المعلَّق للاختبارات وحدها (نفس نمط
+/// `stall_test_override` — لا يغيّر سلوكاً إنتاجيّاً أبداً).
+#[cfg(test)]
+pub(crate) fn ttl_ms_test_override() -> &'static Mutex<Option<u64>> {
+    static OVERRIDE: Mutex<Option<u64>> = Mutex::new(None);
+    &OVERRIDE
+}
+
+/// الآن بالمللي ثانية — ختم عمر المعلَّق والبطاقة (ج5).
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// م٢/ج5 — **حكم الانتهاء النقي**: كم مضى منذ الختم مقابل العمر المضبوط.
+/// نقيةٌ لتُقاس الساعة الوهمية بلا شبكة ولا خيوط.
+fn entry_expired(created_ms: u64, now: u64) -> bool {
+    now.saturating_sub(created_ms) >= ttl_ms()
+}
+
+/// م٢/ج5 — **التطهير الدوري**: ما تجاوز عمره يُمسح من الخريطتين، وما مُسح
+/// يُسجَّل (لا صمتاً). لا يُحرَّر شيء من تلغرام هنا — زرُّ العنصر الممسوح
+/// يُردّ عليه بردّه المسمّى عند الضغط (الموضعان المسمّيان أدناه). الآن
+/// **معاملةً** فتُقاس الساعة الوهمية بلا خيوط، والحلقة تمرّر `now_ms()`.
+fn sweep_expired_at(poll: &mut PollState, now: u64) -> (usize, usize) {
+    let ttl = ttl_ms();
+    let stale_pending: Vec<(i64, String)> = poll
+        .pending
+        .by_token
+        .iter()
+        .filter(|(_, p)| now.saturating_sub(p.created_ms) >= ttl)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &stale_pending {
+        poll.pending.by_token.remove(k);
+    }
+    let stale_apv: Vec<String> = poll
+        .approvals
+        .by_token
+        .iter()
+        .filter(|(_, a)| now.saturating_sub(a.created_ms) >= ttl)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &stale_apv {
+        poll.approvals.by_token.remove(k);
+    }
+    if !stale_pending.is_empty() || !stale_apv.is_empty() {
+        tracing::info!(
+            target: "telegram",
+            "تطهير ج5: أُسقط {} معلَّقاً و{} بطاقة موافقة تجاوزت عمرها ({} مللي ث)",
+            stale_pending.len(),
+            stale_apv.len(),
+            ttl
+        );
+    }
+    (stale_pending.len(), stale_apv.len())
+}
+
 fn content_type_for(path: &Path) -> (&'static str, &'static str) {
     match path
         .extension()
@@ -2943,6 +3025,9 @@ struct Pending {
     file: String,
     /// صفّ `telegram-jobs` (يُسجَّل عند الوصول).
     row_id: u64,
+    /// م٢/ج5: ختم الوصول بالمللي ثانية — عمره يُقاس منه فتُطهَّر بعد سقفها
+    /// وزرُّها يُردّ بردٍ مسمّى (لا معالجةً كاذبة بعد يوم).
+    created_ms: u64,
 }
 
 /// سِجلّ المعلَّقات، مفتاحه `(chat_id, token)`.
@@ -3324,6 +3409,9 @@ struct Approval {
     file: String,
     /// رسالة البطاقة في خاصّ المالك — تُحرَّر بالقرار فلا يبقى زرٌّ منتهٍ.
     card_msg_id: i64,
+    /// م٢/ج5: ختم إنشاء البطاقة — تجاوز العمر يُطهِّرها ويردّ على ضغطتها
+    /// بردٍ مسمّى (لا قراراً كاذباً بعد يوم).
+    created_ms: u64,
 }
 
 /// حدّ أعلى **صريح** لطلبات الموافقة في المحادثة الواحدة — فلا يملأ عضوٌ
@@ -3365,6 +3453,9 @@ impl ApprovalStore {
         self.by_token.len()
     }
 }
+
+/// نصّ تجميد البطاقة المنتهية (ج5) — يُلحق بنصّ الطلب فوقه، واللوحة تُنزَل.
+const EXPIRED_CARD_FREEZE: &str = "⏱️ انتهت صلاحية هذا الطلب (٢٤ ساعة) — أعد الإرسال.";
 
 /// أزرار بطاقة الموافقة: `apv:<yes|always|no>:<token>`.
 fn approval_keyboard(token: &str) -> Value {
@@ -3832,6 +3923,10 @@ fn spawn_poll_thread(
                     ..Default::default()
                 };
                 while !stop.load(Ordering::SeqCst) {
+                    // **م٢/ج5 — التطهير الدوري** في كل دورة (الاستطلاع طويل
+                    // أصلاً فالتكلفة صفر عمليّاً): ما تجاوز عمره من معلَّقات
+                    // وبطاقات يُمسح بسجلٍّ مسمّى.
+                    let _ = sweep_expired_at(&mut poll, now_ms());
                     match get_updates(&cfg, offset) {
                         Ok(updates) => {
                             if let Ok(mut st) = status().lock() {
@@ -5358,6 +5453,16 @@ fn handle_update(
             answer_callback(cfg, cb_id, "انتهت صلاحية هذا الطلب — أعد الإرسال");
             return;
         };
+        // **م٢/ج5**: المعلَّق المنتهي عمراً يُمسح ويُردّ ضغطته بردٍ مسمّى —
+        // لا معالجةً كاذبة بعد يوم (الهوية أولاً كي لا يعرف غريبٌ عمر ملفات
+        // غيره، والانتهاء يُحكَم بعدها).
+        if (current.user_id == from_id || Some(from_id) == cfg.owner_id)
+            && entry_expired(current.created_ms, now_ms())
+        {
+            poll.pending.take(chat_id, &token);
+            answer_callback(cfg, cb_id, "انتهت صلاحية هذا الطلب — أعد الإرسال");
+            return;
+        }
         // **ومصادقة صاحب الملف** (م٤): ضغطةٌ من غيره تُرفض **قبل** السحب —
         // فلا يُستهلك معلَّق غيره، ولا يُشغَّل ملفٌّ ليس له.
         if current.user_id != from_id && Some(from_id) != cfg.owner_id {
@@ -5550,6 +5655,8 @@ fn handle_update(
                         src_msg_id,
                         file,
                         card_msg_id: 0,
+                        // ج5: ختم الإنشاء — عمر البطاقة يُقاس منه.
+                        created_ms: now_ms(),
                     };
                     if !send_approval(cfg, poll, a) {
                         // تعذّر إبلاغ المالك ⇒ يُقال في المجموعة بدل صمتٍ يبدو
@@ -5802,6 +5909,8 @@ fn offer_mode_question(
         ask_msg_id: slot.clone(),
         file,
         row_id,
+        // ج5: ختم الوصول — عمره يُقاس منه.
+        created_ms: now_ms(),
     });
     if !inserted {
         jobs_finished(row_id, false);
@@ -5943,6 +6052,18 @@ fn handle_approval_press(
         answer_callback(cfg, cb_id, "لم يعد هذا الطلب فعّالاً");
         return;
     };
+    // **م٢/ج5**: البطاقة المنتهية عمراً بردٍ مسمّى وتُجمَّد — لا قراراً
+    // كاذباً بعد يوم (لا صمتاً): الزرّ يُنزَل عن البطاقة والطلب يُقال
+    // منتهياً صراحةً.
+    if entry_expired(a.created_ms, now_ms()) {
+        poll.approvals.take(token);
+        answer_callback(cfg, cb_id, "⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.");
+        if a.card_msg_id != 0 {
+            let frozen = format!("{}\n\n{}", approval_text(&a), EXPIRED_CARD_FREEZE);
+            let _ = edit_message_kb(cfg, from_id, a.card_msg_id, &frozen, Some(no_keyboard()));
+        }
+        return;
+    }
     poll.approvals.take(token);
     let card = |text: String| {
         if a.card_msg_id != 0 {
@@ -9086,6 +9207,7 @@ mod tests {
             ask_msg_id: Arc::new(AtomicI64::new(900)),
             file: format!("{token}.mp4"),
             row_id: 1,
+            created_ms: now_ms(),
         };
         for i in 0..MAX_PENDING_PER_CHAT {
             assert!(store.insert(mk(&format!("t{i}"))), "إدراج داخل السقف");
@@ -9099,6 +9221,205 @@ mod tests {
         );
         assert!(store.take(5, "t0").is_some(), "الأول ما زال محفوظاً");
         assert!(store.take(5, "overflow").is_none(), "لم يُدرَج");
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  م٢/ج5 — عمر المعلَّق وبطاقة الموافقة (٢٤ ساعة): ختم + تطهير دوري +
+    //  الضغطة على المنتهي بردٍ مسمّى لا صمتاً ولا نجاحاً كاذباً.
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// **الرقم الإنتاجي مثبَّت** (نمط `stall_secs_defaults_to_900`): ٢٤ ساعة
+    /// بالحرف، ومنفذ الساعة الوهمية يُقرأ من `ttl_ms` ذاتها فيُعاد الرقم عند
+    /// الزوال. (القبول لا يقيس عبر المنفذ في مسارات الضغط — الختم في الماضي
+    /// يكفيه وقياسه حتميّ؛ المنفذ للقياسات القادمة وحده.)
+    #[test]
+    fn the_production_ttl_is_twenty_four_hours() {
+        assert_eq!(
+            PENDING_TTL_MS,
+            24 * 60 * 60 * 1000,
+            "السقف الإنتاجي ٢٤ ساعة بالحرف"
+        );
+        *ttl_ms_test_override().lock().unwrap() = Some(7);
+        assert_eq!(ttl_ms(), 7, "الساعة الوهمية تُقرأ من المنفذ");
+        *ttl_ms_test_override().lock().unwrap() = None;
+        assert_eq!(ttl_ms(), PENDING_TTL_MS, "وعند الزوال يعود الإنتاجي");
+    }
+
+    /// **القبول المسمّى (المعلَّق)**: ضغطة المالك على زرّ معلَّقٍ منتهي عمره
+    /// ⇒ جواب callback **بنصّ الانتهاء المسمّى**، ولا مهمّة تُجدول، والعنصر
+    /// يُمسح من الخريطة. (الختم في الماضي بساعةٍ فوق السقف — قياسٌ حتميّ
+    /// بلا ساعة وهمية ولا نوم.)
+    #[test]
+    fn an_expired_pending_press_is_answered_by_name_and_never_queues() {
+        let _g = state_lock();
+        reset_counters();
+        let bot = FakeBot::start();
+        let cfg = bot.cfg(7);
+        let mut poll = poll_state();
+        let ov = new_oversize_store();
+        let (tx, rx) = chan();
+        let msg_id = 901;
+        assert!(
+            poll.pending.insert(Pending {
+                chat_id: 7,
+                user_id: 7,
+                user: "المالك".into(),
+                token: "exp1".into(),
+                source: Source::Link("https://x/exp1".into()),
+                src_msg_id: 64,
+                ask_msg_id: Arc::new(AtomicI64::new(msg_id)),
+                file: "expired.mp4".into(),
+                row_id: 1,
+                // ختمٌ في الماضي بساعةٍ فوق السقف — انتهى فعلاً.
+                created_ms: now_ms() - PENDING_TTL_MS - 60_000,
+            }),
+            "الإدراج داخل السقف"
+        );
+
+        handle_update(
+            &cfg,
+            &mut poll,
+            &ov,
+            &press(7, msg_id, "mode:song:exp1"),
+            &tx,
+        );
+
+        assert!(
+            rx.try_recv().is_err(),
+            "المعلَّق المنتهي لا يُجدول مهمّة — النجاح الكاذب ممنوع"
+        );
+        let answers = callback_answers(&bot);
+        assert!(
+            answers.contains(&"انتهت صلاحية هذا الطلب — أعد الإرسال".to_string()),
+            "الجواب المسمّى بالانتهاء: {answers:?}"
+        );
+        assert!(
+            poll.pending.get(7, "exp1").is_none(),
+            "المعلَّق المنتهي أُمسح من الخريطة (لا بقايا يُعاد زرُّها)"
+        );
+    }
+
+    /// **القبول المسمّى (البطاقة)**: ضغطة المالك «اسمح» على بطاقةٍ منتهية
+    /// ⇒ جواب بنصّ الانتهاء، ولا سؤال وضع يُرسل (لا تنفيذ)، والبطاقة تُمسح
+    /// وتُجمَّد (لوحتها تُنزَل).
+    #[test]
+    fn an_expired_approval_card_is_answered_by_name_and_never_executes() {
+        let _g = state_lock();
+        reset_counters();
+        let bot = FakeBot::start();
+        let cfg = bot.cfg(7);
+        let mut poll = poll_state();
+        assert!(
+            poll.approvals.insert(
+                "exp1".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/x".into()),
+                    src_msg_id: 12,
+                    file: "clip.mp4".into(),
+                    card_msg_id: 777,
+                    created_ms: now_ms() - PENDING_TTL_MS - 60_000,
+                },
+            ),
+            "الإدراج تحت السقف"
+        );
+
+        handle_approval_press(&cfg, &mut poll, 7, "exp1", "yes", "CBEXP");
+
+        let answers = callback_answers(&bot);
+        assert!(
+            answers.contains(&"⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.".to_string()),
+            "الجواب المسمّى بالانتهاء: {answers:?}"
+        );
+        assert_eq!(
+            bot.count("sendMessage"),
+            0,
+            "لا سؤال وضع ولا تنفيذ بعد الانتهاء: {:?}",
+            bot.sent_messages()
+        );
+        assert!(
+            poll.approvals.get("exp1").is_none(),
+            "البطاقة المنتهية أُمسح من الخريطة"
+        );
+        assert!(
+            bot.count("editMessageText") >= 1,
+            "البطاقة تُجمَّد (النص يُحدَّث واللوحة تُنزَل)"
+        );
+    }
+
+    /// **التطهير الدوري**: العنصران الطازجان يبقيان، والمنتهيان (المعلَّق
+    /// والبطاقة) يُمسحان — والعدّ يعود بالممسوح. (نقيّ بلا شبكة؛ والساعة
+    /// هي معاملةُ النداء فلا نوم ولا سباق.)
+    #[test]
+    fn the_sweep_drops_only_expired_entries() {
+        let mut poll = poll_state();
+        let now = now_ms();
+        let mk_pending = |token: &str, created: u64| Pending {
+            chat_id: 5,
+            user_id: 5,
+            user: "عضو5".into(),
+            token: token.into(),
+            source: Source::Link(format!("https://x/{token}")),
+            src_msg_id: 1,
+            ask_msg_id: Arc::new(AtomicI64::new(900)),
+            file: format!("{token}.mp4"),
+            row_id: 1,
+            created_ms: created,
+        };
+        assert!(
+            poll.pending.insert(mk_pending("fresh", now)),
+            "إدراج الطازج"
+        );
+        assert!(
+            poll.pending
+                .insert(mk_pending("stale", now - PENDING_TTL_MS - 1)),
+            "إدراج المنتهي"
+        );
+        assert!(
+            poll.approvals.insert(
+                "fresh".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/f".into()),
+                    src_msg_id: 12,
+                    file: "f.mp4".into(),
+                    card_msg_id: 1,
+                    created_ms: now,
+                },
+            ),
+            "إدراج الطازجة"
+        );
+        assert!(
+            poll.approvals.insert(
+                "stale".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/s".into()),
+                    src_msg_id: 13,
+                    file: "s.mp4".into(),
+                    card_msg_id: 2,
+                    created_ms: now - PENDING_TTL_MS - 1,
+                },
+            ),
+            "إدراج المنتهية"
+        );
+
+        let (dropped_pending, dropped_apv) = sweep_expired_at(&mut poll, now);
+        assert_eq!(
+            (dropped_pending, dropped_apv),
+            (1, 1),
+            "الممسوح عدّه واحد لكل خريطة"
+        );
+        assert!(poll.pending.get(5, "fresh").is_some(), "الطازج يبقى");
+        assert!(poll.pending.get(5, "stale").is_none(), "المنتهي يُمسح");
+        assert!(poll.approvals.get("fresh").is_some(), "الطازجة تبقى");
+        assert!(poll.approvals.get("stale").is_none(), "المنتهية تُمسح");
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -13043,6 +13364,7 @@ mod tests {
             src_msg_id: 12,
             file: "clip.mp4".into(),
             card_msg_id: 77,
+            created_ms: now_ms(),
         };
         vec![
             ("mode_question_text", mode_question_text("📎 song.mp4", 0)),
