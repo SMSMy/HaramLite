@@ -262,7 +262,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$what فشل برمز $LASTEXITCODE" }
           }
           $work = Join-Path $env:RUNNER_TEMP 'cuda-runtime'
-          $repo = 'SMSMy/HaramLite'  # -R: this job has no checkout, so gh needs the repo explicitly
+          # م٣/ز6 — الslug مشتق من GITHUB_REPOSITORY لا ثابت: التعليق القديم الكاذب
+          # («this job has no checkout») كان يقسم الوظيفة بين «المهمة بلا checkout»
+          # و«لذا gh يحتاج الslug نصاً» — والمهمة تعمل checkout فعلاً (لجدول البصمات
+          # المثبَّتة)، وGITHUB_REPOSITORY مضبوط في كل تشغيل Actions على المستودع
+          # نفسه — فالاشتقاق هنا أصدق وأأمن ضد شوية الاسم عند نقل/تفريع المستودع.
+          $repo = $env:GITHUB_REPOSITORY
 
           # وجود القناة يُقاس برمز الخروج لا بصدق المخرَج: «فشل gh» (شبكة/توكن) ليس «القناة غائبة»،
           # ولو خلطنا بينهما لأنشأنا إصداراً جديداً على عطل عابر.
