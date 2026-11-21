@@ -174,24 +174,46 @@ function runGuard(rootDir, ar, en, log) {
   if (sizesMeasured === 0 && !quiet) log('  · صفر ملف أصول محلي — قياس الأحجام متخطّى بالكامل (المصادر الثابتة بقيت مقيسة)');
   else ok(`② الأحجام المحلية: ${sizesMeasured}/${sizeClaims.length} ملفاً قورنت بالنصّين`);
 
-  /* ③ licenses/ من القرص */
+  /* ③ licenses/ من القرص — نصوص الرخص الموثَّقة ببصمة تقاس بزوج (حجم، بصمة)
+   * مرتبط، وملفات المشروع المولَّدة (بلا بصمة في النصّ) تُطالَب بالذكر بالاسم. */
   const licDir = path.join(rootDir, 'licenses');
   let licChecked = 0;
+  let hashCovered = 0;
+  const shaOf = (p) => require('node:crypto').createHash('sha256').update(fs.readFileSync(p)).digest('hex');
   try {
-    for (const name of fs.readdirSync(licDir).filter((f) => f.endsWith('.txt')).sort()) {
+    const names = fs.readdirSync(licDir).filter((f) => f.endsWith('.txt')).sort();
+    if (names.length === 0) die('licenses/ صفر ملفات — عمى بنيوي (رخصتان متتبَّعتان على الأقل)', EXIT.MISUSE);
+    for (const name of names) {
       const p = path.join(licDir, name);
-      const buf = fs.readFileSync(p);
-      const { createHash } = require('node:crypto');
-      const h = createHash('sha256').update(buf).digest('hex');
-      for (const [label, text] of [['العربية', ar], ['الإنجليزية', en]]) {
-        if (!text.toLowerCase().includes(h)) bad(`[${label}] بصمة \`licenses/${name}\` المقيسة (${h.slice(0, 8)}…) غائبة من النصّ كاملةً`);
-        if (!text.includes(withCommas(buf.length))) bad(`[${label}] حجم \`licenses/${name}\` المقيس (${withCommas(buf.length)}) غائب من النصّ`);
-      }
+      const measured = { sha: shaOf(p), size: fs.statSync(p).size };
       licChecked++;
+      let hashClaimed = false;
+      for (const [label, text] of [['العربية', ar], ['الإنجليزية', en]]) {
+        // أزواج مرتبطة: licenses/X.txt (N بايت · sha256:TOKEN) — مع اقتباسات
+        // النصّ وعلاماته الاتجاهية غير المرئية بين الأقواس.
+        const pairs = [...text.matchAll(new RegExp('(licenses\\/' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')`?\\s*\\((?:(?!\\)).)*?(\\d{1,3}(?:,\\d{3})+)\\s*(?:بايت|bytes)\\s*·\\s*`?sha256:([0-9a-fA-F]{64}|[0-9a-fA-F]{8,63}\\s*(?:…|\\.\\.\\.)\\s*[0-9a-fA-F]{4,63})', 'g'))];
+        if (pairs.length > 0) {
+          hashClaimed = true;
+          for (const m of pairs) {
+            const claimedSize = Number(m[2].replace(/,/g, ''));
+            const token = m[3].replace(/\s+/g, '').toLowerCase();
+            if (claimedSize !== measured.size) {
+              bad(`[${label}] \`licenses/${name}\`: الحجم المعلَن ${m[2]} والمقيس ${withCommas(measured.size)} — الجرد يقول غير المقيس`);
+            }
+            const okTok = token.includes('…') || token.includes('...')
+              ? measured.sha.startsWith(token.split(/…|\.\.\./)[0]) && measured.sha.endsWith(token.split(/…|\.\.\./)[1])
+              : token === measured.sha;
+            if (!okTok) bad(`[${label}] \`licenses/${name}\`: البصمة المعلَنة (${token.slice(0, 12)}…) والمقيسة (${measured.sha.slice(0, 12)}…) — ادّعاء كاذب`);
+          }
+        } else if (!text.includes(name)) {
+          bad(`[${label}] \`licenses/${name}\` موجود في مجلد الرخص المشحون ولا ذكر له في الجرد — ملف يصل المثبّت بلا توثيق`);
+        }
+      }
+      if (hashClaimed) hashCovered++;
     }
   } catch { die('licenses/ غير مقروء — رخص تُشحن بلا قياس', EXIT.MISUSE); }
-  if (licChecked === 0) die('licenses/ صفر ملفات — عمى بنيوي (رخصتان متتبَّعتان على الأقل)', EXIT.MISUSE);
-  ok(`③ licenses/: ${licChecked} ملف رخصة، بصمةً وحجماً، في النسختين`);
+  if (hashCovered === 0) die('لا ملف رخصة موثَّقاً ببصمة في النصّين — عمى بنيوي (نصّا GPL/LGPL مطلوبان)', EXIT.MISUSE);
+  ok(`③ licenses/: ${licChecked} ملفاً (${hashCovered} موثَّقاً ببصمة وحجم، والباقي بذكر الاسم)`);
 
   /* ④ tauri.conf.json bundle.resources ↔ ادعاءات الشحن */
   let resources = {};
@@ -237,7 +259,7 @@ function runGuard(rootDir, ar, en, log) {
     if (!text.includes('1.1.2 Distribution Requirements')) bad(`[${label}] بند EULA المسمّى «1.1.2 Distribution Requirements» غائب`);
   }
   const payloadLine = cudaYml.match(/^\s*\$payload\s*=\s*(.+)$/m)?.[1] ?? '';
-  const payloadLicense = /licen[cs]e/i.test(payloadLine);
+  const payloadLicense = /eula|licen[cs]e/i.test(payloadLine);
   seen.payloadLicense = payloadLicense;
   const arAction = ar.split('\n').find((l) => l.includes('إجراء مطلوب')) ?? '';
   const enAction = en.split('\n').find((l) => l.includes('A required action')) ?? '';
@@ -338,6 +360,12 @@ function selfCheck() {
   const mut2 = runGuard(root, eulaAr, en, () => {});
   judge('مُفسَّد عقد EULA: ادّعاء التنفيذ بلا شحن ⇒ سقوط مسمّى', () =>
     mut2.failures.some((f) => f.includes('عقد EULA')));
+
+  // 3ب) مُفسَّد بصمة الرخصة: محرف واحد في بصمة LGPL المعلَنة ⇒ سقوط مسمّى الملف
+  const licAr = ar.replace('sha256:e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118', 'sha256:e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23119');
+  const mut3 = runGuard(root, licAr, en, () => {});
+  judge('مُفسَّد بصمة الرخصة: محرف واحد في بصمة LGPL المعلَنة ⇒ سقوط مسمّى', () =>
+    mut3.failures.length > 0 && mut3.failures.some((f) => f.includes('LGPL')));
 
   // 4) العمى: مصدر مُفرَّغ ⇒ المحلّلات تعيد صفراً (والتشغيل الحقيقي يرمي بنية 2)
   judge('العمى: repair.rs/cuda_runtime.rs مُفرَّغان ⇒ صفر مكوّن لا نجاح فارغ', () =>

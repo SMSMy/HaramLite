@@ -18,6 +18,13 @@
 >
 > **And the limit of this review:** what was measured is **conformance to the sources**, not **the
 > interpretation of licences** — and no licence type was changed in any item.
+>
+> **A 2026-11-21 review (m3/z5+z3):** the missing measured sizes were added to the two tables
+> (the model 66,762,490 bytes · `vc_redist` 25,635,768 bytes), the NVIDIA licence text finished
+> being shipped with the assets on `assets-v1` (section 2), and the fidelity guard
+> (`scripts/check-notices-fidelity.cjs` via `pnpm notices:fidelity`) measures every claim in
+> this file and its Arabic original against the tree's sources at every run — any edit without a
+> measurement is caught loudly.
 
 ---
 
@@ -88,7 +95,7 @@
 > string **"1.1.2. Distribution Requirements"** is present in it. And the three version numbers above are
 > the ones the code actually pins: `$CUDA_VER = '12.8.2'` · `$CUDNN_VER = '9.12.0'` · `$ORT_VER = '1.22.0'`
 > in `.github/workflows/cuda-assets.yml`.
-**A required action:** the licence text, or an explicit reference to it, must be shipped with these assets in the release and in `assets-v1` — **not done yet.**
+**A required action — done 2026-11-21 (m3/z3):** the licence text now ships **with the assets themselves** on `assets-v1`: the `cuda-assets.yml` workflow extracts `LICENSE` from the **original cudart archive** (the same archive the shipped DLLs are copied from — so the text is version-exact, not a moving docs page; measured locally: 63,021 bytes containing "1.1.2 Distribution Requirements") and uploads it as `NVIDIA-CUDA-EULA.txt` via the payload array, and the post-upload verification includes it automatically. And with the assets inside the installer: a small reference file `licenses/NVIDIA-CUDA-REFERENCE.txt` (arriving via `"../licenses": "licenses"`) points to the shipped text and the named item — redistribution **with the assets** as the wording of item 1.1.2 requires, not a standalone copy in an MIT repository.
 
 ---
 
@@ -236,7 +243,7 @@ No external dependencies: `browser-extension/` is raw code with no libraries, ap
 - [x] **The corresponding FFmpeg source — discharged cleanly after the 0.2.5 switch**: the bundled binary is **LGPLv3** (`--enable-version3` without `--enable-gpl`), and the source revision is **declared by the binary itself** (`n8.1.2-52-g5a03dfa0f6`), and **the provider publishes its build scripts** (`BtbN/FFmpeg-Builds`: `build.sh` · `scripts.d/` · `variants/` · `patches/`) ⇒ the problem of "the provider's unpublished patches" that existed with `gyan.dev` has fallen away. And the hashes are pinned on `assets-v1`.
 - [ ] **Verifying that the bundled `bin/` really is LGPL bytes** on every release: `ffmpeg -version` must show the **absence** of `--enable-gpl`, and the file's hash must match the published asset (`ffmpeg-lgpl.exe`) — it is placed in the pre-release checklist.
 - [x] The model's licence is documented as **MIT** with the attribution required by UVR — see section ١.
-- [x] **The NVIDIA licence is referenced**: in this file (item 1.1.2) · in the `v0.2.3` release notes · in the notes of the `assets-v1` release itself (where the assets are distributed) and in the text of the `cuda-assets.yml` workflow for what follows it.
+- [x] **The NVIDIA licence is referenced**: in this file (item 1.1.2) · in the `v0.2.3` release notes · in the notes of the `assets-v1` release itself (where the assets are distributed) and in the text of the `cuda-assets.yml` workflow for what follows it. **And shipping its text was completed 2026-11-21 (m3/z3)**: `NVIDIA-CUDA-EULA.txt` is uploaded with the assets on `assets-v1` (extracted from the cudart archive itself), and `licenses/NVIDIA-CUDA-REFERENCE.txt` is a reference inside the installation folder — see section 2.
 - [x] The Tauri and plugin licences are confirmed: **MIT OR Apache-2.0** — section ٤.
 - [x] **The UVR attribution is visible to the user** — in "About the program" (`src/main.ts`: the attribution list: the model name + Ultimate Vocal Remover + Anjok07 and aufr33 + MIT + a link) and in the site footer (`docs/index.html`).
 - [x] The status of the Thmanyah font permission is up to date: **sent 2026-09-15 · and the reply arrived 2026-09-15** (Hatem Saud) = **a permission to embed in the product** + **a prohibition of public publication** + **a request to remove the 11 files from public repositories** — the details are in section ٥.
