@@ -626,6 +626,9 @@ fn demix(
     // فقط — ونفس القيم بالحساب نفسه، والعناصر بعد `actual` لا تُقرأ أصلاً
     // (`window[k]` يُستخدم لـ `k < actual` وحده).
     let mut window = vec![0.0f32; CHUNK_SIZE];
+    // م٢/أ١-ب: مخزنا النافذة والجزء **واحدان للحلقة كلها** — التعبيرة
+    // لا التخصيص (الناتج مطابق: التصفير ثم النسخ بنفس الحدود).
+    let mut part = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
     while i < padded_len {
         let end = (i + CHUNK_SIZE).min(padded_len);
         let actual = end - i;
@@ -636,8 +639,8 @@ fn demix(
         }
 
         // zero-pad tail to CHUNK_SIZE
-        let mut part = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
         for c in 0..2 {
+            part[c].fill(0.0);
             part[c][..actual].copy_from_slice(&mixture[c][i..end]);
         }
 
@@ -678,11 +681,27 @@ fn demix(
 /// `demix()`: `P[0..TRIM)=0` · `P[TRIM..TRIM+n)=mix` · وما بعده صفر.
 /// النافذة تغطّي `P[k·step .. k·step+CHUNK]` فتُصفَّر حيويّاً خارج الملف.
 /// **ممنوع** مساس `demix_padding` أو وزن هانّ — هذا الاستخراج يطابقهما بالحرف.
+///
+/// م٢/أ١-ب: الإنتاج لم يعد يخصِّص نافذةً لكل خطوة — يملأ المخزن نفسه عبر
+/// [`fill_global_window_chunk`]. الشكل المُخصِّص يبقى هنا **مرجع القياس
+/// النقي** لاختبارات النافذة (بنفس الرياضيات — يفوّض إلى الملء).
+#[cfg(test)]
 fn global_window_chunk(mix: &[Vec<f32>; 2], k: usize) -> [Vec<f32>; 2] {
+    let mut chunk = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
+    fill_global_window_chunk(&mut chunk, mix, k);
+    chunk
+}
+
+/// م٢/أ١-ب — يملأ مخزوناً **موجوداً** بقطعة النافذة `k` بنفس رياض
+/// [`global_window_chunk`] بالحرف: تصفير ثم الاستخراج. الحلقة في
+/// [`demix_segment`] تملأ المخزن نفسه بدل تخصيص نافذةٍ لكل خطوة —
+/// والناتج مطابق بايتاً بايتاً (الاختبارات النقية للنافذة تُقاس عبر الأصل
+/// الذي يفوّض إلى هنا).
+fn fill_global_window_chunk(chunk: &mut [Vec<f32>; 2], mix: &[Vec<f32>; 2], k: usize) {
     let n = mix[0].len().min(mix[1].len());
     let start = crate::segments::window_start(k);
-    let mut chunk = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
     for c in 0..2 {
+        chunk[c].fill(0.0);
         for (i, slot) in chunk[c].iter_mut().enumerate() {
             let p = start + i;
             // p في المجال المُحشّى؛ العيّنة الأصلية عند p − TRIM.
@@ -692,7 +711,6 @@ fn global_window_chunk(mix: &[Vec<f32>; 2], k: usize) -> [Vec<f32>; 2] {
             }
         }
     }
-    chunk
 }
 
 /// وزن هانّ على طول فعلي — **نفس رياض `demix()` بالحرف** (np.hanning متماثل).
@@ -758,13 +776,16 @@ fn demix_segment(
     let mut result = [vec![0.0f32; ola_len], vec![0.0f32; ola_len]];
     let mut divider = vec![0.0f32; ola_len];
     let mut window = vec![0.0f32; CHUNK_SIZE];
+    // م٢/أ١-ب: مخزن النافذة **واحد للحلقة كلها** — يُملأ لا يُخصَّص فيكل خطوة
+    // (fill_global_window_chunk بنفس الرياضيات بالحرف).
+    let mut chunk = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
 
     let total_windows = seg.window_count() as f32;
     let emit_len = seg.emit_end - seg.emit_start;
     // كم عيّنة إصدار سُلِّمت **نهائياً** حتى الآن (تصاعدي متّصل).
     let mut emitted = 0usize;
     for (wi, k) in (seg.first_window..=seg.last_window).enumerate() {
-        let chunk = global_window_chunk(mix, k);
+        fill_global_window_chunk(&mut chunk, mix, k);
         // **نفس رياض `demix()` بالحرف**: actual = min(CHUNK_SIZE, padded_len − i).
         let p = crate::segments::window_start(k);
         if p >= padded_len {
@@ -1213,7 +1234,7 @@ pub fn separate_with_samples(
     // segments (step-aligned windows, m=1 warmup, hard-cut finalized prefixes
     // — no crossfade). See `segments.rs` for the measured misalignment cause.
     let t_inf = std::time::Instant::now();
-    let vocals_src = match sink {
+    let mut vocals_src = match sink {
         // الإصدار التدريجي: كل مقطع يُسلَّم لحظة اكتماله (المرحلة ٤أ)،
         // وترتيبُ المعالجة يسأل الأولوية قبل كل مقطع (٤-ب).
         Some(s) => demix_segmented_to(&mut session, &mix, &|p| progress(p), s, priority)?,
@@ -1233,31 +1254,29 @@ pub fn separate_with_samples(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "audio".into());
 
-    let mut vocals = [
-        vec![0.0f32; vocals_src[0].len()],
-        vec![0.0f32; vocals_src[1].len()],
-    ];
-    for c in 0..2 {
-        for (v, s) in vocals[c].iter_mut().zip(vocals_src[c].iter()) {
-            *v = s * peak;
+    // م٢/أ١-ب — إعادة الاستعمال **داخل هذا النداء وحده** (لا مخزن مشترك بين
+    // النداءات، ولا شرط تطابق بايت): الجذعان يُبنَان في مكانهما فلا تخصيصان
+    // كاملان إضافيّان. الغناء يتضاعف في `vocals_src` نفسه (كان تخصيصاً ثانياً
+    // كامل الحجم)، والمُرافق يُحسب في `mix` نفسه (لا استعمال له بعد حسابه —
+    // كان تخصيصاً ثالثاً). الرياضيات بالحرف نفسها: غناء = مصدر × peak،
+    // مُرافق = مزيج − غناء × COMPENSATE، والـzip الحدّ المشترك (درس أ6).
+    for chan in &mut vocals_src {
+        for v in chan.iter_mut() {
+            *v *= peak;
         }
     }
-
-    let instrumental = [
-        (0..mix[0].len())
-            .map(|j| mix[0][j] - vocals[0][j] * COMPENSATE)
-            .collect::<Vec<_>>(),
-        (0..mix[1].len())
-            .map(|j| mix[1][j] - vocals[1][j] * COMPENSATE)
-            .collect::<Vec<_>>(),
-    ];
+    for c in 0..2 {
+        for (m, v) in mix[c].iter_mut().zip(vocals_src[c].iter()) {
+            *m -= *v * COMPENSATE;
+        }
+    }
 
     std::fs::create_dir_all(out_dir)?;
     let vocals_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
     let instr_path = out_dir.join(format!("{stem_name}_(Instrumental)_haramlite.wav"));
 
-    write_wav_stereo_f32(&vocals_path, &vocals[0], &vocals[1], sample_rate)?;
-    write_wav_stereo_f32(&instr_path, &instrumental[0], &instrumental[1], sample_rate)?;
+    write_wav_stereo_f32(&vocals_path, &vocals_src[0], &vocals_src[1], sample_rate)?;
+    write_wav_stereo_f32(&instr_path, &mix[0], &mix[1], sample_rate)?;
 
     tracing::info!(target: "sep", "stems written:\n  {}\n  {}", vocals_path.display(), instr_path.display());
     Ok(StemPaths {
