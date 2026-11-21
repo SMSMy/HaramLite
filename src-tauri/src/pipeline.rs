@@ -9,6 +9,10 @@ use crate::proc::CancelToken;
 use crate::scratch::ScratchGuard;
 use crate::{decide, media, separator, silence, v1proto};
 
+/// م٢/أ١-أ/ج: العينات المحمَّلة بمسار clip — القناتان وسعر العيّنة — هي
+/// ما يُسلَّم إلى `separate_with_samples` وما تُحسب منه خريطة الصفحة.
+type ClipSamples = ([Vec<f32>; 2], u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -895,10 +899,11 @@ pub fn process_file(
     // hand that same analysis to `separate` (a dense clip takes full MDX there)
     // instead of letting it scan the entire mix a second time for the log.
     let mut clip_analysis: Option<separator::MixAnalysis> = None;
-    // أ١-أ: عينات المقطع الكثيف تبقى حيّة بعد المسح — **تُسلَّم** إلى
-    // `separate_with_samples` أدناه فلا قراءة ثانية للقرص ولا نسخة ثانية من
-    // المزيج. الفرع الهابط (sparse) استهلكها في `ml`/`mr` فلا شيء هنا.
-    let mut clip_samples: Option<([Vec<f32>; 2], u32)> = None;
+    // أ١-أ/أ١-ج: عينات مسار clip تبقى حيّة بعد المسح — الكثيف **يُسلِّمها**
+    // إلى `separate_with_samples` (لا قراءة ثانية للقرص ولا نسخة ثانية من
+    // المزيج)، والهابط يكتبها ثم يحسب خريطة الصفحة **منها في الذاكرة** —
+    // فلا قراءة ثانية للجذع المكتوب في المسارين.
+    let mut clip_samples: Option<ClipSamples> = None;
     if matches!(mode, Mode::Clip) {
         let (dl, dr, dsr) = separator::read_wav_stereo(&normalized).map_err(|e| {
             let _ = std::fs::remove_dir_all(&work_dir);
@@ -938,6 +943,9 @@ pub fn process_file(
             stage("separate", 1.0);
             checkpoint(0.90)?;
             clip_direct_vocals = Some(direct_path);
+            // أ١-ج: ما كُتب للتو هو ما في `ml`/`mr` — الخريطة تُحسب منها
+            // أدناه في الذاكرة، لا بقراءة الجذع المكتوب من القرص.
+            clip_samples = Some(([ml, mr], dsr));
         } else {
             // أ١-أ: المزيج الكثيف يبقى في الذاكرة — يُسلَّم إلى
             // `separate_with_samples` (مسار MDX) بدل إسقاطه وإعادة قراءته.
@@ -952,13 +960,15 @@ pub fn process_file(
         stage("separate", p);
         progress(0.05 + p * 0.85) && !cancel.is_cancelled()
     };
-    let (vocals_raw, instrumental_raw): (PathBuf, Option<PathBuf>) = if let Some(v) =
-        clip_direct_vocals
-    {
+    let (vocals_raw, instrumental_raw, page_samples): (
+        PathBuf,
+        Option<PathBuf>,
+        Option<ClipSamples>,
+    ) = if let Some(v) = clip_direct_vocals {
         if keep_instrumental {
             tracing::warn!(target: "pipe", "sparse clip has no instrumental (MDX skipped) — vocals only");
         }
-        (v, None)
+        (v, None, clip_samples.take())
     } else if let Some((samples, sr)) = clip_samples.take() {
         // أ١-أ: المزيج محمَّل أصلاً (قراءة البوابة أعلاه) — **يُسلَّم** لا يُعاد
         // قراءته من القرص. `separate_with_samples` يملكه فيكفيه التسوية
@@ -980,10 +990,16 @@ pub fn process_file(
             let _ = std::fs::remove_dir_all(&work_dir);
             sep_err(e)
         })?;
-        (stems.vocals, Some(stems.instrumental))
+        // أ١-ج: عينات الجذع المكتوب تصل هنا بلا قراءة — نفس المخازن التي
+        // كُتب منها الملف.
+        (
+            stems.vocals,
+            Some(stems.instrumental),
+            Some((stems.vocals_samples, sr)),
+        )
     } else {
-        // مسار الأغنية: لا عينات محمَّلة — القراءة من القرص داخل `separate`
-        // كما كانت (لا قراءة مسبقة هنا أصلاً).
+        // مسار الأغنية: لا عينات محمَّلة ولا خريطة صفحة — القراءة من القرص
+        // داخل `separate` كما كانت (لا قراءة مسبقة هنا أصلاً).
         let stems = separator::separate(
             &normalized,
             out_dir,
@@ -999,7 +1015,7 @@ pub fn process_file(
             let _ = std::fs::remove_dir_all(&work_dir);
             sep_err(e)
         })?;
-        (stems.vocals, Some(stems.instrumental))
+        (stems.vocals, Some(stems.instrumental), None)
     };
     // أ3: الجذوع في مجلد الإخراج لحظة إنتاجها — فشلٌ بعدها (مؤثرات، خريطة،
     // ترميز) لا يتركها ملفاتٍ يتيمة في مجلد المستخدم.
@@ -1062,22 +1078,29 @@ pub fn process_file(
     // (`compute_kept_ranges` — نوافذ 50ms)، **ولا نداء محرّك ثانياً**.
     // (زمنها **لم يُقَس**: قياسه يقتضي تشغيل هذا المسار كاملاً بمحرّك ونموذج.)
     let page_kept: Vec<(f64, f64)> = if matches!(mode, Mode::Clip) {
-        let (clip_l, clip_r, clip_sr) =
-            separator::read_wav_stereo(&vocals_path).map_err(sep_err)?;
-        let map = silence::kept_ranges_sec(
-            &clip_l,
-            &clip_r,
-            clip_sr,
-            &silence::SilenceConfig::default(),
-        );
-        tracing::info!(
-            target: "pipe",
-            "clip: page map has {} kept ranges ({}s of a {:.1}s page audio)",
-            map.len(),
-            map.iter().map(|(a, b)| b - a).sum::<f64>(),
-            if clip_sr > 0 { clip_l.len() as f64 / clip_sr as f64 } else { 0.0 }
-        );
-        map
+        // أ١-ج: الخريطة تُحسب من الجذع **في الذاكرة** — ما أعاده الفصل هو
+        // المخازن نفسها التي كُتب منها الملف (والفرع الهابط كذلك ما كتبه
+        // للتو)، فلا قراءة ثانية للجذع المكتوب. وعقد المطابقة «الذاكرة ==
+        // الملف المكتوب» مثبَّت اختباراً نقياً في الاختبارات أدناه.
+        if let Some(([clip_l, clip_r], clip_sr)) = page_samples {
+            let map = silence::kept_ranges_sec(
+                &clip_l,
+                &clip_r,
+                clip_sr,
+                &silence::SilenceConfig::default(),
+            );
+            tracing::info!(
+                target: "pipe",
+                "clip: page map has {} kept ranges ({}s of a {:.1}s page audio)",
+                map.len(),
+                map.iter().map(|(a, b)| b - a).sum::<f64>(),
+                if clip_sr > 0 { clip_l.len() as f64 / clip_sr as f64 } else { 0.0 }
+            );
+            map
+        } else {
+            tracing::warn!(target: "pipe", "clip: page samples missing — map empty (unreachable in production)");
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -1268,6 +1291,48 @@ mod tests {
     /// وضع «حامل القفل»: عملية تأخذ القفل ثم **تُقتل** بلا `Drop` — وهو مسار
     /// العطل الميداني (قتل/إلغاء مهمّة) بلا محاكاة.
     const LOCK_HOLDER_MODE: &str = "HARAMLITE_LOCK_HOLDER";
+
+    /// م٢/أ١-ج — **عقد المطابقة الذي يقوم عليه حذف القراءة الثانية**: الخريطة
+    /// المحسوبة من عينات الجذع **في الذاكرة** تطابق الخريطة المحسوبة من
+    /// **الملف المكتوب** (قراءة عائدة). الجولة كتابة→قراءة لِـfloat32 واو
+    /// دقيقة العيّنة فلا تحويل فيها — وهذا الاختبار يثبت الفرض فعلاً لا يفترضه،
+    /// فعند نزع قراءة الجذع من فرع clip تبقى هذه الضمانة مثبَّتة.
+    #[test]
+    fn the_page_map_from_memory_matches_the_map_from_the_written_stem() {
+        // عيّنة مقطع بسيطة: صمتان يحتملان الغناء — الخريطة يجب أن تحفظ النغمة
+        // وتُسقط الصمت (فتكون خريطة غير فارغة وخلاياها نطاقات قابلة للفحص).
+        let sr = 16_000u32;
+        let mut l = Vec::new();
+        let mut r = Vec::new();
+        for i in 0..(6 * sr as usize) {
+            let t = i as f32 / sr as f32;
+            let voice = if (2.0..5.0).contains(&t) {
+                0.5 * (std::f32::consts::TAU * 300.0 * t).sin()
+            } else {
+                0.0
+            };
+            l.push(voice);
+            r.push(voice * 0.98);
+        }
+        let tmp = std::env::temp_dir().join(format!("hl_a1c_map_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let stem = tmp.join("x_(Vocals)_haramlite.wav");
+        separator::write_wav_stereo_f32_pub(&stem, &l, &r, sr).expect("stem write");
+        let (rl, rr, rsr) = separator::read_wav_stereo(&stem).expect("stem readable");
+
+        let from_memory = silence::kept_ranges_sec(&l, &r, sr, &silence::SilenceConfig::default());
+        let from_file = silence::kept_ranges_sec(&rl, &rr, rsr, &silence::SilenceConfig::default());
+        assert_eq!(
+            from_memory, from_file,
+            "الخريطة من الذاكرة يجب أن تطابق الخريطة من الملف المكتوب — وإلا كان حذف القراءة الثانية يغيّر الخريطة"
+        );
+        assert!(
+            !from_memory.is_empty(),
+            "النغمة يجب أن تُحفظ في الخريطة (خريطة فارغة = قياس مفرّغ)"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     /// **نفس الوضع لكن بالمسار الإنتاجي**: الطفل ينادي `claim_processing`
     /// (التي تستعمل `locks_dir()` من `HARAMLITE_DATA_DIR`) لا

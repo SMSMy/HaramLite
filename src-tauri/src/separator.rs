@@ -70,6 +70,10 @@ impl From<std::io::Error> for SepError {
 pub struct StemPaths {
     pub vocals: PathBuf,
     pub instrumental: PathBuf,
+    /// م٢/أ١-ج: عينات جذع الغناء **بما كُتب في الملف** (المخازن نفسها التي
+    /// كُتبت منها — لا نسخة). تُحسب خريطة الصفحة منها دون قراءة ثانية
+    /// للجذع، والمستدعي الذي لا يحتاجها يُسقطها فوراً (مسار الأغنية).
+    pub vocals_samples: [Vec<f32>; 2],
 }
 
 fn resolve_model() -> Result<PathBuf, SepError> {
@@ -1282,6 +1286,8 @@ pub fn separate_with_samples(
     Ok(StemPaths {
         vocals: vocals_path,
         instrumental: instr_path,
+        // أ١-ج: المخازن نفسها التي كُتب منها الملف — تُمرَّر لا تُنسخ.
+        vocals_samples: vocals_src,
     })
 }
 
