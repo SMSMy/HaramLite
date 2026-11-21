@@ -3,7 +3,7 @@
 ## Development requirements
 
 - [Rust & Cargo](https://rustup.rs/) (stable, MSVC toolchain)
-- [Node.js](https://nodejs.org/) 20+ and [pnpm](https://pnpm.io/) 10+
+- [Node.js](https://nodejs.org/) 24+ (the test tooling dies before a single test on Node 20: jsdom@30 declares engines ^22.22.2 || ^24.15.0 || >=26.0.0 and undici@8 requires >=22.19.0 - measured and logged below) and [pnpm](https://pnpm.io/) 10+
 - Windows 10/11 (the primary target)
 
 ## Files excluded from Git
