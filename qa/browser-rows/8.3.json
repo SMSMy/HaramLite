@@ -109,11 +109,11 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "d8edb0427025db5ba2811b5ad58a244657c4782775fccac7b0fc7a03f46abbc6"
+      "sha256": "257890ba14076d557865ea8160e85b2d1dd9da383486cec38695760a3ff376db"
     },
     {
       "path": "src-tauri/src/pipeline.rs",
-      "sha256": "e7bbf715f0c38da1199b679890a57e6e4a10be7779be10890d8e2fd9281b521e"
+      "sha256": "c0d83e89b86aa521aed1968223a7b5a141c41c87a0178ef3b07a808da14723dc"
     },
     {
       "path": "src-tauri/src/m6b_clip_guard.rs",

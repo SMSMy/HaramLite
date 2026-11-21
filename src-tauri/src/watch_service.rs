@@ -121,10 +121,10 @@ fn save_done_keys_at(path: &Path, fp: &str, keys: &HashSet<String>) {
         keys: keys.clone(),
     };
     if let Ok(bytes) = serde_json::to_vec(&d) {
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        // ب7: عبر المساعد الموحّد (tmp فريد + sync_all + rename) — كانت
+        // tmp+rename يدويّة بنفس البروتوكول، والمراقب لا يرى غير الوسائط
+        // أصلاً فلا يفرّق اسم المؤقت.
+        let _ = crate::atomic::write_atomic(path, &bytes, "json");
     }
 }
 

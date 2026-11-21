@@ -167,7 +167,8 @@ pub fn save(app_data: &Path, s: &Settings) -> std::io::Result<()> {
     // و-٦: نفس نمط tmp+rename، لكن عبر المساعد الموحّد الذي يضيف `sync_all`
     // قبل النقل — الإعدادات أهمّ ملف في التطبيق، وانقطاع التيار في اللحظة
     // الحرجة كان يفقد آخر كتابة (الملف المقطوع كان محفوظاً أصلاً).
-    // The temp name is unchanged (`.json.tmp`): same path, same recoverability.
+    // م٢/ب7: المؤقت فريد الآن (nanos + thread) — الوسم `json` باقٍ فيه
+    // والامتداد الأخير `.tmp`، فالاسترجاع والكنس كما كانا.
     let body = serde_json::to_string_pretty(&on_disk)?;
     crate::atomic::write_atomic_str(&p, &body, "json")
 }

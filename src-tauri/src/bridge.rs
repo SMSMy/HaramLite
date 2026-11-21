@@ -308,7 +308,7 @@ fn handle_host_message(msg: &serde_json::Value) {
         }
         "cancel" => {
             // relay the cancel request to the running app as a request file
-            // (atomic tmp+rename: the watcher must never read a half file)
+            // (و-٦/ب7: عبر المساعد الموحّد — المراقب لا يقرأ نصف ملف أبداً)
             let dir = requests_dir();
             if std::fs::create_dir_all(&dir).is_ok() {
                 let nanos = std::time::SystemTime::now()
@@ -318,10 +318,7 @@ fn handle_host_message(msg: &serde_json::Value) {
                 let path = dir.join(format!("cancel_{nanos:x}.json"));
                 let body = serde_json::to_vec(&serde_json::json!({ "type": "cancel" }))
                     .unwrap_or_default();
-                let tmp = dir.join(format!("cancel_{nanos:x}.json.tmp"));
-                if std::fs::write(&tmp, body).is_ok() {
-                    let _ = std::fs::rename(&tmp, &path);
-                }
+                let _ = crate::atomic::write_atomic(&path, &body, "tmp");
             }
             reply_ok(serde_json::json!({ "ok": true }));
         }

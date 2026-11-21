@@ -40,6 +40,8 @@
     "release:assets": "node scripts/check-release-assets.cjs",
     "release:assets:cuda": "node scripts/check-release-assets.cjs --cuda-only --strict",
     "redist:guard": "node scripts/check-fetch-redist.cjs",
+    "atomic:guard": "node scripts/check-atomic-renames.cjs",
+    "atomic:guard:selfcheck": "node scripts/check-atomic-renames.cjs --selfcheck",
     "release:parity": "node scripts/check-release-parity.cjs",
     "site:latest-trust": "node scripts/check-site-latest-trust.cjs",
     "guards:selfcheck": "node scripts/check-guards-selfcheck.cjs",

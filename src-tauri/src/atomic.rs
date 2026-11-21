@@ -13,18 +13,26 @@
 
 use std::path::{Path, PathBuf};
 
-/// الاسم المؤقت المستعمل: `<dest>.<tag>.tmp` بجانب الهدف (المجلد نفسه ⇒
-/// الـ`rename` على نفس الوحدة، وهو شرط الذرّية في ويندوز).
+/// الاسم المؤقت المستعمل: `<dest>.<tag>.<nanos>-<thread>.tmp` بجانب الهدف
+/// (المجلد نفسه ⇒ الـ`rename` على نفس الوحدة، وهو شرط الذرّية في ويندوز).
 ///
-/// لا يُشتق من امتداد الهدف: `settings.rs` كان يستعمل `.json.tmp` و
-/// `yt_dlp.rs` مثله، فالمؤقت يتغيّر شكله لو تغيّر الامتداد. الوسم الصريح
-/// يجعل الاسم متوقَّعاً من الخارج (والاختبارات تتحقق من زواله).
+/// م٢/ب7: اللاحقة **فريدة** (نانو ثانية + معرّف الخيط) — كاتبان متوازيان
+/// على الهدف نفسه لا يتنازعان مؤقّتاً واحداً (كان الاسم الثابت يجعل الكاتب
+/// الثاني يكتب فوق مؤقّت الأول فيُرقّى ملفاً مختلطاً). الوسم الصريح يبقى
+/// فيه، والامتداد الأخير `.tmp` كما كان — فكنس الأدوات (`yt_dlp` ومسار
+/// المراقبة) يصطاده بالحرف.
 pub fn tmp_sibling(dest: &Path, tag: &str) -> PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
     let name = dest
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    dest.with_file_name(format!("{name}.{tag}.tmp"))
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let tid = std::thread::current().id();
+    dest.with_file_name(format!("{name}.{tag}.{nanos:x}-{tid:?}.tmp"))
 }
 
 /// اكتب `bytes` إلى `dest` ذرّياً: مؤقت بجانبه ← `sync_all` ← `rename`.
@@ -137,6 +145,47 @@ mod tests {
         let dest = root.join("nested").join("deep").join("settings.json");
         write_atomic_str(&dest, "x", "json").unwrap();
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// م٢/ب7-ب9 **القبول المُقاس**: كاتبان متوازيان على الهدف نفسه ⇒ الملف
+    /// النهائي **JSON صالح دائماً** (ترقية ذرّية — آخر كتابة كاملة تربح، لا
+    /// ملف مختلط من مؤقّتَين متنازعَين) ولا مؤقّت باقٍ بعد انتهائهما.
+    #[test]
+    fn two_concurrent_writers_leave_valid_json_and_no_temp() {
+        let root = tmp("concurrent");
+        let dest = root.join("state.json");
+        let rounds = 200;
+        let d1 = dest.clone();
+        let t1 = std::thread::spawn(move || {
+            for i in 0..rounds {
+                write_atomic_str(&d1, &format!("{{\"w\":1,\"i\":{i}}}"), "json").unwrap();
+            }
+        });
+        let d2 = dest.clone();
+        let t2 = std::thread::spawn(move || {
+            for i in 0..rounds {
+                write_atomic_str(&d2, &format!("{{\"w\":2,\"i\":{i}}}"), "json").unwrap();
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let body = std::fs::read_to_string(&dest).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&body).expect("الملف النهائي يجب أن يكون JSON صالحاً");
+        assert!(
+            v.get("w").is_some(),
+            "المحتوى كتابة كاملة من كاتبٍ واحد: {body}"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "مؤقتات باقية بعد الكاتبين: {leftovers:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }
