@@ -3932,3 +3932,13 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 **القبول بالgrep**: `node-version: 24` في release.yml · `engines >= 24` في package.json · `Node.js 24+` في CONTRIBUTING.md · package.json JSON صالح. رست لم يُمَسّ فأرقامه قائمة.
 
 **الالتزام**: `2667f9f`.
+
+## 2026-11-21 — م3/ز6: slug المستودع كان ثابتاً نصّاً بتعليق كاذب عن سببه — اشتقاق من `GITHUB_REPOSITORY` وتصحيح التعليق
+
+**التعليق الكاذب بالحرف** (cuda-assets.yml سطر 265 قبل الإصلاح): `$repo = 'SMSMy/HaramLite'  # -R: this job has no checkout, so gh needs the repo explicitly` — **والمهمة تعمل checkout فعلاً** (الخطوة قبله موجودة لقراءة جدول البصمات المثبَّتة حصراً) — فمقدمة التعليق كاذبة ونتيجته (الحاجة للslug نصّاً) قائمة على الكذبة، واسمٌ ثابت نصّاً يعني أن نقل/تفريع المستودع يبقي الرفع على الاسم القديم حتى يلاحظه أحد بالفشل.
+
+**الإصلاح**: `$repo = $env:GITHUB_REPOSITORY` (مضبوط في كل تشغيل Actions على المستودع الذي يعيش فيه السير) والتعليق يُعاد صياغته بصدق التاريخ. **وقياس السير الآخرين لنفس الداء**: release.yml بلا slug ثابت (نداءا SHA256SUMS يستعمل `$env:GITHUB_REPOSITORY` أصلاً) وci.yml كذلك — فالمرض في موضع واحد.
+
+**القبول**: صفر `SMSMy` في cuda-assets.yml · cuda:guard أخضر (16 اسماً · قاعدة PE) — الحارس يقيس قائمة الDLL ونصّ الحارس ولم يتحرك أيٌّ منهما.
+
+**الالتزام**: `6a4f49d`.
