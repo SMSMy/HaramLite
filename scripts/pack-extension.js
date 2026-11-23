@@ -34,7 +34,7 @@ const FILES = [
   'popup.html',
   'popup.js',
   'popup.css',
-  'thmanyah-sans-regular.otf', 'thmanyah-sans-medium.otf', 'thmanyah-sans-bold.otf', 'icon16.png',
+  'thmanyah-sans-regular.woff2', 'thmanyah-sans-medium.woff2', 'thmanyah-sans-bold.woff2', 'icon16.png',
   'icon48.png',
   'icon128.png',
 ];
