@@ -437,7 +437,7 @@ CASES.push({
     { label: 'رمز جديد في bridge.rs بلا مدخل في جدول الإضافة',
       apply: (dir) => fs.appendFileSync(path.join(dir, 'src-tauri/src/bridge.rs'),
         '\npub const E_PROBE_GUARD: &str = "probe_guard_code";\n' +
-        'fn probe_guard() {\n    reply_err(E_PROBE_GUARD, "probe");\n}\n'),
+        'fn probe_guard() {\n    reply_err(None, E_PROBE_GUARD, "probe");\n}\n'),
       mustMatch: /probe_guard_code/ },
     { label: 'مدخل الرمز محذوف من جدول content.js (والرمز ما زال يُصدَر)',
       apply: (dir) => {
@@ -452,11 +452,11 @@ CASES.push({
       apply: (dir) => {
         const p = path.join(dir, 'src-tauri/src/bridge.rs');
         const s = fs.readFileSync(p, 'utf8');
-        const out = s.replace('reply_err(E_BAD_INPUT, "empty url");', 'reply_err("bad_input", "empty url");');
+        const out = s.replace('reply_err(rid, E_BAD_INPUT, "empty url");', 'reply_err(rid, "bad_input", "empty url");');
         if (out === s) throw new Error('مُفسَد لم يغيّر bridge.rs');
         fs.writeFileSync(p, out);
       },
-      mustMatch: /الوسيط الأول/ },
+      mustMatch: /وسيط الرمز/ },
     /* ث١ (جاسوس م٦-ج): **مسار عرض يقرأ النصّ الخام** — كان يمرّ على حارس الرموز
        وحارس jsdom معاً؛ فالمُفسَد هنا يُثبت أن البوّابة ترى القاعدة الجديدة تسقط. */
     { label: 'مسار عرض (الاستطلاع) يقرأ st.last.error خامّاً (ث١)',

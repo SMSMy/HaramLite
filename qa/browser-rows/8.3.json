@@ -89,7 +89,7 @@
   "surface": [
     {
       "path": "browser-extension/background.js",
-      "sha256": "ef4d4cc5edd7bce14f2914ad7b0b8f15f7164a53d80ecc0112a5ac23cd25da7a"
+      "sha256": "96980551ef2b1d4c8d2010a15f6f5ca146adfa6dbe466a0e82bce0c32c7475ef"
     },
     {
       "path": "browser-extension/content.js",
@@ -109,7 +109,7 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "257890ba14076d557865ea8160e85b2d1dd9da383486cec38695760a3ff376db"
+      "sha256": "c1b01ec668d06b87557bda47ff84a42c6d190ba50dbc0c1d23204f3748418983"
     },
     {
       "path": "src-tauri/src/pipeline.rs",

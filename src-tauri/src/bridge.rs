@@ -232,7 +232,7 @@ pub fn native_host_entry() -> i32 {
         }
         let len = u32::from_le_bytes(len_buf) as usize;
         if len == 0 || len > 1_000_000 {
-            reply_err(E_BAD_INPUT, "bad message length");
+            reply_err(None, E_BAD_INPUT, "bad message length");
             // A refused frame must still be CONSUMED whole. The browser keeps
             // ONE host process per `connectNative` port, so skipping the
             // payload would make the loop read its first bytes as the next
@@ -253,22 +253,28 @@ pub fn native_host_entry() -> i32 {
         }
         match serde_json::from_slice::<serde_json::Value>(&buf) {
             Ok(msg) => handle_host_message(&msg),
-            Err(_) => reply_err(E_BAD_INPUT, "invalid json"),
+            Err(_) => reply_err(None, E_BAD_INPUT, "invalid json"),
         }
     }
     0
 }
 
 fn handle_host_message(msg: &serde_json::Value) {
+    // هـ1 (1.1.10): معرّف الطلب يُصدّ في الردّ إن حملته الرسالة (بكل الأنواع) —
+    // به تُطابِق الإضافة الردّ بطلبه فيتجاهل المتأخر ولا يحلّ التالي.
+    let rid = msg.get("id").and_then(|v| v.as_u64());
     match msg.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-        "ping" => reply_ok(serde_json::json!({ "ok": true, "app": "HaramLite" })),
-        "status" => reply_ok(serde_json::json!({
-            "ok": true,
-            "state": read_state(),
-            // Expert D2د: provider truth for the page CPU-only policy (the
-            // host process cannot see ACTIVE_PROVIDER — it reads the file).
-            "provider": crate::separator::read_provider(),
-        })),
+        "ping" => reply_ok(rid, serde_json::json!({ "ok": true, "app": "HaramLite" })),
+        "status" => reply_ok(
+            rid,
+            serde_json::json!({
+                "ok": true,
+                "state": read_state(),
+                // Expert D2د: provider truth for the page CPU-only policy (the
+                // host process cannot see ACTIVE_PROVIDER — it reads the file).
+                "provider": crate::separator::read_provider(),
+            }),
+        ),
         "open_folder" => {
             let dir = dirs::video_dir().unwrap_or_default().join("HaramLite");
             let _ = std::fs::create_dir_all(&dir);
@@ -280,7 +286,7 @@ fn handle_host_message(msg: &serde_json::Value) {
             {
                 let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
             }
-            reply_ok(serde_json::json!({ "ok": true }));
+            reply_ok(rid, serde_json::json!({ "ok": true }));
         }
         "open_file" => {
             // Open the FINISHED output (video preferred, else vocals) from the
@@ -301,9 +307,9 @@ fn handle_host_message(msg: &serde_json::Value) {
                     {
                         let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
                     }
-                    reply_ok(serde_json::json!({ "ok": true }));
+                    reply_ok(rid, serde_json::json!({ "ok": true }));
                 }
-                _ => reply_err(E_BAD_INPUT, "لا يوجد مخرج مكتمل بعد"),
+                _ => reply_err(rid, E_BAD_INPUT, "لا يوجد مخرج مكتمل بعد"),
             }
         }
         "cancel" => {
@@ -320,12 +326,16 @@ fn handle_host_message(msg: &serde_json::Value) {
                     .unwrap_or_default();
                 let _ = crate::atomic::write_atomic(&path, &body, "tmp");
             }
-            reply_ok(serde_json::json!({ "ok": true }));
+            reply_ok(rid, serde_json::json!({ "ok": true }));
         }
         "link" => {
+            // هـ5 (1.1.10): عقد الرابط `type`/`url`/`mode` (+ `watch` عبر
+            // job_watch_of). الإضافة ≤1.1.9 كانت ترسل `ts` كذلك — **يُتجاهَل** لا
+            // يُقرأ (قِيس: لم يقرأه المضيف في 0.2.9 ولا 0.3.0)، فالطلب بلا `ts`
+            // يُقبل (اختبار التوافق في أسفل الملف) ومعرّف هـ1 يُصدّ بالرد إن حمله.
             let url = msg.get("url").and_then(|u| u.as_str()).unwrap_or("");
             if url.trim().is_empty() {
-                reply_err(E_BAD_INPUT, "empty url");
+                reply_err(rid, E_BAD_INPUT, "empty url");
                 return;
             }
             match write_request(
@@ -339,9 +349,9 @@ fn handle_host_message(msg: &serde_json::Value) {
             ) {
                 Ok(path) => {
                     spawn_main_app();
-                    reply_ok(serde_json::json!({ "ok": true, "queued": path }));
+                    reply_ok(rid, serde_json::json!({ "ok": true, "queued": path }));
                 }
-                Err(e) => reply_err(E_ENGINE, &e),
+                Err(e) => reply_err(rid, E_ENGINE, &e),
             }
         }
         "result_file" => {
@@ -353,8 +363,8 @@ fn handle_host_message(msg: &serde_json::Value) {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(PAGE_SLICE_MAX as u64) as usize;
             match serve_page_audio_slice(offset, len) {
-                Ok(v) => reply_ok(serde_json::json!({ "ok": true, "file": v })),
-                Err(e) => reply_err(E_ENGINE, &e),
+                Ok(v) => reply_ok(rid, serde_json::json!({ "ok": true, "file": v })),
+                Err(e) => reply_err(rid, E_ENGINE, &e),
             }
         }
         "page_units" => {
@@ -364,18 +374,21 @@ fn handle_host_message(msg: &serde_json::Value) {
             // عند الاكتمال حتى يُعلن `fetch.stalled` ظلماً.
             let st = read_state();
             let run_done = state_run_done(&st);
-            reply_ok(serde_json::json!({
-                "ok": true,
-                "units": list_page_units(&page_audio_dir()),
-                "runDone": run_done,
-            }));
+            reply_ok(
+                rid,
+                serde_json::json!({
+                    "ok": true,
+                    "units": list_page_units(&page_audio_dir()),
+                    "runDone": run_done,
+                }),
+            );
         }
         "page_unit" => {
             // شريحة بايتات من وحدة واحدة بمرساتها المطلقة من الشبكة —
             // `k` واحد-أساس: `unit-0001` يبدأ عند العيّنة صفر.
             let k = msg.get("k").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             if k == 0 {
-                reply_err(E_BAD_INPUT, "unit k is one-based");
+                reply_err(rid, E_BAD_INPUT, "unit k is one-based");
                 return;
             }
             let offset = msg.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
@@ -383,10 +396,13 @@ fn handle_host_message(msg: &serde_json::Value) {
                 .get("len")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(PAGE_SLICE_MAX as u64) as usize;
-            reply_ok(serde_json::json!({
-                "ok": true,
-                "unit": serve_unit_slice(&page_audio_dir(), k, offset, len),
-            }));
+            reply_ok(
+                rid,
+                serde_json::json!({
+                    "ok": true,
+                    "unit": serve_unit_slice(&page_audio_dir(), k, offset, len),
+                }),
+            );
         }
         "prioritize_page_audio" => {
             // الدفعة ب (المرحلة ٣): الصفحة تطلب أولوية معالجة من موضعها —
@@ -395,8 +411,8 @@ fn handle_host_message(msg: &serde_json::Value) {
             // الناتج يُعاد للصفحة لتظهر تأكيداً صادقاً.
             let seg = msg.get("segment").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             match set_page_priority(seg) {
-                Ok(order) => reply_ok(serde_json::json!({ "ok": true, "order": order })),
-                Err(e) => reply_err(E_BAD_INPUT, &e),
+                Ok(order) => reply_ok(rid, serde_json::json!({ "ok": true, "order": order })),
+                Err(e) => reply_err(rid, E_BAD_INPUT, &e),
             }
         }
         "log" => {
@@ -405,18 +421,32 @@ fn handle_host_message(msg: &serde_json::Value) {
             // والفشل يُردّ برمزه كأي رسالة — والصفحة تبتلعه (fire-and-forget).
             match log_note_of(msg) {
                 Some((level, message)) => match write_log_note(&level, &message) {
-                    Ok(_) => reply_ok(serde_json::json!({ "ok": true })),
-                    Err(e) => reply_err(E_ENGINE, &e),
+                    Ok(_) => reply_ok(rid, serde_json::json!({ "ok": true })),
+                    Err(e) => reply_err(rid, E_ENGINE, &e),
                 },
-                None => reply_err(E_BAD_INPUT, "empty log message"),
+                None => reply_err(rid, E_BAD_INPUT, "empty log message"),
             }
         }
-        other => reply_err(E_UNKNOWN_MESSAGE, &format!("unknown message type: {other}")),
+        other => reply_err(
+            rid,
+            E_UNKNOWN_MESSAGE,
+            &format!("unknown message type: {other}"),
+        ),
     }
 }
 
-fn reply_ok(v: serde_json::Value) {
-    let bytes = serde_json::to_vec(&v).unwrap_or_default();
+/// هـ1 (1.1.10): الردّ يحمل معرّف طلبِه — الإضافة تطابق الردود به فيتجاهل
+/// ردّاً قديماً/متأخراً ولا يحلّ الطلب التالي. بلا معرّف (رسالة إضافة قديمة
+/// ≤1.1.9 لا تحمله) يبقى الرد كما كان — توافق خلفي بالحرف.
+fn with_request_id(rid: Option<u64>, mut v: serde_json::Value) -> serde_json::Value {
+    if let Some(id) = rid {
+        v["id"] = serde_json::json!(id);
+    }
+    v
+}
+
+fn reply_ok(rid: Option<u64>, v: serde_json::Value) {
+    let bytes = serde_json::to_vec(&with_request_id(rid, v)).unwrap_or_default();
     let mut out = std::io::stdout();
     let _ = out.write_all(&(bytes.len() as u32).to_le_bytes());
     let _ = out.write_all(&bytes);
@@ -562,13 +592,13 @@ fn err_last(code: &str, name: &str, msg: &str) -> serde_json::Value {
 
 /// ردّ رسالة بروتوكول فاشلة: الحمولة نفسها على قناة Native Messaging
 /// (‏`ok:false` + `error` كما هو + `code`) — ولا تغيير في `error` القائم.
-fn reply_err(code: &str, msg: &str) {
+fn reply_err(rid: Option<u64>, code: &str, msg: &str) {
     let mut v = serde_json::json!({ "ok": false, "error": msg, "code": code });
     if code == E_ENGINE {
         v["subcode"] = serde_json::json!(engine_subcode(msg));
         v["detail"] = serde_json::json!(msg);
     }
-    reply_ok(v);
+    reply_ok(rid, v);
 }
 
 fn write_request(url: &str, watch: bool, mode: Option<&str>) -> Result<String, String> {
@@ -579,10 +609,13 @@ fn write_request(url: &str, watch: bool, mode: Option<&str>) -> Result<String, S
         .unwrap_or_default()
         .as_nanos();
     let path = dir.join(format!("req_{nanos:x}.json"));
+    // هـ5 (1.1.10): بلا `"ts"` — الحقل الميت: لا قارئ له في 0.2.9 ولا 0.3.0
+    // (الترتيب من اسم الملف `req_{nanos}`، والاستهلاك من محتواه)، وطَلَبٌ بلا
+    // ts يُقبل أصلاً (اختبار التوافق). القارئون قدامى يقرؤون ما يعرفونه ويترك
+    // الباقي — حذفُه لا يخالف أحداً.
     let mut body = serde_json::json!({
         "type": "link",
         "url": url,
-        "ts": nanos,
     });
     // البعدان معاً — الوجهة (`watch`) والاختيار (`song`/`clip`) حقلان مستقلان
     // (عطب المالك 2026-09-24: `if watch { mode="watch" }` كان يُسقط الاختيار
@@ -2445,6 +2478,66 @@ mod tests {
             .expect("المهمّة المُعادَة في الطابور (لا duplicate_link)");
         assert_eq!(got.url, url);
         teardown(&base);
+    }
+
+    /// **هـ5 (1.1.10) — اختبار التوافق المسمّى**: طلب بلا `ts` يُقبل — والحقل
+    /// الموروث من إضافة 1.1.9 (التي ترسله) يُقبل كذلك ويُتجاهَل. قياساً: المضيف
+    /// في 0.2.9 و0.3.0 لم يقرأ `ts` قط، وحذفُه من `write_request` لا يخالف قارئاً.
+    #[test]
+    fn the_link_request_without_or_with_legacy_ts_is_accepted() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("h5_ts");
+        let (ctx, pending) = ctx_with();
+
+        // (١) العقد الجديد: بلا `ts` إطلاقاً.
+        let p1 = write_req(
+            "req_1.json",
+            r#"{"type":"link","url":"https://example.invalid/h5_no_ts"}"#,
+        );
+        dispatch_file(&p1, &ctx);
+        assert_eq!(pending.load(Ordering::SeqCst), 1, "الطلب بلا ts يُقبل");
+
+        // (٢) الحقل الموروث: إضافة 1.1.9 ترسل `ts` — يُقبل ويُتجاهَل لا يُرفض.
+        let p2 = write_req(
+            "req_2.json",
+            r#"{"type":"link","url":"https://example.invalid/h5_legacy_ts","ts":1795470349}"#,
+        );
+        dispatch_file(&p2, &ctx);
+        assert_eq!(
+            pending.load(Ordering::SeqCst),
+            2,
+            "الطلب بـts الموروث يُقبل كذلك"
+        );
+
+        // وكلٌّ منهما صار فعلاً في الطابور بعنوانه.
+        let q = ctx.job_rx.lock().unwrap_or_else(|q| q.into_inner());
+        assert_eq!(
+            q.try_recv().expect("الأول صَفّ").url,
+            "https://example.invalid/h5_no_ts"
+        );
+        assert_eq!(
+            q.try_recv().expect("الثاني صَفّ").url,
+            "https://example.invalid/h5_legacy_ts"
+        );
+        drop(q);
+        teardown(&base);
+    }
+
+    /// **هـ1 (1.1.10)**: الردّ يُصدّ معرّف الطلب — وبلا معرّف يبقى الرد كما كان
+    /// (توافق إضافة ≤1.1.9). الدالّة نقية فالقياس مباشر بلا قناة.
+    #[test]
+    fn the_host_reply_echoes_the_request_id_when_present() {
+        let payload = serde_json::json!({ "ok": true });
+        let echoed = with_request_id(Some(7), payload.clone());
+        assert_eq!(echoed["id"], serde_json::json!(7), "المعرّف يُصدّ");
+        assert_eq!(echoed["ok"], serde_json::json!(true), "الحمولة نفسها لا تُمسّ");
+        let plain = with_request_id(None, payload);
+        assert!(
+            plain.get("id").is_none(),
+            "بلا معرّف لا يُضاف حقل — توافق الإضافة القديمة"
+        );
     }
 
     /// **ب1 (0.3.0) — شرط القبول حرفياً**: فشلُ إنشاء المراقب (seam: `Err`)
