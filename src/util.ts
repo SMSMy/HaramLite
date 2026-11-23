@@ -6,7 +6,9 @@
  * الوحيد المضاف: `export` وبيانات الاستيراد أعلاه.
  */
 import { invoke } from '@tauri-apps/api/core';
-import dingUrl from './assets/ding.wav';
+// و4/م٣: ding.wav (345,970 بايت PCM) ⇒ ding.ogg (32,743 بايت vorbis q5 —
+// −90.5% بنفس المدة 1.96ث، مُحوَّل بffmpeg المشحون نفسه وتُفحَص بffprobe).
+import dingUrl from './assets/ding.ogg';
 
 /* ── modal focus containment (WCAG 2.4.3 / 2.1.2) ──────────────────────
  * The dialogs were reachable but focus could walk out of them with Tab, and
