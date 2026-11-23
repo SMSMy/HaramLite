@@ -372,11 +372,13 @@ describe('ط-٤ · رموز `yt_dlp.rs` لكلٍّ مدخل `u.*` في الجد�
   const declared = [...ytDlp.matchAll(/pub const (U_[A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)";/g)]
     .map((m) => m[2]);
 
-  it('القياس ليس باطلاً: الرست يُعلن الرموز التسعة، والجدول يحمل مدخلاتها', async () => {
+  it('القياس ليس باطلاً: الرست يُعلن الرموز، والجدول يحمل مدخلاتها — عدداً متطابقاً', async () => {
     const { i18n } = await import('../i18n');
     const tableKeys = (Object.keys(i18n.ar) as string[]).filter((k) => k.startsWith('u.'));
-    expect(declared.length, 'ثوابت `U_*` في yt_dlp.rs').toBe(9);
-    expect(tableKeys.length, 'مدخلات `u.*` في i18n.ar').toBe(9);
+    // م٣/V-1: الرمز العاشر `U_BUSY` (قفل تحديث yt-dlp) — يُعلَن في الرست
+    // ويُترجَم في الجدولين، والعدد مثبَّت في الجهتين ليُمسك أي انحراف.
+    expect(declared.length, 'ثوابت `U_*` في yt_dlp.rs').toBe(10);
+    expect(tableKeys.length, 'مدخلات `u.*` في i18n.ar').toBe(10);
     expect(new Set(declared).size, 'قيم الرموز المعلَنة').toBe(declared.length);
   });
 

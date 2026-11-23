@@ -1184,6 +1184,24 @@ pub const U_SWAP_FAILED: &str = "swap_failed";
 pub const U_UPDATED: &str = "updated";
 /// النسخة الجديدة فشلت في فحص `--version` فاستُرجعت السابقة.
 pub const U_PROBE_ROLLBACK: &str = "probe_rollback";
+/// V-1 (م٣): التحديث مشغول بغيره — رمز عاشر في جرد `cli.rs` (مجموعته تُحدَّث
+/// في الالتزام نفسه) ومفتاحه `u.busy` في الواجهة.
+pub const U_BUSY: &str = "busy";
+
+/// V-1 (م٣): حجز الحقّ الوحيد في تحديث yt-dlp على مستوى العملية. المسارات الثلاثة
+/// (الزرّ اليدوي `force=true` · خيط الإقلاع `force=false` · CLI `--update-ytdlp`)
+/// تجلس كلها على `ensure_updated` نفسها، وبلا حجز كان سباقُ تنزيلين وترقيتين
+/// على الملف نفسه ممكناً (قِيس بالقراءة: لا قفل على المسار — الـMutex الوحيد
+/// قبله كان اختبارياً). `try_lock` لا `lock`: المحتكر الثاني يُجاب `U_BUSY`
+/// مسمّى **قبل أي شبكة أو كتابة حالة**، فلا انتظار صامت بلا أحداث تقدّم في
+/// الواجهة ولا تنزيل مزدوج.
+pub(crate) static UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `Some(guard)` = الحقّ محجوز لك حتى الأفلات · `None` = تحديث آخر قيد التنفيذ
+/// (أجب `U_BUSY`). والاختبار يحكم الاتجاهين على الدالّة نفسها.
+pub(crate) fn try_begin_ytdlp_update() -> Option<std::sync::MutexGuard<'static, ()>> {
+    UPDATE_LOCK.try_lock().ok()
+}
 
 /// **نتيجة محاولة تحديث واحدة** — الرمز للترجمة والمنطق، والتفصيل للسبب.
 ///
@@ -1213,6 +1231,18 @@ impl UpdateOutcome {
 /// the bundled fallback keeps working regardless. Returns `UpdateOutcome`
 /// (the raw `detail` is unchanged; `code` is what callers must branch on).
 pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
+    // V-1 (م٣): الحجز قبل كل شيء — فحص الموعد والشبكة والتنزيل كلها تحت القفل
+    // الواحد، فالمتزامن الثاني يخرج هنا بلا أن يلمس شبكة أو حالة أو ملفاً.
+    let _update_guard = match try_begin_ytdlp_update() {
+        Some(g) => g,
+        None => {
+            return UpdateOutcome::new(
+                false,
+                U_BUSY,
+                "تحديث yt-dlp قيد التنفيذ بالفعل — انتظر انتهاءه",
+            );
+        }
+    };
     if !is_check_due(force) {
         return UpdateOutcome::new(false, U_NOT_DUE, "لم يحن موعد فحص التحديث");
     }
@@ -2321,6 +2351,26 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// **V-1 (م٣)**: التحديث المتزامن يُجاب `busy` **قبل أي شبكة أو كتابة حالة**
+    /// — يُمسك الحجز في الاختبار نفسه فمسرح الدالّة كله محجوز: `force=true`
+    /// (الزرّ اليدوي) لا يصل `is_check_due` ولا `fetch_release` إطلاقاً. حتميّ:
+    /// بلا شبكة ولا نوم ولا تزاحم. **والاتجاه الآخر**: بعد الأفلات الحجز يعود
+    /// متاحاً (`Some`) — فلا قفل سليم أبداً.
+    #[test]
+    fn a_concurrent_ytdlp_update_is_answered_busy_before_any_network_or_state() {
+        let held = try_begin_ytdlp_update().expect("الحجز الأول ينجح على عملية ساكنة");
+        let outcome = ensure_updated(true, &|_| {});
+        assert_eq!(
+            outcome.code, U_BUSY,
+            "النتيجة تسمّي الانشغال لا غيره: {:?}",
+            outcome.code
+        );
+        assert!(!outcome.updated, "لا تحديث ينفّذ تحت انشغال غيره");
+        drop(held);
+        let again = try_begin_ytdlp_update().expect("بعد الأفلات الحجز يعود متاحاً");
+        drop(again);
+    }
 
     /// **أ3 (0.3.0)**: انقطاعُ التدفّق في وسطه (قارئٌ محقون يكتب بايتات ثم
     /// يفشل) ⇒ لا بقايا `<dest>.download` — كان الجزئيّ يبقى لأن `?` يتخطّى

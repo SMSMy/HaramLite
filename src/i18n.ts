@@ -371,6 +371,7 @@ const i18n = {
     // في الاتجاهين بثوابت `E_*` في `bridge.rs`. ويحرس التقابلَ في الاتجاهين
     // `src/__tests__/errorTextSurface.test.ts`، ويُعرض عبر `errText`.
     'u.not_due': 'لم يحن موعد فحص التحديث بعد',
+    'u.busy': 'تحديث yt-dlp قيد التنفيذ بالفعل — انتظر انتهاءه',
     'u.fetch_failed': 'تعذّر فحص التحديث — تعذّر الوصول إلى بيانات الإصدار',
     'u.already_current': 'yt-dlp محدّث بالفعل',
     'u.sums_fetch_failed': 'تعذّر جلب ملف المجاميع الموقّعة',
@@ -669,6 +670,7 @@ const i18n = {
     'code.unknown_message': 'Unknown message between the extension and the app',
     'code.bad_input': 'Invalid request',
     'u.not_due': 'The update check is not due yet',
+    'u.busy': 'A yt-dlp update is already in progress — wait for it to finish',
     'u.fetch_failed': 'The update check could not reach the release data',
     'u.already_current': 'yt-dlp is already up to date',
     'u.sums_fetch_failed': 'Could not fetch the signed checksum file',

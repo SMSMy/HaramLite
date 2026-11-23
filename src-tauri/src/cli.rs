@@ -235,13 +235,14 @@ fn run_probe(path: &str) -> i32 {
 /// تمرّ** لأن لا أحد كان يقيس الرمز.
 ///
 /// **والدلالة بعينها القديمة** (لا تغيير سلوك — يُثبته اختبار التكافؤ في
-/// `mod tests` أدناه): `0` لحالتَي نجاح — تحديثٌ وقع الآن، أو النسخة المحلية
-/// أحدث بالفعل (وهما بعينهما ما كان `updated || contains("محدّث")` يلتقطه) —
-/// و`1` لما عداهما من الرموز السبعة.
+/// `mod tests` أدناه): `0` لحالات لا فشل — تحديثٌ وقع الآن، أو النسخة المحلية
+/// أحدث بالفعل (وهما بعينهما ما كان `updated || contains("محدّث")` يلتقطه)،
+/// **ومن م٣/V-1: `U_BUSY`** (حجزُ غيره المحقّ — لا شيء تنزّل ولا تُبدّل) —
+/// و`1` لما عداهن من الرموز.
 fn exit_code_for(outcome: &crate::yt_dlp::UpdateOutcome) -> i32 {
-    use crate::yt_dlp::{U_ALREADY_CURRENT, U_UPDATED};
+    use crate::yt_dlp::{U_ALREADY_CURRENT, U_BUSY, U_UPDATED};
     match outcome.code {
-        U_UPDATED | U_ALREADY_CURRENT => 0,
+        U_UPDATED | U_ALREADY_CURRENT | U_BUSY => 0,
         _ => 1,
     }
 }
@@ -456,10 +457,13 @@ mod tests {
 
     /* ── ط-٤ · رمز الخروج من نتيجة التحديث: **رموز لا نصوص** ─────────────────── */
 
-    /// **الرموز التسعة** بترتيب مواضع الإرجاع في `ensure_updated` — والجرد هنا
-    /// **صريح بالاسم** لأنه هو المقيس: لو أُضيف رمز عاشر ولم يُدرَج، سقط
-    /// اختبار التكافؤ أدناه (فمجموعة الجدولين تتقابل في الاتجاهين).
-    const ALL_U_CODES: [&str; 9] = [
+    /// **الرموز العشرة** بترتيب مواضع الإرجاع في `ensure_updated` (العاشر
+    /// `U_BUSY` من م٣/V-1) — والجرد هنا **صريح بالاسم** لأنه هو المقيس: لو
+    /// أُضيف رمز حادي عشر ولم يُدرَج، سقط اختبار التكافؤ أدناه (فمجموعة
+    /// الجدولين تتقابل في الاتجاهين). **وحدّ الجدول القديم-الجديد**: اختبار
+    /// التكافؤ يقيس التسعة الأصلية بعينها (سلوك ط-٤) — `U_BUSY` سلوكٌ جديد
+    /// بعده فياختبارُه هو الخاص (انظر yt_dlp.rs).
+    const ALL_U_CODES: [&str; 10] = [
         crate::yt_dlp::U_NOT_DUE,
         crate::yt_dlp::U_FETCH_FAILED,
         crate::yt_dlp::U_ALREADY_CURRENT,
@@ -469,6 +473,7 @@ mod tests {
         crate::yt_dlp::U_SWAP_FAILED,
         crate::yt_dlp::U_UPDATED,
         crate::yt_dlp::U_PROBE_ROLLBACK,
+        crate::yt_dlp::U_BUSY,
     ];
 
     fn outcome(code: &'static str) -> crate::yt_dlp::UpdateOutcome {
@@ -479,12 +484,16 @@ mod tests {
         }
     }
 
-    /// **الدالّة صافية وتُحكم بالرموز التسعة**: حالتا نجاح فقط، والسبعة الباقية
-    /// فشل — **بلا قراءة نصّ**. ومُفسَدها: قلب رمز واحد في `exit_code_for`.
+    /// **الدالّة صافية وتُحكم بالرموز العشرة**: ثلاث حالات لا فشل (حدث ·
+    /// محدّث · **مشغول** من م٣/V-1)، والسبع الباقية فشل — **بلا قراءة نصّ**.
+    /// ومُفسَدها: قلب رمز واحد في `exit_code_for`.
     #[test]
     fn exit_code_is_decided_by_the_code_not_by_the_text() {
         for c in ALL_U_CODES {
-            let want = if c == crate::yt_dlp::U_UPDATED || c == crate::yt_dlp::U_ALREADY_CURRENT {
+            let want = if c == crate::yt_dlp::U_UPDATED
+                || c == crate::yt_dlp::U_ALREADY_CURRENT
+                || c == crate::yt_dlp::U_BUSY
+            {
                 0
             } else {
                 1
