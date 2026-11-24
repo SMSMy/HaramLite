@@ -627,16 +627,10 @@
 <button class="self-end bg-clay-accent text-coal-bg font-bold px-5 py-2 rounded-xl hover:bg-clay-accent/90 transition-colors text-xs cursor-pointer" data-i18n="about_ok" id="tg-ok" type="button">حسناً</button>
 </div>
 </div>
-<div aria-labelledby="autostart-ask-title" aria-modal="true" class="hidden fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm" id="autostart-overlay" role="dialog">
-<div class="bg-coal-surface border border-border-muted rounded-xl p-5 w-[26rem] max-w-[92vw] flex flex-col gap-3">
-<h3 class="font-bold text-xs text-clay-accent" data-i18n="autostart_ask_title" id="autostart-ask-title">تشغيل HaramLite مع بدء تشغيل ويندوز؟</h3>
-<p class="text-xs text-on-surface-variant leading-relaxed" data-i18n="autostart_ask_body">سيعمل البرنامج في الخلفية بلا فتح نافذة، فيبقى بوت تيليجرام وتكامل المتصفح جاهزين بعد كل إقلاع. يمكنك تغيير هذا في أي وقت من الإعدادات.</p>
-<div class="flex gap-2 justify-end pt-2">
-<button class="px-3 py-1.5 rounded-lg border border-border-muted text-on-surface-variant hover:text-cream-text text-xs cursor-pointer" data-i18n="autostart_no" id="autostart-no" type="button">لا، لاحقاً</button>
-<button class="px-3.5 py-1.5 rounded-lg bg-clay-accent text-coal-bg text-xs font-bold cursor-pointer hover:bg-clay-accent/90" data-i18n="autostart_yes" id="autostart-yes" type="button">نعم، شغّله مع النظام</button>
-</div>
-</div>
-</div>
+<!-- طلب المالك 2026-11-24/١١: نافذة سؤال «التشغيل مع ويندوز» حُذفت —
+     التثبيت يكتب مفتاح Run بنفسه (hooks.nsh POSTINSTALL) وبقية الإقلاعات
+     تُفعَّل صامتةً (enableAutostartOnce في integration.ts) وقرارُ المستخدم
+     اللاحق يُحترم من الإعدادات. -->
 <!-- طلب المالك 2026-11-24/٩-١٠: رابط قائمة تشغيل ⇒ نافذة تُظهر العدد وتتأكد
      قبل تحميلها جميعاً. النصّ الديناميكي (العدّ) يُكتب من JS بمفتاح i18n. -->
 <div aria-labelledby="pl-ask-title" aria-modal="true" class="hidden fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm" id="pl-overlay" role="dialog">

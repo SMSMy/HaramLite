@@ -109,10 +109,8 @@ const i18n = {
     bridge_page_link: 'صفحة إضافة المتصفح — التثبيت والشرح',
     autostart_label: 'التشغيل مع بدء تشغيل ويندوز',
     autostart_hint: 'يقلع في الخلفية بلا نافذة، ليبقى بوت تيليجرام وتكامل المتصفح جاهزين — وتفتح النافذة متى شئت من أيقونة الشريط.',
-    autostart_ask_title: 'تشغيل HaramLite مع بدء تشغيل ويندوز؟',
-    autostart_ask_body: 'سيعمل البرنامج في الخلفية بلا فتح نافذة، فيبقى بوت تيليجرام وتكامل المتصفح جاهزين بعد كل إقلاع. يمكنك تغيير هذا في أي وقت من الإعدادات.',
-    autostart_yes: 'نعم، شغّله مع النظام',
-    autostart_no: 'لا، لاحقاً',
+    // نافذة السؤال حُذفت (طلب المالك 2026-11-24/١١ — التفعيل تلقائي نظيف:
+    // التثبيت يكتب مفتاح Run وبقية الإقلاعات تُفعَّل صامتةً).
     tg_title: 'بوت تيليجرام',
     tg_enable: 'تفعيل بوت تيليجرام',
     tg_token: 'توكن البوت (من BotFather)',
@@ -479,10 +477,7 @@ const i18n = {
     bridge_page_link: 'Browser extension page — install and guide',
     autostart_label: 'Start with Windows',
     autostart_hint: 'Boots in the background with no window so the Telegram bot and browser integration stay ready — open the window any time from the tray icon.',
-    autostart_ask_title: 'Start HaramLite with Windows?',
-    autostart_ask_body: 'The app will run in the background without opening a window, so the Telegram bot and browser integration stay ready after every boot. You can change this any time in the settings.',
-    autostart_yes: 'Yes, start with Windows',
-    autostart_no: 'Not now',
+    // Same removal as the Arabic block (owner request 2026-11-24/11).
     tg_title: 'Telegram bot',
     tg_enable: 'Enable Telegram bot',
     tg_token: 'Bot token (from BotFather)',

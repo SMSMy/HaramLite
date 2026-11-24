@@ -7,7 +7,8 @@
  *     localStorage وإدارة رمز الاقتران)
  *   - المتصفح: wireBridge() وBridgeExt/renderBridgeExt()/refreshBridgeExt()
  *   - التشغيل مع ويندوز: refreshAutostart/applyAutostart/wireAutostart/
- *     askAutostartOnce وautostartTrap (ومُحرِّره)
+ *     enableAutostartOnce (طلب المالك 2026-11-24/١١ — تفعيل صامت مرة واحدة
+ *     لا نافذة سؤال؛ النافذة وأسلاكها حُذفت)
  * لم يتغيّر أي معرّف DOM (#ext-*، #tg-*، #bridge-*، #setting-autostart،
  * #autostart-overlay/-yes/-no) ولا أي أمر (`get_settings`، `set_settings`،
  * `autostart_status`، `set_autostart`، `bridge_status`، `tg_*`، `push_log`)
@@ -835,7 +836,11 @@ export async function refreshBridgeExt(): Promise<void> {
 /* ── التشغيل مع بدء تشغيل ويندوز ───────────────────────────────────────────
    المصدر الوحيد للحقيقة هو الريجستري (لا حقل مقابل في الإعدادات)، فنقرأ
    الحالة منه بعد كل تغيير بدل أن نفترض أن الكتابة نجحت. والغرض من الخيار
-   بقاء الخلفية — البوت وتكامل المتصفح — لا فتح نافذة عند الإقلاع. */
+   بقاء الخلفية — البوت وتكامل المتصفح — لا فتح نافذة عند الإقلاع.
+   **طلب المالك 2026-11-24/١١**: الخيار **مفعَّل تلقائياً** بلا نافذة سؤال —
+   التثبيت يكتب مفتاح Run بنفسه (NSIS_HOOK_POSTINSTALL) وبقية الإقلاعات
+   تُفعَّل هنا صامتةً (enableAutostartOnce)، وقرارُ المستخدم اللاحق يُحترم
+   (العلم يمنع العودة فوقه). النافذة السؤالية حُذفت بأسلاكها. */
 export async function refreshAutostart(): Promise<void> {
   const cb = document.getElementById('setting-autostart') as HTMLInputElement | null;
   if (!cb) return;
@@ -861,43 +866,18 @@ async function applyAutostart(on: boolean): Promise<void> {
   }
 }
 
-/** Release handle for the autostart dialog's focus trap; the dialog can be opened
- *  from wireAutostart's own buttons or by askAutostartOnce at startup. */
-let autostartTrap: (() => void) | null = null;
-export function releaseAutostartTrap(): void {
-  autostartTrap?.();
-  autostartTrap = null;
+/** نقية (مُختبرة): هل يلزم التفعيل الصامت؟ لم يُسأل صاحبُه والخيار مطفأ. */
+export function autostartEnableNeeded(asked: boolean, alreadyOn: boolean): boolean {
+  return !asked && !alreadyOn;
+}
+
+/** التفعيل الصامت مرة واحدة (بدل نافذة السؤال المحذوفة). */
+export function enableAutostartOnce(asked: boolean, alreadyOn: boolean): void {
+  if (!autostartEnableNeeded(asked, alreadyOn)) return;
+  void applyAutostart(true);
 }
 
 export function wireAutostart(): void {
   const cb = document.getElementById('setting-autostart') as HTMLInputElement | null;
   cb?.addEventListener('change', () => { void applyAutostart(!!cb.checked); });
-
-  const overlay = document.getElementById('autostart-overlay');
-  const closeAsk = async (enable: boolean | null): Promise<void> => {
-    overlay?.classList.add('hidden');
-    releaseAutostartTrap();
-    if (enable !== null) await applyAutostart(enable);
-    try {
-      // set_settings reads `value` (lib.rs), not `patch` — and Settings is
-      // #[serde(default)], so a partial object would reset every other field:
-      // read-modify-write the full object instead (same pattern as pushSettings).
-      const cur: any = await invoke('get_settings');
-      await invoke('set_settings', { value: { ...cur, autostart_asked: true } });
-      setAutostartAsked(true); // 1.10: the backend now holds true — mirror it.
-    } catch { /* ignore */ }
-  };
-  document.getElementById('autostart-yes')?.addEventListener('click', () => { void closeAsk(true); });
-  document.getElementById('autostart-no')?.addEventListener('click', () => { void closeAsk(false); });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && overlay && !overlay.classList.contains('hidden')) void closeAsk(null);
-  });
-}
-
-/** يُسأل مرة واحدة فقط: إن لم يُسأل بعد ولم يكن الخيار مفعّلاً. */
-export function askAutostartOnce(asked: boolean, alreadyOn: boolean): void {
-  const overlay = document.getElementById('autostart-overlay');
-  if (!overlay || asked || alreadyOn) return;
-  overlay.classList.remove('hidden');
-  if (autostartTrap === null) autostartTrap = trapFocus(overlay);
 }

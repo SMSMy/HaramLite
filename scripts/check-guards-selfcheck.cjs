@@ -1182,7 +1182,7 @@ const DUP_ID_NAMES = [
   'settings-close', 'settings-tabs', 'btn-settings', 'lang-toggle', 'main-view', 'logcard',
   'log-view', 'dropzone', 'btn-download', 'dl-progress', 'pl-file-btn', 'btn-separate',
   'sep-result', 'batch-list', 'stop-bar', 'btn-stop-all', 'media-path', 'toast', 'tg-overlay',
-  'repair-overlay', 'autostart-overlay', 'media-verdict', 'stop-count',
+  'repair-overlay', 'pl-overlay', 'media-verdict', 'stop-count',
 ];
 /**
  * ترميز مصنوع بعدد معرّفات محدَّد، مع ثلاث حالات تُغيّر النتيجة وحدها:
