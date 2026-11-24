@@ -24,6 +24,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefin
 vi.mock('@tauri-apps/api/event', () => ({ listen: h.listen }));
 
 import { wireBridge } from '../integration';
+import { wireSettings } from '../settingsPanel';
 
 function mountApp(): void {
   document.body.innerHTML = (new DOMParser().parseFromString(indexHtml as string, 'text/html')).body.innerHTML;
@@ -119,5 +120,67 @@ describe('١-ج · applyBridge تستدعي refreshBridgeExt بعد التبدي
     // وهذا هو المُفسِد: الاختبار الأول يطلبه «متصلة الآن» فيسقط.
     expect(status().textContent, 'المُفسِد: الحالة قديمة بعد التبديل').not.toContain('الجسر موقوف');
     expect(status().textContent).toContain('متصلة الآن');
+  });
+});
+
+/* ── بلاغ المالك 2026-11-24 · «الجسر موقوف» رغم عمل الإضافة ────────────────
+ * `index.html` يشحن نصاً ساكناً في `#bridge-ext-status`، والصفّ كان لا يُقرأ
+ * من الخلف إلّا عند تبديل المفتاح أو صدى إعدادات يغيّر `bridge_enabled` —
+ * ففتحُ الإعدادات بلا واحد منهما يعرض النصّ الساكن كأنه حقيقة.
+ * الإصلاح بموضعين: تهيئة `wireBridge` + فتح شاشة الإعدادات — وكلاهما مقيس هنا.
+ */
+describe('بلاغ المالك 2026-11-24 · الحالة تُقرأ من الخلف عند التهيئة وعند فتح الإعدادات', () => {
+  const connected = {
+    enabled: true,
+    extension_now: true,
+    extension_seen: true,
+    extension_minutes_ago: 0,
+    extension_days_ago: 0,
+  };
+  const cudaStatus = {
+    nvidia: true,
+    cuda: false,
+    provider: 'DirectML',
+    provider_known: true,
+  };
+
+  beforeEach(() => {
+    h.invoke.mockClear();
+    localStorage.clear();
+    mountApp();
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'bridge_status') return connected;
+      if (cmd === 'cuda_status') return cudaStatus;
+      if (cmd === 'get_settings' || cmd === 'set_settings' || cmd === 'autostart_status' || cmd === 'telegram_status') {
+        return { enabled: true, autostart_asked: true, telegram_enabled: false };
+      }
+      return 'ok';
+    });
+  });
+
+  it('تهيئة wireBridge ⇒ الصفّ يُرسم من bridge_status فوراً لا يبقى ساكناً', async () => {
+    wireBridge();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    // المُفسِد: بلا refreshBridgeExt في التهيئة يبقى النصّ الساكن «الجسر موقوف»
+    // رغم أن bridge_status يقول متصلة — وهذا هو العطل الميداني بالضبط.
+    expect(status().textContent, 'التهيئة تقرأ الخلف — لا نصّ ساكن').toContain('متصلة الآن');
+  });
+
+  it('فتح شاشة الإعدادات ⇒ الصفّ يُقرأ من جديد (نداء bridge_status إضافي)', async () => {
+    wireBridge();
+    wireSettings();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const callsAfterInit = h.invoke.mock.calls.filter(([c]) => c === 'bridge_status').length;
+    expect(callsAfterInit, 'التهيئة قرأت الخلف').toBeGreaterThan(0);
+
+    document.getElementById('btn-settings')?.dispatchEvent(new Event('click', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+    const callsAfterOpen = h.invoke.mock.calls.filter(([c]) => c === 'bridge_status').length;
+    // المُفسِد: بلا refreshBridgeExt في معالج الفتح لا يزيد عدد النداءات —
+    // والصفّ يظل على قراءة الإقلاع وإن تغيّرت الحقيقة بعده.
+    expect(callsAfterOpen, 'فتح الشاشة يقرأ الخلف من جديد').toBeGreaterThan(callsAfterInit);
   });
 });

@@ -175,8 +175,11 @@ export function wireSettings(): void {
     btnSettings.addEventListener('click', (e) => {
       e.stopPropagation();
       // ن-٣: المزوّد الفعّال يُقرأ عند الطلب لا عند الإقلاع وحده — فآخر جلسة فصل
-      // قد تكون وقعت بعده.
+      // قد تكون وقعت بعده. وصفّ الجسر بنفس النمط (بلاغ المالك 2026-11-24:
+      // النصّ الساكن «الجسر موقوف» بقي معروضاً لأن الحقيقة لا تُقرأ إلّا عند
+      // التبديل أو صدى `bridge_enabled`) — كل فتح شاشة يقرأ الخلف من جديد.
       void refreshProviderLine();
+      void refreshBridgeExt();
       openSettingsScreen();
     });
   }

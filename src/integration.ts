@@ -715,6 +715,12 @@ export function wireBridge(): void {
       }
     } catch { /* dev/portable builds — leave unchecked */ }
   })();
+  // بلاغ المالك 2026-11-24 («الجسر موقوف» رغم عمل الإضافة): `index.html` يشحن
+  // نصاً ساكناً في `#bridge-ext-status`، والصفّ كان لا يُقرأ من الخلف إلّا عند
+  // تبديل المفتاح أو صدى إعدادات يغيّر `bridge_enabled` — ففتحُ الإعدادات بلا
+  // واحد منهما يعرض النصّ الساكن كأنه حقيقة. المصدر الوحيد للحقيقة هو
+  // `bridge_status` (المانيفست + السجلّ)، فيُقرأ هنا عند التهيئة أيضاً.
+  void refreshBridgeExt();
   void listen<{ name: string; ok: boolean; seconds?: number; error?: string; code?: string }>('bridge-done', (ev) => {
     const p = ev.payload;
     showToast(p.ok
