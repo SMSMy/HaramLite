@@ -64,8 +64,14 @@
       'btn.proc.idleTitle': 'HaramLite — معالجة هذا الفيديو على جهازك',
       'btn.watch.ready': 'شاهد بعد إزالة الموسيقى ▶',
       'btn.watch.readyTitle': 'HaramLite — مشاهدة مفلترة',
-      'btn.watch.stop': '⏸ إيقاف',
-      'btn.watch.stopTitle': 'HaramLite — إيقاف المشاهدة المفلترة',
+      // طلب المالك 2026-11-24: أثناء المشاهدة الزرّ ليس إيقافاً كاملاً —
+      // بل «اسمع الأصلي لوهلة» والعودة تلقائية عند جاهزية الموضع (أو بالضغط
+      // مجدداً). (القيمة تغيّرت والاسم باقٍ كي لا تتحرك أسماء المفاتيح
+      // عند الحوارس.)
+      'btn.watch.stop': 'اسمع الأصلي لوهلة ▶',
+      'btn.watch.stopTitle': 'HaramLite — اسمع الصوت الأصلي لوهلة؛ تعود الفلترة تلقائياً عند جاهزية الموضع أو بالضغط مجدداً',
+      'btn.watch.return': 'عُد للصوت المعالج ▶',
+      'btn.watch.returnTitle': 'HaramLite — العودة إلى الصوت المعالج',
       'btn.watch.fetching': 'جارٍ الجلب…',
       'btn.watch.fetchingTitle': 'HaramLite — جلب الصوت المفلتر',
       'btn.watch.disabledTitle': 'HaramLite — يفعَّل بعد التجهيز',
@@ -174,8 +180,11 @@
       'btn.proc.idleTitle': 'HaramLite — process this video on your machine',
       'btn.watch.ready': 'Watch without music ▶',
       'btn.watch.readyTitle': 'HaramLite — watch filtered',
-      'btn.watch.stop': '⏸ Stop',
-      'btn.watch.stopTitle': 'HaramLite — stop filtered watching',
+      // Same semantic change as the Arabic block (owner request 2026-11-24).
+      'btn.watch.stop': 'Hear original for a moment ▶',
+      'btn.watch.stopTitle': 'HaramLite — hear the original audio for a moment; filtering returns automatically (or press again)',
+      'btn.watch.return': 'Back to filtered audio ▶',
+      'btn.watch.returnTitle': 'HaramLite — return to the filtered audio',
       'btn.watch.fetching': 'Fetching…',
       'btn.watch.fetchingTitle': 'HaramLite — fetching the filtered audio',
       'btn.watch.disabledTitle': 'HaramLite — enabled after processing',
@@ -386,6 +395,10 @@
   let BUSY = false;
   let LAST = null;
   let WATCH = null;
+  // طلب المالك 2026-11-24 (الحقن التلقائي): علم طيران واحد يمنع جلسةً مزدوجة
+  // حين تنادي نبضتا poll المتتاليتان startWatch قبل أن تُسند الجلسة (الجلب
+  // يستغرق ثوانٍ وWATCH يُسند بعد اكتماله).
+  let autoWatchInFlight = false;
   let SENT_URL = null;
   /* حالة الأزرار المعروضة **مسجَّلة** لا مشتقّة: مبدّل اللغة (بند ٤) يحتاج إعادة
    * رسم ما هو معروض الآن بمفاتيح اللغة الجديدة، ولو أُعيد الرسم من `BUSY`/`LAST`
@@ -754,7 +767,10 @@
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       ev.preventDefault();
-      if (WATCH) stopWatch();
+      // طلب المالك 2026-11-24: أثناء الجلسة الزرّ = **تبديل السماع** (معالج ⇄
+      // أصلي لوهلة) لا إيقافاً كاملاً — «أوقِف سماع الصوت المعالج لوهلة ثم
+      // عُد له». والإيقاف الكامل يبقى بانتهاء التنقّل أو انهيار المضخّة.
+      if (WATCH && typeof WATCH.toggleHear === 'function') WATCH.toggleHear();
       else void startWatch();
     });
     // Options live on right-click: full reprocess (gap-skip is mandatory).
@@ -813,6 +829,15 @@
       watchBtn.style.color = '#fff';
       watchBtn.textContent = t('btn.watch.stop');
       watchBtn.title = t('btn.watch.stopTitle');
+    } else if (state === 'unfiltered') {
+      // طلب المالك 2026-11-24: حالة «أصلي لوهلة» — الزرّ يعرض العودة.
+      watchBtn.disabled = false;
+      watchBtn.style.opacity = '';
+      watchBtn.style.background = 'rgba(21,19,17,.94)';
+      watchBtn.style.borderColor = T.accent;
+      watchBtn.style.color = '#d8d2cc';
+      watchBtn.textContent = t('btn.watch.return');
+      watchBtn.title = t('btn.watch.returnTitle');
     } else if (state === 'fetching') {
       watchBtn.disabled = true;
       watchBtn.style.opacity = '0.75';
@@ -1014,7 +1039,16 @@
             setProc('done');
             // ج-٣-تحوّل: اكتمال المهمّة لا يوقف الجلسة القائمة — الزرّ يبقى
             // «إيقاف» حتى تُوقف المشاهدة فعلاً (والنقر عليه يوقفها كما هو).
-            if (!WATCH) setWatchBtn('ready');
+            // **طلب المالك 2026-11-24 — الحقن التلقائي**: اكتمال المعالجة ⇒
+            // المشاهدة تبدأ وحدها، لا ضغطاً على «شاهد». علم الطيران (واحد)
+            // يمنع جلسةً مزدوجة من نبضتَي poll المتتاليتين، والجلسة القائمة
+            // لا تُمسّ.
+            if (!WATCH && !autoWatchInFlight) {
+              autoWatchInFlight = true;
+              const p = startWatch();
+              if (p && typeof p.finally === 'function') p.finally(() => { autoWatchInFlight = false; });
+              else autoWatchInFlight = false;
+            } else if (!WATCH) setWatchBtn('ready');
             toast(t('poll.ok'));
           } else {
             resetBar();
@@ -2261,12 +2295,51 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       removeOverlay();
       // فك الكتم (§٢-2): الصوت الأصلي يُسمَع — والحالة تُعطِّل تثبيت الكتم في
       // المعالجات الأربعة (play · volumechange · النبضة · kickAudio).
+      // **ووقف الصوت المعالج صراحةً** (طلب المالك 2026-11-24): مسار الطبقة
+      // القديم كان يأتي من حالة موقوفة أصلاً (video.pause ⇒ حدث pause ⇒
+      // audio.pause) فلم يلزم السطر؛ أما مسار الزرّ الجديد فيأتي والفلتر
+      // يعمل — بلا الوقف هنا يعمل صوتان معاً.
+      try { audio.pause(); } catch { /* gone */ }
       try { video.muted = false; } catch { /* gone */ }
       playMedia(video);
       hlLog(fill(t('log.sw.unfiltered'), { s: (video.currentTime || 0).toFixed(1) }));
       toast(t('watch.unfiltered.on'), 3000);
       trace('sw-unfiltered', '');
+      setWatchBtn('unfiltered');
     };
+    /** طلب المالك 2026-11-24 — **العودة للصوت المعالج** بالضغط الثاني:
+     * موضعٌ مغطى ⇒ التبديل الفوري نفسه الذي تديره النبضة (كتم + إرساء +
+     * إقلاع بلا فرقعة)؛ موضعٌ غير مغطى ⇒ الافتراضي المعتمد (إيقاف المقطع حتى
+     * الجاهزية — النبضة تُدير البقية وتُظهر الطبقة). والجلسة لا تُوقف. */
+    const returnToFiltered = () => {
+      if (!WATCH || w.swState !== 'unfiltered') return;
+      const now = video.currentTime || 0;
+      const covered = bufferedCovers(audio.buffered, now);
+      w.swState = covered ? 'filtered' : 'paused';
+      try { video.muted = true; } catch { /* gone */ }
+      if (covered) {
+        setAudioTime('sw-return', audioPos(), true);
+        removeOverlay();
+        hlLog(fill(t('log.sw.switch'), { s: now.toFixed(1), ms: 0 }));
+        toast(t('watch.filtered.back'), 2500);
+        trace('sw-return', 'covered');
+        if (!video.paused) playMedia(audio);
+      } else {
+        if (!video.paused) { try { video.pause(); } catch { /* gone */ } }
+        hlLog(fill(t('log.sw.pause'), { s: now.toFixed(1) }));
+        trace('sw-return', 'frontier');
+        // النبضة في paused+غير مغطى تختار 'none' فلا تبني الطبقة — تُبنى هنا
+        // مباشرةً (overlayForPosition مستقرّة لا تعيد البناء عند الثبات).
+        overlayForPosition(now);
+      }
+      setWatchBtn('watching');
+    };
+    /** الزرّ أثناء الجلسة (طلب المالك 2026-11-24): تبديل السماع لا إيقاف. */
+    const toggleHear = () => {
+      if (w.swState === 'unfiltered') returnToFiltered();
+      else enterUnfiltered();
+    };
+    w.toggleHear = toggleHear;
     const machineTick = () => {
       try {
         if (!WATCH || !w.firstRun || !inc) return;

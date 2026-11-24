@@ -153,6 +153,9 @@ const CT_ALLOWED = [
   // الآلة (enterUnfiltered ومحور التبديل في machineTick) داخل جسم startWatch.
   { obj: 'video', prop: 'muted', op: '=', rhs: 'false', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // طلب المالك 2026-11-24: العودة للصوت المعالج (returnToFiltered) تعيد
+  // الكتم — موضع سابع للكتم داخل جسم startWatch.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'w.prevMuted', ctx: 'function stopWatch(' },
@@ -941,7 +944,10 @@ ok(`إسنادات audio.playbackRate = ${aWrites.length} وكلها 1 حصرا�
 // ج-٣-تحوّل (0.3.0): موضع سحب سادس — محور تبديل الآلة (`sw-switch`): الإرساء
 // على الموضع المعيَّن بـallowBack=true (الموضع هو المرجع عند التحوّل من صوت
 // أصلي إلى مفلتر، وقد يحتاج تصحيحاً للخلف بجزء من الثانية).
-const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release', 'sw-switch'];
+// طلب المالك 2026-11-24: موضع سابع (`sw-return`) — العودة من «أصلي لوهلة»
+// بالضغط الثاني: الإرساء نفسه (الموضع المرجع) سواء كانت العودة فورية على
+// موضع مغطى أو عند جاهزية الفجوة.
+const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release', 'sw-return', 'sw-switch'];
 const backSitesOf = (text) => {
   const re = /setAudioTime\('([a-z-]+)',[^;]*?(true|false)\)/g;
   const out = [];
@@ -951,7 +957,7 @@ const backSitesOf = (text) => {
 };
 const backOk = (text) => backSitesOf(text).join('|') === [...WANT_BACK].sort().join('|');
 ok(`مواضع السحب للخلف = المواضع المسموحة في §٥ حصراً (${backSitesOf(src).join(' · ')})`, backOk(src));
-ok('ومواضع setAudioTime = 8 كلها بأعلامها المعروفة (٧ القائمة + sw-switch لج-٣-تحوّل)', (src.match(/setAudioTime\(/g) || []).length === 8);
+ok('ومواضع setAudioTime = 9 كلها بأعلامها المعروفة (٧ القائمة + sw-switch لج-٣-تحوّل + sw-return لطلب المالك 2026-11-24)', (src.match(/setAudioTime\(/g) || []).length === 9);
 ok('وpace-release بـallowBack=true حصراً', /setAudioTime\('pace-release', audioPos\(\), true\)/.test(exitB));
 
 // ── القيم المشتقّة المشحونة: قِيست في الملف لا في التعليق ولا في صيغة أُخرى ────────────
@@ -981,7 +987,7 @@ ok('و`expect` و`lead` لا يُعاد إسنادهما بعد تعريفهما
 // أعلام النداء في الملف كلّه: القيمة الحرفية `true`/`false` للوسيط الثالث — لا تعبير.
 const backFlagForms = (src.match(/setAudioTime\('[a-z-]+',[^;]*?(true|false)\)/g) || []).map((s) => s.replace(/\s+/g, ' '));
 ok(`أعلام السماح كلها قيم حرفية true/false (وجد ${backFlagForms.length} نداءً، ولا تعبير محسوب)`,
-  backFlagForms.length === 8 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
+  backFlagForms.length === 9 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
 
 console.log('\n=== ٢٥) اختبارات سلبية للتسريع: كل مُفسَد يجب أن يُسقط حارسه ===');
 const paceMuts = [
@@ -1892,7 +1898,7 @@ const CONST_FALSE_RE = /\bif\s*\(\s*(?:false|0|null|undefined|''|""|!\s*(?:true|
 const constFalseHits = (text) => (stripComments(text).match(CONST_FALSE_RE) || []);
 ok(`لا شرط ثابت كاذب في الملف المشحون: if (false) · if (0) · if (null) · if (undefined) · if (!true) · if ('') (وجد ${constFalseHits(src).length})`,
   constFalseHits(src).length === 0, constFalseHits(src).join(' · '));
-const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swState', 'swTimer', 'swUserPause', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة
+const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف
 const wPropsOf = (text) => {
   const out = new Set();
   const re = /\bw\.([A-Za-z_$][\w$]*)/g;
@@ -2425,6 +2431,39 @@ for (const asset of pageInjected) {
     unitIdx >= 0 && src.slice(Math.max(0, unitIdx - 300), unitIdx).includes('waitForAheadRoom(sb, frontSecs)'));
   const quotaBlock = extractBlock(src, 'async function appendWithQuotaGuard');
   ok('عطل ٢: حارس الامتلاء يقرأ هدف الاقتطاع من quotaTrimTarget', !!quotaBlock && quotaBlock.body.includes('quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS)'));
+}
+
+/* ── طلب المالك 2026-11-24: حقن تلقائي + الزرّ تبديل سماع لا إيقاف ────────
+ * (١) اكتمال المعالجة ⇒ startWatch تلقائياً بعلم طيران واحد (لا جلسة
+ * مزدوجة من نبضتَي poll). (٢) الزرّ أثناء الجلسة = تبديل معالج⇄أصلي لوهلة
+ * لا إيقافاً كاملاً. (٣) enterUnfiltered يوقف الصوت المعالج صراحةً (مسار
+ * الزرّ يأتي والفلتر يعمل — بلا الوقف صوتان معاً). الدوال مغلقة داخل
+ * الجلسة فالفحوص نصّية بأسلوب الحارس مع دوال الحالة. */
+{
+  // نقرة زر المشاهدة تحديداً: مرساة النداء الفريدة (المعالج والوضع لنمطَي
+  // click آخران قبله — فالنافذة النصّية حول toggleHear هي حصراً معالج المشاهدة).
+  const toggleIdx = src.indexOf('WATCH.toggleHear');
+  const handlerWin = toggleIdx >= 0 ? src.slice(Math.max(0, toggleIdx - 500), toggleIdx + 120) : '';
+  ok('طلب ٥: نقرة الزرّ أثناء الجلسة تُنادي toggleHear لا stopWatch',
+    toggleIdx >= 0 && handlerWin.includes("btn.addEventListener('click'") && !handlerWin.includes('stopWatch()'));
+  ok('طلب ٥: علم طيران الحقن التلقائي معلن', src.includes('let autoWatchInFlight = false;'));
+  const pollBlock = extractBlock(src, 'function poll()');
+  ok('طلب ٥: اكتمال poll ⇒ الحقن التلقائي بعلم الطيران بلا جلسة قائمة',
+    !!pollBlock && pollBlock.body.includes('autoWatchInFlight') && pollBlock.body.includes('startWatch()'));
+  const enterBlock = extractBlock(src, 'const enterUnfiltered = () => {');
+  ok('طلب ٥: enterUnfiltered يوقف الصوت المعالج (لا صوتين معاً)',
+    !!enterBlock && enterBlock.body.includes('audio.pause()'));
+  const returnBlock = extractBlock(src, 'const returnToFiltered = () => {');
+  ok('طلب ٥: returnToFiltered يفرّق المغطى (تبديل فوري) من غير المغطى (افتراضي الجاهزية)',
+    !!returnBlock && returnBlock.body.includes("covered ? 'filtered' : 'paused'") &&
+    returnBlock.body.includes('overlayForPosition(now)'));
+  const toggleBlock = extractBlock(src, 'const toggleHear = () => {');
+  ok('طلب ٥: toggleHear يبدّل بالحالة (unfiltered ⇒ عودة، سواه ⇒ أصلي)',
+    !!toggleBlock && toggleBlock.body.includes("w.swState === 'unfiltered'"));
+  // مُفسَد: نمط النقر العتيق (إيقاف الجلسة كاملةً) يجب أن يكون غائباً —
+  // عودته يعني عودَ عطل «الزرّ يوقف» الذي طلبه المالك تغييره.
+  ok('مُفسَد طلب ٥: نمط النقر العتيق (if (WATCH) stopWatch()) غائب',
+    !src.includes('if (WATCH) stopWatch();'));
 }
 
 console.log('');
