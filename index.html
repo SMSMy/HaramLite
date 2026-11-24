@@ -127,7 +127,9 @@
 <span data-i18n="dl_url_title">تحميل من رابط</span>
 </h3>
 <div class="flex gap-2">
-<input class="flex-1 bg-coal-surface border border-border-muted rounded-lg px-3 py-1.5 text-xs text-cream-text placeholder:text-on-surface-variant/40 focus:outline-none focus:border-clay-accent font-mono" id="url-input" placeholder="https://..." type="text"/>
+<!-- بلاغ المالك 2026-11-24: الوقوف على الحقل يعرض روابط سابقة من تعبئة
+     المتصفح التلقائية — autocomplete="off" يوقفها (نمط tg-local-url القائم). -->
+<input autocomplete="off" class="flex-1 bg-coal-surface border border-border-muted rounded-lg px-3 py-1.5 text-xs text-cream-text placeholder:text-on-surface-variant/40 focus:outline-none focus:border-clay-accent font-mono" id="url-input" placeholder="https://..." spellcheck="false" type="text"/>
 <button class="bg-surface-container hover:bg-surface-container-high border border-border-muted hover:border-clay-accent/40 text-cream-text px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors" id="btn-download" type="button">
 <span class="material-symbols-outlined text-xs text-clay-accent" data-icon="download">download</span>
 <span data-i18n="dl_btn">تحميل</span>
