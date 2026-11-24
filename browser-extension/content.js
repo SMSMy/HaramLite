@@ -1369,6 +1369,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   function bufferedEndSecs(sb) {
     try { return sb && sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { return 0; }
   }
+  /** طلب المالك 2026-11-24 (>15 د) — نقية: هل تقدّمت المهمّة الجارية بما
+   * يكفي لإعادة عدّاد الصمت؟ تقدّم حقيقي = رقمٌ يرتفع على مهمّة الصفحة نفسها —
+   * فالتنزيل الكامل لفيديو طويل قد يفوق سقف الصمت قبل أول وحدة/شريحة،
+   * والتجمد (لا وحدة ولا تقدّم) يبقى هو العطل وحده. */
+  function runProgressAdvances(pct, lastPct, sameUrl) {
+    return typeof pct === 'number' && !!sameUrl && pct > lastPct;
+  }
   /** **بوابة الاستهلاك**: تنتظر حتى يتقدّم التشغيل فيتاح مكان أمامي — تحل
    * محل «الإلحاق بلا حدّ» الذي ملأ المخزن الواحد (بلاغ المالك 2026-11-24). */
   async function waitForAheadRoom(sb, frontSecs) {
@@ -1418,12 +1425,23 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       await appendWithQuotaGuard(sb, hexToBytes(first.data), frontSecs);
       if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
       let quiet = 0;
+      let lastRunPct = 0;
       while (!done) {
         const f = await sliceAt(offset);
         total = f.total || 0;
         done = !!f.done;
         if (!f.data.length && !done) {
           if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+          // طلب المالك 2026-11-24 (>15 د): نفس منطق مضخّة الوحدات — مضيّ
+          // تقدّم المهمّة يعيد عدّاد الصمت والتجمد يبقى هو العطل.
+          try {
+            const s = await native({ type: 'status' });
+            const run = (s && s.state && s.state.running) || null;
+            if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+              quiet = 0;
+              lastRunPct = run.pct;
+            }
+          } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
           await sleepMs(FETCH_LIMITS.ms);
           continue;
         }
@@ -1558,6 +1576,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       sb = ms.addSourceBuffer('audio/mpeg');
       try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
       let quiet = 0;
+      let lastRunPct = 0;
       for (let k = startUnit; ; k++) {
         let bytes = null;
         while (bytes === null) {
@@ -1575,6 +1594,17 @@ function keptStretchAround(kept, gapStart, gapEnd) {
             return;
           }
           if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+          // طلب المالك 2026-11-24 (>15 د): التنزيل الكامل قد يفوق سقف الصمت
+          // قبل أول وحدة — مضيّ تقدّم المهمّة نفسها يعيد العدّاد، والتجمد
+          // (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
+          try {
+            const s = await native({ type: 'status' });
+            const run = (s && s.state && s.state.running) || null;
+            if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+              quiet = 0;
+              lastRunPct = run.pct;
+            }
+          } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
           await sleepMs(FETCH_LIMITS.ms);
         }
         await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
@@ -1748,7 +1778,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
     pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
     gateOpen, switchDecide, bufferedCovers, fetchProgressVisible,
-    aheadRoomNeeded, quotaTrimTarget,
+    aheadRoomNeeded, quotaTrimTarget, runProgressAdvances,
     PAGE_SLICE_LEN, SEGMENT_SECS, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
     AHEAD_MAX_SECS, OVERLAY_KEEP_BEHIND_SECS,
     UNIT_SAMPLES, UNIT_SR, UNIT_SECS,

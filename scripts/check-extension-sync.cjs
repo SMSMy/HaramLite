@@ -2466,6 +2466,37 @@ for (const asset of pageInjected) {
     !src.includes('if (WATCH) stopWatch();'));
 }
 
+/* ── طلب المالك 2026-11-24 (>15 د): سقف الصمت لا يقتل تنزيلاً طويلاً ──────
+ * الفيديو الطويل قد يتجاوز خمس دقائق **تنزيلاً** قبل أول وحدة/شريحة — فمضيّ
+ * تقدّم المهمّة نفسها (running.pct يرتفع على مهمّة الصفحة) يعيد عدّاد
+ * الصمت في المضختين، والتجمد (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
+ * القرار نقية تُبنى وتُقاس هنا. */
+{
+  const b = extractBlock(src, 'function runProgressAdvances');
+  ok('طلب ٤: الدالة النقية موجودة', !!b);
+  if (b) {
+    try {
+      const f = new Function(`${b.full} return runProgressAdvances;`)();
+      ok('طلب ٤: pct يرتفع على مهمّة الصفحة ⇒ يعيد العدّاد', f(0.5, 0.3, true) === true);
+      ok('طلب ٤: pct بالقيمة نفسها ⇒ لا إعادة (لا تقدّم)', f(0.5, 0.5, true) === false);
+      ok('طلب ٤: pct يتراجع ⇒ لا إعادة', f(0.3, 0.5, true) === false);
+      ok('طلب ٤: مهمّة صفحة أخرى ⇒ لا إعادة', f(0.9, 0.3, false) === false);
+      ok('طلب ٤: بلا رقم ⇒ لا إعادة', f(undefined, 0.3, true) === false);
+      // مُفسَد: إسقاط شرط الارتفاع (كل رقم يكفي) يجب أن يُسقط.
+      const mutant = new Function(b.full.replace('pct > lastPct', 'pct >= lastPct') + ' return runProgressAdvances;')();
+      ok('مُفسَد طلب ٤: «≥» بدل «>» (التجمد لا يُرصد) ⇒ الحارس يسقط', mutant(0.5, 0.5, true) === true && f(0.5, 0.5, true) === false);
+    } catch (e) {
+      ok('طلب ٤: بناء الدالة', false, String(e));
+    }
+  }
+  const unitsLoop = extractBlock(src, 'for (let k = startUnit; ; k++)');
+  ok('طلب ٤: مضخّة الوحدات تفحص تقدّم المهمّة وتعيد العدّاد',
+    !!unitsLoop && unitsLoop.body.includes('runProgressAdvances') && unitsLoop.body.includes('quiet = 0;\n              lastRunPct = run.pct;'));
+  const growWhile = extractBlock(src, 'let lastRunPct = 0;');
+  ok('طلب ٤: مضخّة الملف النامي تفحص تقدّم المهمّة أيضاً',
+    !!growWhile && growWhile.body.includes('runProgressAdvances'));
+}
+
 console.log('');
 if (failures.length) {
   console.error(`✗ فشل ${failures.length} من ${checks} فحصاً:`);
