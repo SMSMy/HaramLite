@@ -218,6 +218,17 @@ pub fn is_available() -> bool {
     dir_has_runtime(&bin_dir())
 }
 
+/// مالك 2026-11-24/١٢ — نقية (مُختبرة): هل يلزم التنزيل الذاتي عند الإقلاع؟
+/// الشروط الثلاثة معاً: المستخدم طلب CUDA + كرتٌ موجود (وإلا لا ما يُسرَّع) +
+/// المكتبات ناقصة (وإلا لا ما يُنزَّل). الطلبُ وحده لا يكفي والاكتمالُ يلغيه.
+pub(crate) fn startup_install_needed(
+    cuda_requested: bool,
+    gpu_present: bool,
+    runtime_ready: bool,
+) -> bool {
+    cuda_requested && gpu_present && !runtime_ready
+}
+
 // ─────────────────── حالات CUDA صريحة: كشف نقي + قرار + رسالة ───────────────
 //
 // ROADMAP §٧.ب بند ٩: «لكل حالة رسالة واضحة + سقوط إلى CPU (لا فشل صامت ولا خطأ
@@ -401,7 +412,8 @@ impl CudaDiagnosis {
             ),
             CudaState::RuntimeIncomplete => format!(
                 "تعريف NVIDIA موجود لكن مكتبات تشغيل CUDA غير مكتملة في مجلد bin: {} — \
-                 فعّل خيار CUDA في الإعدادات لتنزيلها تلقائياً، وسيُستخدم DirectML ثم CPU الآن",
+                 الخيار مفعّل والتنزيل الذاتي يبدأ عند الإقلاع لتنزيلها تلقائياً، \
+                 وسيُستخدم DirectML ثم CPU في هذه الجلسة",
                 self.gap_detail()
             ),
         }
@@ -578,6 +590,27 @@ pub fn nvidia_gpu_present() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// مالك 2026-11-24/١٢ — باب التنزيل الذاتي عند الإقلاع: الشروط الثلاثة
+    /// معاً حصراً. طلبٌ بلا كرت لا ينزّل (لا ما يُسرَّع)، وطلبٌ مع اكتمال
+    /// لا ينزّل (لا ما يُنزَّل)، والاكتمالُ/الكرت وحدهما لا يفتحان الباب.
+    #[test]
+    fn startup_install_needs_request_and_gpu_and_incomplete_runtime() {
+        assert!(startup_install_needed(true, true, false));
+        assert!(
+            !startup_install_needed(false, true, false),
+            "no request ⇒ no download"
+        );
+        assert!(
+            !startup_install_needed(true, false, false),
+            "no gpu ⇒ no download"
+        );
+        assert!(
+            !startup_install_needed(true, true, true),
+            "complete runtime ⇒ no download"
+        );
+        assert!(!startup_install_needed(false, false, false));
+    }
 
     /// الشفاء الإقلاعي: نسخ من `bin/` لمجلد التنفيذي عند الغياب فقط.
     #[test]

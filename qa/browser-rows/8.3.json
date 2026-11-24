@@ -93,15 +93,15 @@
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "b86ad8b889f3e443c8790804021a6f3b256f06ae8582a72976588061f2c18a1e"
+      "sha256": "1c9908f797e81741f7f1b5edfcf13255f5506de2f3861947f20fb6fc8357e6fc"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "6323ee9bd4f44c8b9fe0769dbbf62b48a6c5ee8bb8b5602cf3851b4c74b36216"
+      "sha256": "cf43e558e83f41f18955b4e44e0a8b2120edaf1784d49e3c9816dc519903bf92"
     },
     {
       "path": "browser-extension/popup.html",
-      "sha256": "052fe73e817b530908b8b70dd91940f24f3678172a76aecaeffaa358ce22fb22"
+      "sha256": "691459d161497b5a6421af822ea81153623085411577e12af0ca737927b96544"
     },
     {
       "path": "scripts/check-browser-rows.mjs",

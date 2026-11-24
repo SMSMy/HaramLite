@@ -1792,6 +1792,46 @@ pub fn run() {
             // (no providers at env level — sessions select their own), BEFORE
             // the watch folder can start processing.
             separator::init_ort_env();
+            // مالك 2026-11-24/١٢ — التنزيل الذاتي الموعود يعمل عند الإقلاع
+            // أيضاً: كان مربوطاً بحدث تغيّر صندوق الإعدادات وحده، فإقلاعٌ
+            // يحمل cuda:true من جلسة سابقة على مجلد bin خالٍ لم ينزّل شيئاً
+            // أبداً (سجل المالك 2026-11-24: «لم تُنزَّل أي من 16 ملفاتها بعد»
+            // في كل جلسة فصل) فسقطت كل الجلسات إلى DirectML. الباب نقية
+            // (`startup_install_needed`: طلب + كرت + ناقص) والخيط والأحداث
+            // (cuda-install / cuda-install-done) هما أمر `install_cuda_runtime`
+            // نفسه — فالواجهة تتابع كما هي.
+            if cuda_runtime::startup_install_needed(
+                loaded.cuda,
+                cuda_runtime::nvidia_gpu_present(),
+                cuda_runtime::is_available(),
+            ) {
+                tracing::info!(
+                    target: "app",
+                    "CUDA مطلوبة والمكتبات ناقصة في bin — التنزيل الذاتي يبدأ عند الإقلاع"
+                );
+                let install_handle = app.handle().clone();
+                let _ = std::thread::Builder::new()
+                    .name("cuda-install-startup".into())
+                    .spawn(move || {
+                        use tauri::Emitter;
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::cuda_runtime::install(&|name, p| {
+                                let _ = install_handle.emit(
+                                    "cuda-install",
+                                    serde_json::json!({ "file": name, "pct": p.clamp(0.0, 1.0) }),
+                                );
+                            })
+                        }));
+                        let res = match res {
+                            Ok(r) => r,
+                            Err(_) => Err("عطل داخلي غير متوقع أثناء التنزيل".to_string()),
+                        };
+                        let _ = install_handle.emit(
+                            "cuda-install-done",
+                            serde_json::json!({ "ok": res.is_ok(), "error": res.err().unwrap_or_default() }),
+                        );
+                    });
+            }
             // م١: سقف فتحات الفصل قبل أن تبدأ أي مهمّة (خدمة المراقبة أو غيرها)،
             // وإلا عملت المهامّ الأولى بسقف الذاكرة الافتراضي لا بسقف المستخدم.
             slots::set_limit(loaded.max_concurrent_jobs);
