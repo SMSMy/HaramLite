@@ -272,6 +272,17 @@ fn dirs_home() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+/// مالك 2026-11-24/١٤ — نقية (مُختبرة): هل هذا panic تفكيكٍ حميد من tao؟
+/// التوقيع النصّي حصري لموضعها في tao (`runner.rs: cannot move state from
+/// Destroyed`) — يحدث أثناء إتلاف النوافذ عند الإغلاق/القتل بعد أن بدأ
+/// التفكيك، والتطبيق كان سينتهي في الحالتين. قِيس مرتين في جلستك
+/// (haramlite-crash.log 00:15 و03:15) بلا أثر عمل ضائع. السطر يبقى في
+/// السجل تحذيراً مسمّى، لكنه **لا يُكتب في ملف الانهيار** فلا يدّعي عطلاً
+/// لأمرٍ حميد، والمنادي (catch_unwind في `run`) يُخرج نظيفاً عليه.
+pub(crate) fn is_benign_teardown_panic(payload: &str) -> bool {
+    payload == "cannot move state from Destroyed"
+}
+
 fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -285,6 +296,18 @@ fn install_panic_hook() {
             .map(|s| s.to_string())
             .or_else(|| info.payload().downcast_ref::<String>().cloned())
             .unwrap_or_else(|| "Box<dyn Any> panic".into());
+
+        // مالك 2026-11-24/١٤: panic التفكيك الحميد (tao) يُسجَّل تحذيراً
+        // مسمّى ولا يصل ملف الانهيار — فلا يدّعي عطلاً لأمرٍ حميد، والمنادي
+        // في `run` يخرج نظيفاً عليه. بقية الpanics بمسار اليوم بالحرف.
+        if is_benign_teardown_panic(&payload) {
+            tracing::warn!(
+                target = "panic",
+                "panic تفكيك حميد من tao أثناء إتلاف النوافذ ({location}) — إخراج نظيف، لا ملف انهيار"
+            );
+            default_hook(info);
+            return;
+        }
 
         tracing::error!(
             target = "panic",
@@ -339,6 +362,19 @@ pub fn push_line(level: &str, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// مالك 2026-11-24/١٤ — مصنِّف التفكيك الحميد: توقيع tao النصّي حصري
+    /// (الرسالة نفسها لا تُصدرها بقية الpanics)، فالحميد يستثنى من ملف
+    /// الانهيار وأي نصّ آخر يبقى بمسار اليوم بالحرف.
+    #[test]
+    fn only_the_tao_teardown_signature_is_benign() {
+        assert!(is_benign_teardown_panic("cannot move state from Destroyed"));
+        assert!(!is_benign_teardown_panic("Box<dyn Any> panic"));
+        assert!(!is_benign_teardown_panic(""));
+        assert!(!is_benign_teardown_panic(
+            "cannot move state from Destroyed-ish"
+        ));
+    }
 
     /// Crash forensics: the panic hook must write a SYNCHRONOUS line to
     /// haramlite-crash.log that survives process death (the non_blocking

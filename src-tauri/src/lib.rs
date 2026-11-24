@@ -1680,7 +1680,7 @@ pub fn run() {
     let show_rx = take_single_instance();
     set_explicit_aumid();
     let shared_settings = Arc::new(Mutex::new(settings::Settings::default()));
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -1940,13 +1940,40 @@ pub fn run() {
             install_cuda_runtime
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, event| {
+        .expect("error while building tauri application");
+    // مالك 2026-11-24/١٤: panic التفكيك الحميد من tao (cannot move state from
+    // Destroyed — رسالة متأخرة على حلقة مُتلفة أثناء إتلاف النوافذ عند
+    // الخروج/القتل، قِيس مرتين في crash.log) لا يجعل الخروجَ تعطلاً: يُمسك
+    // هنا ويُخرَج نظيفاً وعلامة الانهيار تُصافى (كما يفعل الخروج السليم) —
+    // وبقية الpanics تُستأنف كسلوك اليوم، وسجل الانهيار كتبه الخطاف أصلاً
+    // (الحميد استُثني فيه بمصنِّف النقية في logging.rs).
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 // graceful shutdown → next boot must NOT see the marker
                 clear_crash_marker();
             }
         });
+    }));
+    match run_result {
+        Ok(()) => {}
+        Err(payload) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
+                .unwrap_or("");
+            if logging::is_benign_teardown_panic(text) {
+                tracing::info!(
+                    target: "app",
+                    "خروج نظيف على panic تفكيك tao — علامة الانهيار تُصافى"
+                );
+                clear_crash_marker();
+                return;
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
 }
 
 #[cfg(test)]
