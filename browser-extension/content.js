@@ -1663,10 +1663,20 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
 
   /* سطح قياس حارس الدفعة ب (jsdom): أسماء مساحة محدودة لا واجهة مستخدم. */
+  /** بلاغ المالك 2026-11-24 (عطل «المؤشر جارٍ الجلب لا يتوقف») — نقية
+   * (ضابط sync): هل يُعرض تقدّمُ الجلب على الزرّ؟ المضخّة تُبلّغ التقدّم
+   * طوال عملها، والجلسة تبدأ وتضبط الزرّ «⏸ إيقاف» بينما المضخّة ما تزال
+   * تلحق الوحدات — بلا هذه البوابة كان النداء التالي يعيد كتابة الزرّ
+   * «جارٍ الجلب… X%» فوق حالته الصحيحة فيبدو عالقاً حتى انتهاء المعالجة.
+   * فالتقدّم يُعرض في حالة الجلب وحدها، وسواه لا يُمسّ. */
+  function fetchProgressVisible(view) {
+    return view === 'fetching';
+  }
+
   window.__hlIncremental = {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
     pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
-    gateOpen, switchDecide, bufferedCovers,
+    gateOpen, switchDecide, bufferedCovers, fetchProgressVisible,
     PAGE_SLICE_LEN, SEGMENT_SECS, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
     UNIT_SAMPLES, UNIT_SR, UNIT_SECS,
   };
@@ -1715,6 +1725,11 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // يجد المرجع null فينحصر في السجل والتوست ولا يلمس الجلسة (لا TDZ).
     let sessionRef = null;
     const onProg = (p) => {
+      // بلاغ المالك 2026-11-24: الجلسة تضبط الزرّ «⏸ إيقاف» (setWatchBtn('watching'))
+      // بينما المضخّة ما تزال تلحق الوحدات فتنداء onProg — بلا بوابة الحالة
+      // كان النداء يعيد كتابة النصّ «جارٍ الجلب… X%» فوق حالته فيبدو الزرّ
+      // عالقاً بالجلب حتى انتهاء المعالجة. التقدّم في حالة الجلب وحدها.
+      if (!fetchProgressVisible(WATCH_VIEW)) return;
       if (watchBtn) watchBtn.textContent = fill(t('btn.watch.fetchingPct'), { pct: Math.round(p * 100) });
     };
     try {

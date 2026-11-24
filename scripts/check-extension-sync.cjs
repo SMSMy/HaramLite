@@ -2351,6 +2351,38 @@ for (const asset of pageInjected) {
   ok(`مُفسَد ج-١: حذف web_accessible_resources من المانيفست ⇒ الحارس يسقط (سقط: ${fell.length})`, pageInjected.length > 0 && fell.length === pageInjected.length);
 }
 
+/* ── بلاغ المالك 2026-11-24 (عطل «المؤشر جارٍ الجلب لا يتوقف») ─────────────
+ * المضخّة تُبلّغ التقدّم (onProg) طوال عملها، والجلسة تبدأ وتضبط الزرّ
+ * «⏸ إيقاف» (WATCH_VIEW='watching') بينما المضخّة ما تزال تلحق الوحدات —
+ * بلا بوابة الحالة كان النداء التالي يعيد كتابة الزرّ «جارٍ الجلب… X%»
+ * فوق حالته فيبدو عالقاً حتى انتهاء المعالجة. البوابة نقية تُقاس هنا. */
+{
+  const b = extractBlock(src, 'function fetchProgressVisible');
+  if (!b) {
+    ok('عطل ١: دالة fetchProgressVisible موجودة', false, 'الدالة غائبة عن المشحون');
+  } else {
+    try {
+      const f = new Function(`${b.full} return fetchProgressVisible;`)();
+      ok('عطل ١: fetching ⇒ التقدّم يُعرض', f('fetching') === true);
+      for (const v of ['watching', 'ready', 'disabled']) {
+        ok(`عطل ١: ${v} ⇒ التقدّم لا يُكتب فوق حالته`, f(v) === false);
+      }
+      // مُفسَد: النسخة العتيقة «التقدّم دائماً» يجب أن تُسقط.
+      const always = new Function(b.full.replace("view === 'fetching'", 'true') + ' return fetchProgressVisible;')();
+      ok('مُفسَد عطل ١: «التقدّم دائماً» يُسقط الحارس', always('watching') === true && f('watching') === false);
+    } catch (e) {
+      ok('عطل ١: بناء الدالة النقية', false, String(e));
+    }
+  }
+  // الأسلاك: onProg يمرّ بالبوابة قبل كتابة النصّ (نصّياً — الدالة مغلقة داخل
+  // startWatch فلا تُبنى وحدها، وهو أسلوب الحارس مع دوال الحالة).
+  const onProgBlock = extractBlock(src, 'const onProg = (p) =>');
+  ok('عطل ١: onProg يمرّ ببوابة fetchProgressVisible(WATCH_VIEW) قبل الكتابة',
+    !!onProgBlock && onProgBlock.body.includes('fetchProgressVisible(WATCH_VIEW)') &&
+    onProgBlock.body.indexOf('fetchProgressVisible(WATCH_VIEW)') < onProgBlock.body.indexOf('textContent'));
+  ok('عطل ١: onProg يعود مبكراً على البوابة', !!onProgBlock && /return;/.test(onProgBlock.body));
+}
+
 console.log('');
 if (failures.length) {
   console.error(`✗ فشل ${failures.length} من ${checks} فحصاً:`);
