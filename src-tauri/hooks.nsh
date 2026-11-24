@@ -25,3 +25,33 @@
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HaramLite"
   DetailPrint "HaramLite: startup entry removed"
 !macroend
+
+; مالك 2026-11-24/١٣ (الجزء الحي المقيس): سباقُ الإزالة — كرومُ يعيد إشعال
+; مضيف الإضافة أثناء حذف الملفات (فحص القالب بالاسم يقتل مرة وينام 500ms
+; فتعيد الإضافةُ الاتصال خلالها فيقفل الملف ويُفشل المزيل صامتاً فيعلن
+; التثبيتُ القادم "Unable to uninstall!"). العلاج البنيوي في مقطع الإزالة
+; نفسه: **عزل الإضافة أولاً** (حذف مانيفست المضيف ومفاتيحه الأربعة فلا
+; يستطيع أي متصفح إشعال المضيف جديد) ثم قتلٌ بثلاث جولات بفواصل تكسر
+; أي إشعال متبقٍّ — والانقطاع هنا مقصود (المستخدم يزيل التطبيق).
+!macro NSIS_HOOK_PREUNINSTALL
+  DetailPrint "HaramLite: عزل الإضافة قبل الإزالة (لا إشعال جديد للمضيف)..."
+  DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.harammute.haramlite"
+  DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\com.harammute.haramlite"
+  DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.harammute.haramlite"
+  DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.harammute.haramlite"
+  Delete "$LOCALAPPDATA\com.harammute.haramlite\native-host\com.harammute.haramlite.json"
+  DetailPrint "HaramLite: إغلاق النسخ العاملة (ثلاث جولات ضد إعادة الإشعال)..."
+  StrCpy $R9 0
+hl_uninstall_kill_round:
+  nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+  Pop $R0
+  ${If} $R0 = 0
+    nsis_tauri_utils::KillProcessCurrentUser "${MAINBINARYNAME}.exe"
+    Pop $R0
+    Sleep 1500
+    IntOp $R9 $R9 + 1
+    ${If} $R9 < 3
+      Goto hl_uninstall_kill_round
+    ${EndIf}
+  ${EndIf}
+!macroend
