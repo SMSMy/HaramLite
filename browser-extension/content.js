@@ -1258,6 +1258,11 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   const SEGMENT_SECS = 300;            // قرار المالك: مقاطع خمس دقائق
   const OVERLAY_AHEAD_SECS = 2;        // هامش «لم يصل هنا بعد» قبل الحدّ المخدوم
   const OVERLAY_KEEP_BEHIND_SECS = 30; // هامش حذف الأمام عند امتلاء مخزن MSE
+  // بلاغ المالك 2026-11-24 (عطل «appendBuffer: SourceBuffer is full» على >5 د):
+  // الإلحاق الأمامي **غير المحدود** يملأ المخزن الواحد بينما الصوت لم يبدأ
+  // (لا موضع تشغيل يُفرَّغ خلفه، فلا مكان لكروم أن يحرره) — فالإلحاق محدود
+  // الأمام بمعلَم، والانتظار على الاستهلاك لا على الحجم.
+  const AHEAD_MAX_SECS = 90;           // سقف الإلحاق أمام موضع التشغيل
   const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
   const onceEvent = (el, ev) => new Promise((resolve) => el.addEventListener(ev, resolve, { once: true }));
 
@@ -1310,6 +1315,34 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     return collectToBlob(await sliceAt(0), onProg);
   }
 
+  /** نقية (ضابط sync): هل يلزم الانتظار قبل إلحاق المزيد؟ نهاية المخزن
+   * تبتعد عن موضع التشغيل أكثر من السقف المعلن ⇒ انتظر استهلاكاً حقيقياً
+   * (بلاغ المالك 2026-11-24 — امتلاء المخزن الواحد على >5 د). */
+  function aheadRoomNeeded(endSecs, playSecs, maxAhead) {
+    return (endSecs || 0) - (playSecs || 0) > maxAhead;
+  }
+  /** نقية: هدف الاقتطاع عند الامتلاء — خلف التشغيل بهامش **يُمرَّر نقياً**
+   * (لا ثابت وحدة: الدالة تُبنى وحدها في الحارس)، **ولا هدم لما لم يُسمع
+   * بعد من البداية** (play ≤ الهامش ⇒ صفر: حذف الأمام حين لا موضع تشغيل
+   * كان يدمّر الصوت الذي سيبدأ منه المستخدم). */
+  function quotaTrimTarget(playSecs, endSecs, keepBehind) {
+    // الهامش **صريح أو لا اقتطاع**: هامش غائب لا يُقرأ صفراً (صفر يعني
+    // الاقتطاع عند موضع التشغيل نفسه — سقوط خطر) بل يعني «لا قرار».
+    if (keepBehind === null || keepBehind === undefined) return 0;
+    const cut = (playSecs || 0) - keepBehind;
+    return (cut > 0 && cut < (endSecs || 0)) ? cut : 0;
+  }
+  function bufferedEndSecs(sb) {
+    try { return sb && sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { return 0; }
+  }
+  /** **بوابة الاستهلاك**: تنتظر حتى يتقدّم التشغيل فيتاح مكان أمامي — تحل
+   * محل «الإلحاق بلا حدّ» الذي ملأ المخزن الواحد (بلاغ المالك 2026-11-24). */
+  async function waitForAheadRoom(sb, frontSecs) {
+    while (sb && aheadRoomNeeded(bufferedEndSecs(sb), frontSecs(), AHEAD_MAX_SECS)) {
+      await sleepMs(FETCH_LIMITS.ms);
+    }
+  }
+
   /** **إلحاق واحد بحارس الامتلاء**: `QuotaExceededError` ⇒ حذف
    * `[0, التشغيل − الهامش]` ثم إعادة إلحاق واحدة — ما عدا ذلك يُرمى. */
   async function appendWithQuotaGuard(sb, bytes, frontSecs) {
@@ -1320,8 +1353,10 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (!e || e.name !== 'QuotaExceededError') throw e;
       let end = 0;
       try { end = sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { /* gone */ }
-      const cutTo = Math.max(0, (frontSecs() || 0) - OVERLAY_KEEP_BEHIND_SECS);
-      if (cutTo > 0 && cutTo < end) {
+      // هدف الاقتطاع نقية (ضابط sync): خلف التشغيل بهامش معلن، ولا اقتطاع
+      // حين لا موضع تشغيل — وإلا أعاد الإلحاق الرمي نفسه (بلاغ المالك).
+      const cutTo = quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS);
+      if (cutTo > 0) {
         try { sb.remove(0, cutTo); } catch { /* gone */ }
         if (sb.updating) await onceEvent(sb, 'updateend');
       }
@@ -1359,6 +1394,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           continue;
         }
         quiet = 0;
+        await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
         await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs);
         offset = f.offset + f.data.length / 2;
         if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
@@ -1507,6 +1543,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
           await sleepMs(FETCH_LIMITS.ms);
         }
+        await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
         await appendUnit(k, bytes);
         marchK = k + 1;
         quiet = 0;
@@ -1677,7 +1714,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
     pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
     gateOpen, switchDecide, bufferedCovers, fetchProgressVisible,
+    aheadRoomNeeded, quotaTrimTarget,
     PAGE_SLICE_LEN, SEGMENT_SECS, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
+    AHEAD_MAX_SECS, OVERLAY_KEEP_BEHIND_SECS,
     UNIT_SAMPLES, UNIT_SR, UNIT_SECS,
   };
 

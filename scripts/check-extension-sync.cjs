@@ -2383,6 +2383,50 @@ for (const asset of pageInjected) {
   ok('عطل ١: onProg يعود مبكراً على البوابة', !!onProgBlock && /return;/.test(onProgBlock.body));
 }
 
+/* ── بلاغ المالك 2026-11-24 (عطل «appendBuffer: SourceBuffer is full» >5 د) ─
+ * الإلحاق الأمامي غير المحدود يملأ المخزن الواحد بينما الصوت لم يبدأ (لا
+ * موضع تشغيل يُفرَّغ خلفه) ⇒ الخطأ الحرفي الذي رآه المالك. العلاج: إلحاق
+ * محدود الأمام (انتظار على الاستهلاك) + هدف اقتطاع نقية لا يهدم ما لم
+ * يُسمع بعد من البداية. الدالتان نقيّتان تُبنىان وتُقاسان هنا. */
+{
+  const need = extractBlock(src, 'function aheadRoomNeeded');
+  const trim = extractBlock(src, 'function quotaTrimTarget');
+  ok('عطل ٢: الدالتان النقيّتان موجودتان', !!need && !!trim);
+  if (need && trim) {
+    try {
+      const fNeed = new Function(`${need.full} return aheadRoomNeeded;`)();
+      ok('عطل ٢: 100 أمام موضع 0 وسقف 90 ⇒ انتظار', fNeed(100, 0, 90) === true);
+      ok('عطل ٢: 80 أمام 0 وسقف 90 ⇒ إلحاق', fNeed(80, 0, 90) === false);
+      ok('عطل ٢: 240 أمام 150 (فارق 50) ⇒ إلحاق', fNeed(240, 150, 90) === false);
+      ok('عطل ٢: 250 أمام 150 (فارق 100) ⇒ انتظار', fNeed(250, 150, 90) === true);
+      ok('عطل ٢: قيم غائبة (null/undefined) ⇒ لا انتظار', fNeed(null, null, 90) === false);
+      // مُفسَد: سقف مُهمل («انتظر دائماً») يجب أن يُسقط.
+      const mutant = new Function(need.full.replace('> maxAhead', '> 0') + ' return aheadRoomNeeded;')();
+      ok('مُفسَد عطل ٢: سقف مهمل (فارق 0) ⇒ الحارس يسقط', mutant(240, 150, 90) === true && fNeed(240, 150, 90) === false);
+
+      const fTrim = new Function(`${trim.full} return quotaTrimTarget;`)();
+      ok('عطل ٢: تشغيل 200 ونهاية 300 وهامش 30 ⇒ اقتطاع حتى 170', fTrim(200, 300, 30) === 170);
+      ok('عطل ٢: تشغيل 20 (≤ الهامش) ⇒ صفر — لا هدم لما لم يُسمع', fTrim(20, 300, 30) === 0);
+      ok('عطل ٢: لا موضع تشغيل (0) ⇒ صفر', fTrim(0, 300, 30) === 0);
+      ok('عطل ٢: الاقتطاع يتجاوز النهاية ⇒ صفر', fTrim(400, 300, 30) === 0);
+      ok('عطل ٢: هامش غائب ⇒ صفر (لا اقتطاع بلا معلَم)', fTrim(200, 300, null) === 0);
+    } catch (e) {
+      ok('عطل ٢: بناء الدالتين', false, String(e));
+    }
+  }
+  // الأسلاك: المضختان تنتظران بوابة الاستهلاك قبل الإلحاق (نافذة نصّية قبل
+  // نداء الإلحاق — التعليمة ليست كتلة بأقواس فيُعذَر استخراجها)، وحارس
+  // الامتلاء يقرأ هدف الاقتطاع من الدالة النقية بالهامش الممرَّر.
+  const growIdx = src.indexOf('await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs)');
+  ok('عطل ٢: مضخّة الملف النامي تنتظر aheadRoom قبل الإلحاق',
+    growIdx >= 0 && src.slice(Math.max(0, growIdx - 300), growIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+  const unitIdx = src.indexOf('await appendUnit(k, bytes)');
+  ok('عطل ٢: مضخّة الوحدات تنتظر aheadRoom قبل الإلحاق',
+    unitIdx >= 0 && src.slice(Math.max(0, unitIdx - 300), unitIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+  const quotaBlock = extractBlock(src, 'async function appendWithQuotaGuard');
+  ok('عطل ٢: حارس الامتلاء يقرأ هدف الاقتطاع من quotaTrimTarget', !!quotaBlock && quotaBlock.body.includes('quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS)'));
+}
+
 console.log('');
 if (failures.length) {
   console.error(`✗ فشل ${failures.length} من ${checks} فحصاً:`);
