@@ -13,6 +13,7 @@
     "desktop_windows",
     "download",
     "expand_less",
+    "expand_more",
     "extension",
     "folder_managed",
     "folder_open",
@@ -39,6 +40,6 @@
     "upload_file",
     "warning"
   ],
-  "output_bytes": 12072,
-  "output_sha256": "5988dc221de2249b12f61524c1f8525714743c0636f54cbaf02c1b95afedc8bf"
+  "output_bytes": 12136,
+  "output_sha256": "83ab50359b73a208d44bcb1a4b6fe4874fc737a64a3ed9b95dfa02cc37363060"
 }

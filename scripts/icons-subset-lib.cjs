@@ -52,6 +52,25 @@ function extractUsedIcons(repoRoot) {
     for (const m of text.matchAll(/material-symbols-outlined[^>`]*?>([a-z0-9_]+)[<`]/g)) {
       if (ICON_RE.test(m[1])) names.add(m[1]);
     }
+    // ③ الأسماء الديناميكية المُسنَدة عبر `textContent` (بلاغ المالك
+    // 2026-11-24 — «expand_more» خام): إسنادٌ حرفي مباشر
+    // (`el.textContent = 'name'`) أو شرطٌ ثلاثي يختار بين اسمين
+    // (`cond ? 'x' : 'y'`). **النمط مثبَّت على موضع الإسناد نفسه** — أول
+    // مسودة كانت تمسك كل اقتباس في سطر textContent فأمسكت 61 اسماً وهمياً
+    // (مفاتيح i18n وأرقاماً — قياس فعلي) فسقط التحقّق؛ المسندُ فقط هو ما
+    // يختار اسم أيقونة. وكل اسم مُمسوك يُتحقق لاحقاً أنّه يحلّ إلى حرف
+    // في الخط (فحص الحارس) فالوهمي يسقط صريحاً لا صامتاً.
+    for (const line of text.split('\n')) {
+      if (!line.includes('textContent')) continue;
+      const ternary = line.match(/textContent\s*=\s*[^;]*?'([a-z0-9_]+)'\s*:\s*'([a-z0-9_]+)'/);
+      if (ternary) {
+        if (ICON_RE.test(ternary[1])) names.add(ternary[1]);
+        if (ICON_RE.test(ternary[2])) names.add(ternary[2]);
+        continue;
+      }
+      const direct = line.match(/textContent\s*=\s*'([a-z0-9_]+)'/);
+      if (direct && ICON_RE.test(direct[1])) names.add(direct[1]);
+    }
   }
   return [...names].sort();
 }
