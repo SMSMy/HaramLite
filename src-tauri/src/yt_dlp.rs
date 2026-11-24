@@ -1387,7 +1387,7 @@ pub fn download_media(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     source: Source,
 ) -> Result<PathBuf, YtError> {
-    download_media_inner(url, out_dir, progress, cancel, false, source)
+    download_media_inner(url, out_dir, progress, cancel, false, source, None)
 }
 
 /// Watch-temp download: audio only (`ba/b`, small + fast) for in-page
@@ -1399,7 +1399,23 @@ pub fn download_audio(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     source: Source,
 ) -> Result<PathBuf, YtError> {
-    download_media_inner(url, out_dir, progress, cancel, true, source)
+    download_media_inner(url, out_dir, progress, cancel, true, source, None)
+}
+
+/// تنزيل **مدخل واحد** من قائمة تشغيل (طلب المالك 2026-11-24/٩): نفس خطّ
+/// الرابط بالحرف (خانة آمنة بمعرّف، تحقق الحاوية، إلغاء قابل، إعادة عابرة
+/// واحدة) مع `--playlist-items i` و`--yes-playlist` — فكلُّ مدخلٍ يمرّ
+/// بكل ضمانات الرابط الواحد ويُتتبَّع كمصدر مؤقت (يُحذف بعد نجاح معالجته
+/// بقاعدة `remember_downloaded` القائمة).
+pub fn download_playlist_item(
+    url: &str,
+    index: u32,
+    out_dir: &Path,
+    progress: &dyn Fn(f32) -> bool,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: Source,
+) -> Result<PathBuf, YtError> {
+    download_media_inner(url, out_dir, progress, cancel, false, source, Some(index))
 }
 
 /// Pure format selector (unit-tested): temp listens take audio only.
@@ -1409,6 +1425,115 @@ pub fn format_selector(audio_only: bool) -> &'static str {
     } else {
         "bv*+ba/b"
     }
+}
+
+/// أعلام اختيار المدخل — **نقية (مُختبرة)**: رابطٌ واحد ⇒ `--no-playlist`
+/// كما هو حرفياً؛ مدخل قائمة ⇒ `--yes-playlist` + `--playlist-items i`
+/// (طلب المالك 2026-11-24/٩ — تحميل قائمة التشغيل كاملة بمداخلاتها).
+/// فتُستخدم في استطلاع البيانات الوصفية **و**في أمر التنزيل معاً كي يطابق
+/// المُستطلَعُ المُنزَّلَ (استطلاعٌ بلا هذه الأعلام على رابط قائمة يعيد
+/// أول مدخل دوماً فتُنزَّل وحدةً واحدة بخانة معرّف خاطئ).
+fn playlist_item_flags(item: Option<u32>) -> Vec<String> {
+    match item {
+        Some(i) => vec![
+            "--yes-playlist".to_string(),
+            "--playlist-items".to_string(),
+            i.to_string(),
+        ],
+        None => vec!["--no-playlist".to_string()],
+    }
+}
+
+/// مدخل قائمة تشغيل (معرّف + عنوان للعرض) — نتيجة listing المسطّح.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub title: String,
+}
+
+/// **محلّل listing المسطّح — نقية (مُختبرة)**: كل سطر مدخل بصيغة
+/// `id\ttitle` (فاصل `splitn(2)` فالعنوان بحرف جدولة لا يقتل البقية)،
+/// وسطر بلا فاصل = معرّف وحده (العنوان = المعرّف)، والأسطر الفارغة
+/// تُتخطَّى، والمعرّف الغريب (ليس `[A-Za-z0-9_-]+` — عقدُ `fetch_meta`
+/// نفسه) **يُتخطى لا يُفشِل**: سطر غريب واحد لا يقتل قائمة سليمة.
+pub(crate) fn parse_flat_playlist(stdout: &str) -> Vec<PlaylistEntry> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (id, title) = match line.split_once('\t') {
+            Some((id, title)) => (id.trim(), title.trim()),
+            None => (line, line),
+        };
+        let valid = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !valid {
+            continue;
+        }
+        out.push(PlaylistEntry {
+            id: id.to_string(),
+            title: if title.is_empty() {
+                id.to_string()
+            } else {
+                title.to_string()
+            },
+        });
+    }
+    out
+}
+
+/// سردُ إدخالات قائمة التشغيل **بلا تنزيل أي بايت وسائط** (طلب المالك
+/// 2026-11-24/٩): `--flat-playlist --print "id\ttitle"` — استطلاع سريع
+/// (~ثوانٍ) يُغذّي نافذة التأكيد بالعدّ، وقابل للقتل مثل بقية الاستطلاعات.
+/// وسياسة الرابط تتبع المصدر ([`validate_download_url`]) كالتنزيل نفسه.
+pub fn playlist_listing(
+    url: &str,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: Source,
+) -> Result<Vec<PlaylistEntry>, YtError> {
+    validate_download_url(url, source).map_err(YtError::Rejected)?;
+    let exe = resolve_ytdlp().ok_or(YtError::NotFound)?;
+    let token = crate::proc::CancelToken::from_flag(cancel.clone());
+    let out = crate::proc::run_cancellable_with_cap(
+        &exe,
+        &[("PYTHONIOENCODING", "utf-8")],
+        &[
+            "--flat-playlist",
+            "--print",
+            "%(id)s\t%(title)s",
+            "--socket-timeout",
+            "20",
+            url,
+        ],
+        Some(&token),
+        META_CAP,
+    )
+    .map_err(|e| {
+        if e == crate::proc::CANCELLED {
+            YtError::Process(e)
+        } else {
+            YtError::Net(e)
+        }
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let start = lines.len().saturating_sub(5);
+        return Err(YtError::Net(format!(
+            "تعذّر سرد قائمة التشغيل: {}",
+            lines[start..].join(" | ")
+        )));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let entries = parse_flat_playlist(&text);
+    if entries.is_empty() {
+        return Err(YtError::Net("قائمة التشغيل فارغة أو غير معروفة".into()));
+    }
+    Ok(entries)
 }
 
 /// How long a download may go without a single stdout line before it is
@@ -1466,21 +1591,31 @@ fn fetch_meta(
     exe: &Path,
     url: &str,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    playlist_item: Option<u32>,
 ) -> Result<VideoMeta, YtError> {
     let token = crate::proc::CancelToken::from_flag(cancel.clone());
+    // أعلام المدخل نفسها هنا (نقية مشتركة): استطلاعُ رابط قائمة بلا
+    // `--playlist-items i` كان يعيد بيانات أول مدخل دوماً.
+    let item_flags = playlist_item_flags(playlist_item);
+    let mut args: Vec<String> = item_flags
+        .iter()
+        .map(|s| s.as_str())
+        .chain([
+            "--skip-download",
+            "--socket-timeout",
+            "20",
+            "--dump-single-json",
+        ])
+        .map(|s| s.to_string())
+        .collect();
+    args.push(url.to_string());
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let out = crate::proc::run_cancellable_with_cap(
         exe,
         // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
         // console codepage (cp1256 on this machine) — keeps logs exact.
         &[("PYTHONIOENCODING", "utf-8")],
-        &[
-            "--no-playlist",
-            "--skip-download",
-            "--socket-timeout",
-            "20",
-            "--dump-single-json",
-            url,
-        ],
+        &arg_refs,
         Some(&token),
         META_CAP,
     )
@@ -1863,6 +1998,7 @@ fn download_media_inner(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     audio_only: bool,
     source: Source,
+    playlist_item: Option<u32>,
 ) -> Result<PathBuf, YtError> {
     use std::sync::atomic::Ordering;
     // و-٨: رفض الرابط قبل أي اتصال، برسالته العربية كما هي (بلا غلاف
@@ -1916,7 +2052,7 @@ fn download_media_inner(
     tracing::info!(target: "ytdlp", "download start: {}", url);
 
     // 1) metadata first: no id → no safe slot → fail loudly before downloading.
-    let meta = fetch_meta(&exe, url, cancel)?;
+    let meta = fetch_meta(&exe, url, cancel, playlist_item)?;
 
     // 2) fast paths with zero network beyond metadata: a usable slot from an
     // earlier run, or a legacy title-named file from the pre-slot era.
@@ -1955,35 +2091,41 @@ fn download_media_inner(
         let mut cmd = make_cmd(&exe);
         // NOTE: no `--windows-filenames` and no title in `-o` anymore — the slot
         // is id-safe by construction, so yt-dlp's sanitizer has nothing to mangle.
-        let args: Vec<String> = vec![
-            "--newline".into(),
-            // **`--no-quiet` ليس تزييناً — وهو عطل مقيس (م٣/إصلاح٢)**:
-            // `--print` في yt-dlp **يعني `--quiet`**، فكان stdout فارغاً تماماً
-            // طوال التنزيل. قِيس على هذه الآلة بنفس الأمر ونفس الرابط ونفس المدة
-            // (٤٥ ث): **٠ سطراً** بالأمر الإنتاجي مقابل **٢٥٨ سطراً** بـ`--no-quiet`،
-            // ومنها ١٩٨ سطر `[download]  x%` في ٤٠ ث. وأثره ثلاثة:
-            //   (أ) رسالة الحالة تبقى «📥 جارٍ التنزيل… 0%» **طوال التنزيل** (وهو
-            //       بعينه ما رصده المدقّق)، والواجهة لا يصلها `dl-progress`؛
-            //   (ب) فرع الإلغاء داخل قراءة التقدّم (`if !progress(p)`) لا يُنفَّذ أبداً؛
-            //   (ج) حارس الجمود يقيس «آخر مخرج» ⇒ لا يرى مخرجاً **إطلاقاً** فيقتل
-            //       تنزيلاً سليماً بعد `STALL_SECS` (١٥ دقيقة) كجمود كاذب —
-            //       وذيل الفشل الذي من أجله أُضيف `--print` يصير فارغاً أيضاً.
-            "--no-quiet".into(),
-            "--no-playlist".into(),
-            "-f".into(),
-            format_selector(audio_only).into(),
-            "--merge-output-format".into(),
-            "mp4".into(),
-            "--socket-timeout".into(),
-            "20".into(),
-            "-o".into(),
-            tmpl.to_string_lossy().into_owned(),
-            // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
-            // the failure tail, never trusted for identification).
-            "--print".into(),
-            "after_move:HARAMLITE_OUT:%(filepath)s".into(),
-            url.to_string(),
-        ];
+        let args: Vec<String> = {
+            let mut a: Vec<String> = vec![
+                "--newline".into(),
+                // **`--no-quiet` ليس تزييناً — وهو عطل مقيس (م٣/إصلاح٢)**:
+                // `--print` في yt-dlp **يعني `--quiet`**، فكان stdout فارغاً تماماً
+                // طوال التنزيل. قِيس على هذه الآلة بنفس الأمر ونفس الرابط ونفس المدة
+                // (٤٥ ث): **٠ سطراً** بالأمر الإنتاجي مقابل **٢٥٨ سطراً** بـ`--no-quiet`،
+                // ومنها ١٩٨ سطر `[download]  x%` في ٤٠ ث. وأثره ثلاثة:
+                //   (أ) رسالة الحالة تبقى «📥 جارٍ التنزيل… 0%» **طوال التنزيل** (وهو
+                //       بعينه ما رصده المدقّق)، والواجهة لا يصلها `dl-progress`؛
+                //   (ب) فرع الإلغاء داخل قراءة التقدّم (`if !progress(p)`) لا يُنفَّذ أبداً؛
+                //   (ج) حارس الجمود يقيس «آخر مخرج» ⇒ لا يرى مخرجاً **إطلاقاً** فيقتل
+                //       تنزيلاً سليماً بعد `STALL_SECS` (١٥ دقيقة) كجمود كاذب —
+                //       وذيل الفشل الذي من أجله أُضيف `--print` يصير فارغاً أيضاً.
+                "--no-quiet".into(),
+            ];
+            // أعلام المدخل — نقية مشتركة مع الاستطلاع (طلب المالك ٢٠٢٦-١١-٢٤/٩).
+            a.extend(playlist_item_flags(playlist_item));
+            a.extend([
+                "-f".to_string(),
+                format_selector(audio_only).to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+                "--socket-timeout".to_string(),
+                "20".to_string(),
+                "-o".to_string(),
+                tmpl.to_string_lossy().into_owned(),
+                // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
+                // the failure tail, never trusted for identification).
+                "--print".to_string(),
+                "after_move:HARAMLITE_OUT:%(filepath)s".to_string(),
+                url.to_string(),
+            ]);
+            a
+        };
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         cmd.args(&arg_refs);
         // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
@@ -2351,6 +2493,76 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// مالك 2026-11-24/٩ — أعلام المدخل النقية: رابطٌ واحد يحمل `--no-playlist`
+    /// **حرفياً كما كان** (لا انجراف في مسار اليوم)، ومدخل القائمة يحمل
+    /// `--yes-playlist` + `--playlist-items i` بالترتيب.
+    #[test]
+    fn playlist_item_flags_split_single_url_from_playlist_entry() {
+        assert_eq!(playlist_item_flags(None), vec!["--no-playlist".to_string()]);
+        assert_eq!(
+            playlist_item_flags(Some(7)),
+            vec![
+                "--yes-playlist".to_string(),
+                "--playlist-items".to_string(),
+                "7".to_string(),
+            ]
+        );
+    }
+
+    /// مالك 2026-11-24/٩ — محلّل listing المسطّح: صفّ `id\ttitle` · سطر بلا
+    /// فاصل = معرّف وحده · عنوان يحمل جدولة لا يقتل البقية (splitn) · فارغ
+    /// يتخطى · معرّف غريب يتخطى (لا يُفشِل قائمة سليمة) · عنوان فارغ = المعرّف.
+    #[test]
+    fn flat_playlist_parser_measures_each_shape() {
+        let out = parse_flat_playlist(
+            "abc123\tفيديو أول\n\nxyz_-99\tعنوان فيه\tجدولة\nbare_id\nbad id!\n\t\ne9\t",
+        );
+        assert_eq!(out.len(), 4, "أربعة مداخيل سليمة من ستة أسطر: {out:?}");
+        assert_eq!(
+            out[0],
+            PlaylistEntry {
+                id: "abc123".into(),
+                title: "فيديو أول".into()
+            }
+        );
+        // العنوان بحرف جدولة يبقى كاملاً (splitn لا يقسمه).
+        assert_eq!(
+            out[1],
+            PlaylistEntry {
+                id: "xyz_-99".into(),
+                title: "عنوان فيه\tجدولة".into()
+            }
+        );
+        // بلا فاصل: العنوان = المعرّف.
+        assert_eq!(
+            out[2],
+            PlaylistEntry {
+                id: "bare_id".into(),
+                title: "bare_id".into()
+            }
+        );
+        // «e9\t» — معرّف بعنوان فارغ ⇒ مدخل سليم بعنوان = المعرّف
+        // (سقوط fetch_meta نفسه: عنوان فارغ ⇒ المعرّف).
+        assert_eq!(
+            out[3],
+            PlaylistEntry {
+                id: "e9".into(),
+                title: "e9".into()
+            }
+        );
+        // و«bad id!» (بمسافة) سقط، والسطر الفارغ والجدوليّ الفارغ سقطا.
+        assert!(!out.iter().any(|e| e.id == "bad" || e.id.is_empty()));
+    }
+
+    /// مالك 2026-11-24/٩ — قائمة فارغة أو ردّ لا مداخيل فيه ⇒ رسالة مسمّاة
+    /// («فارغة أو غير معروفة») لا عدّ صفر يفتح نافذة تأكيد بلا معنى.
+    /// (المحلّل نفسه — النتيجة الفارغة تُرفض في `playlist_listing`.)
+    #[test]
+    fn empty_flat_playlist_yields_no_entries_and_listing_rejects_it() {
+        assert!(parse_flat_playlist("").is_empty());
+        assert!(parse_flat_playlist("\n  \n").is_empty());
+    }
 
     /// **V-1 (م٣)**: التحديث المتزامن يُجاب `busy` **قبل أي شبكة أو كتابة حالة**
     /// — يُمسك الحجز في الاختبار نفسه فمسرح الدالّة كله محجوز: `force=true`

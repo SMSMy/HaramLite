@@ -1112,6 +1112,45 @@ async function runOne(
 }
 
 /* ── URL download (M5 UI) ───────────────────────────────────────────── */
+
+/** مالك 2026-11-24/٩ (نقية — مُختبرة): قرار زرّ التحميل على رابط — قائمةٌ
+ * تُعدّ >1 ⇒ نافذة تأكيد بعدّها؛ وإلا مسار اليوم حرفياً. */
+export function playlistDecision(count: number): 'single' | 'ask' {
+  return count > 1 ? 'ask' : 'single';
+}
+
+/** مالك 2026-11-24/٩ (نقية — مُختبرة): متى تتوقف حلقة تحميل القائمة؟
+ * إلغاءٌ صريح (علم الخلف) أو **ثلاثة فشلٍ متتالية** (شبكة ساقطة لا تُهدر
+ * N محاولة) — والفشل المتقطّع لا يوقف (معنى الدفعة: الاستمرار على العطب). */
+export const PLAYLIST_MAX_CONSEC_FAILS = 3;
+export function playlistLoopStop(consecutiveFails: number, cancelled: boolean): boolean {
+  return cancelled || consecutiveFails >= PLAYLIST_MAX_CONSEC_FAILS;
+}
+
+/** نافذة تأكيد قائمة التشغيل: تُظهر العدد وتعيد خيار المالك
+ * ('all' | 'first' | 'cancel') — Escape = إلغاء. */
+function askPlaylist(count: number): Promise<'all' | 'first' | 'cancel'> {
+  return new Promise((resolve) => {
+    const overlay = document.getElementById('pl-overlay');
+    if (!overlay) { resolve('cancel'); return; }
+    const body = document.getElementById('pl-ask-body');
+    if (body) body.textContent = t('pl_confirm_body', { n: count });
+    overlay.classList.remove('hidden');
+    const close = (choice: 'all' | 'first' | 'cancel') => {
+      overlay.classList.add('hidden');
+      document.removeEventListener('keydown', onKey);
+      resolve(choice);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close('cancel');
+    };
+    document.getElementById('pl-all')?.addEventListener('click', () => close('all'), { once: true });
+    document.getElementById('pl-first')?.addEventListener('click', () => close('first'), { once: true });
+    document.getElementById('pl-cancel')?.addEventListener('click', () => close('cancel'), { once: true });
+    document.addEventListener('keydown', onKey);
+  });
+}
+
 export function wireUrlDownload(): void {
   const btn = document.getElementById('btn-download') as HTMLButtonElement;
   const input = document.getElementById('url-input') as HTMLInputElement;
@@ -1139,6 +1178,68 @@ export function wireUrlDownload(): void {
       const outDir = pathInputEl().value
         ? outDirOf(pathInputEl().value)
         : '';
+      // مالك 2026-11-24/٩: أول خطوة **سردٌ سريع بلا تنزيل** — قائمةٌ تُعدّ
+      // >1 تفتح نافذة التأكيد بعدّها، وإلا مسار اليوم حرفياً. وفشلُ السرد
+      // نفسه لا يحجب مسار اليوم (رابطٌ واحد أو تعذّر السرد ⇒ تنزيل كما كان).
+      let count = 1;
+      try {
+        count = (await invoke<{ count: number }>('playlist_count_cmd', { url })).count;
+      } catch { /* لا سرد ⇒ مسار اليوم */ }
+      if (playlistDecision(count) === 'ask') {
+        btn.disabled = false; // الزرّ حيٌّ أثناء الحوار
+        const choice = await askPlaylist(count);
+        if (choice === 'cancel') return;
+        btn.disabled = true;
+        if (choice === 'first') {
+          // مسار اليوم حرفياً: المدخل الأول وحده.
+          const file = await invoke<string>('download_media_cmd', { url, outDir });
+          res.textContent = `${t('dl_done')} ${file}`;
+          res.classList.remove('hidden');
+          await ingestFiles([file]);
+          return;
+        }
+        // **تحميل الكل**: حلقة مداخيل، وكل ملف يُحقن مباشرةً في طابور
+        // المعالجة فور وصوله (الدفعّة تنمو حياً) — ومصدره مُتتبَّع كمؤقت
+        // فيُحذف بعد نجاح معالجته بقاعدة الخلف القائمة (remember_downloaded)
+        // — وملفات المستخدم لا تُمسّ أبداً.
+        const paths: string[] = [];
+        let consecutive = 0;
+        let stopped = false;
+        for (let k = 1; k <= count && !stopped; k++) {
+          res.textContent = t('dl_playlist_progress', { k, n: count });
+          res.classList.remove('hidden');
+          try {
+            const r = await invoke<{ file: string | null; cancelled: boolean }>(
+              'download_playlist_item_cmd',
+              { url, index: k, outDir },
+            );
+            if (r.cancelled) {
+              // إلغاءٌ صريح بعلم الخلف (لا مطابقة نصوص — درس m1/د5).
+              stopped = true;
+              res.textContent = t('dl_playlist_cancelled');
+              res.classList.remove('hidden');
+            } else if (r.file) {
+              consecutive = 0;
+              paths.push(r.file);
+              await ingestFiles(paths);
+            }
+          } catch (e) {
+            consecutive += 1;
+            invoke('push_log', { level: 'error', message: `playlist item ${k} failed: ${e}` });
+            if (playlistLoopStop(consecutive, false)) {
+              stopped = true;
+              res.textContent = t('dl_playlist_stopped', { n: consecutive });
+              res.classList.remove('hidden');
+            }
+          }
+        }
+        if (!stopped) {
+          const fail = count - paths.length;
+          res.textContent = t('dl_playlist_done', { ok: paths.length, fail: fail > 0 ? ` · ${fail} فشل` : '' });
+          res.classList.remove('hidden');
+        }
+        return;
+      }
       const file = await invoke<string>('download_media_cmd', { url, outDir });
       res.textContent = `${t('dl_done')} ${file}`;
       res.classList.remove('hidden');

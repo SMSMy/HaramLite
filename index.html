@@ -637,6 +637,19 @@
 </div>
 </div>
 </div>
+<!-- طلب المالك 2026-11-24/٩-١٠: رابط قائمة تشغيل ⇒ نافذة تُظهر العدد وتتأكد
+     قبل تحميلها جميعاً. النصّ الديناميكي (العدّ) يُكتب من JS بمفتاح i18n. -->
+<div aria-labelledby="pl-ask-title" aria-modal="true" class="hidden fixed inset-0 z-[130] flex items-center justify-center bg-black/75 backdrop-blur-sm" id="pl-overlay" role="dialog">
+<div class="bg-coal-surface border border-border-muted rounded-xl p-5 w-[26rem] max-w-[92vw] flex flex-col gap-3">
+<h3 class="font-bold text-xs text-clay-accent" data-i18n="pl_confirm_title" id="pl-ask-title">قائمة تشغيل</h3>
+<p class="text-xs text-on-surface-variant leading-relaxed" id="pl-ask-body"></p>
+<div class="flex gap-2 justify-end pt-2">
+<button class="px-3 py-1.5 rounded-lg border border-border-muted text-on-surface-variant hover:text-cream-text text-xs cursor-pointer" data-i18n="pl_cancel" id="pl-cancel" type="button">إلغاء</button>
+<button class="px-3 py-1.5 rounded-lg border border-border-muted text-on-surface-variant hover:text-cream-text text-xs cursor-pointer" data-i18n="pl_load_first" id="pl-first" type="button">الأول فقط</button>
+<button class="px-3.5 py-1.5 rounded-lg bg-clay-accent text-coal-bg text-xs font-bold cursor-pointer hover:bg-clay-accent/90" data-i18n="pl_load_all" id="pl-all" type="button">تحميل الكل</button>
+</div>
+</div>
+</div>
 <div aria-labelledby="repair-title" aria-modal="true" class="hidden fixed inset-0 z-[120] flex items-center justify-center bg-black/75 backdrop-blur-sm" id="repair-overlay" role="dialog">
 <div class="bg-coal-surface border border-border-muted rounded-xl p-5 w-[28rem] max-w-[92vw] flex flex-col gap-3.5">
 <div class="flex justify-between items-center pb-2 border-b border-border-muted">

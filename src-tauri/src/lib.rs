@@ -394,6 +394,91 @@ async fn download_media_cmd(
     .map_err(|e| format!("download worker failed: {e}"))?
 }
 
+/// مالك 2026-11-24/٩ — سردُ قائمة تشغيل لنافذة التأكيد: عدّ المدخلات
+/// (وبلا تنزيل أي بايت وسائط). استطلاعٌ سريع (socket-timeout 20) قابل
+/// للقتل مثل بقية الاستطلاعات، وسياسة الرابط تتبع المصدر كالتنزيل.
+#[tauri::command]
+async fn playlist_count_cmd(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<serde_json::Value, String> {
+    let cancel = state.cancel_flag.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = yt_dlp::playlist_listing(&url, &cancel, yt_dlp::Source::Local)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "count": entries.len(),
+            "first_title": entries.first().map(|e| e.title.clone()).unwrap_or_default(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("playlist listing worker failed: {e}"))?
+}
+
+/// مالك 2026-11-24/٩ — تنزيل **مدخلٍ واحد** من قائمة التشغيل: خطّ
+/// `download_media_cmd` بالحرف (تقدّم 4Hz · خانة آمنة · إعادة عابرة ·
+/// مصدر مؤقت مُتتبَّع يُحذف بعد نجاح معالجته) مع `--playlist-items index`.
+/// والعائد **علم إلغاء صريح لا نصّ**: الحلقة الأمامية تتوقف على
+/// `cancelled` بلا قراءة رسائل ولا مطابقة نصوص (درس m1/د5).
+#[tauri::command]
+async fn download_playlist_item_cmd(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    index: u32,
+    out_dir: String,
+) -> Result<serde_json::Value, String> {
+    // Reset cancel flag before starting (separate_file's convention) — a
+    // stale flag from an earlier cancel must not kill this item instantly.
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = state.cancel_flag.clone();
+    let downloaded = state.downloaded.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Emitter;
+
+        let final_out_dir = if out_dir.trim().is_empty() {
+            dirs::video_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("HaramLite")
+        } else {
+            PathBuf::from(out_dir)
+        };
+        let result = yt_dlp::download_playlist_item(
+            &url,
+            index,
+            &final_out_dir,
+            &|p| {
+                if throttle::emit_4hz().allow("dl-progress") {
+                    let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
+                }
+                true
+            },
+            &cancel,
+            yt_dlp::Source::Local,
+        );
+        // الإلغاء يُقرأ من العلم نفسه (ضُبط أثناء هذا المدخل) — لا نصّاً.
+        let cancelled = cancel.load(Ordering::SeqCst);
+        match result {
+            Ok(path) => {
+                remember_downloaded(&downloaded, &path);
+                Ok(serde_json::json!({
+                    "file": path.to_string_lossy(),
+                    "cancelled": cancelled,
+                }))
+            }
+            Err(e) => {
+                if cancelled {
+                    Ok(serde_json::json!({ "file": null, "cancelled": true }))
+                } else {
+                    Err(e.to_string())
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("playlist item worker failed: {e}"))?
+}
+
 /// M5: manual/forced yt-dlp update check. Async + internal spawn_blocking
 /// (P1: network + subprocess wait must never sit on the main loop thread).
 #[tauri::command]
@@ -1785,6 +1870,8 @@ pub fn run() {
             remux_to_mp4,
             separate_file,
             download_media_cmd,
+            playlist_count_cmd,
+            download_playlist_item_cmd,
             update_ytdlp,
             ytdlp_local_version,
             check_update,
