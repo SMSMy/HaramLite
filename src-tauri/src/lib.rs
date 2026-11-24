@@ -1054,6 +1054,79 @@ fn take_tracked_download(set: &Mutex<HashSet<PathBuf>>, path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// مالك 2026-11-24/١٣ — نقية (مُختبرة): هل **مدخل الإزالة ميت**؟
+/// `UninstallString` يشير إلى ملفٍ غير موجود ⇒ المثبّت القادم يجري مُزيله
+/// المفقود فيفشل بـ"Unable to uninstall!" (قياس على جهاز المالك: مدخل
+/// 0.2.8 بمجلدٍ مفقود عملاً بكل تثبيت قادم). القراءة: القسم الأول بين
+/// علامتَي اقتباس هو الملف (المثبّتون يقتبسون ثم تلحق وسائط مثل `_?=`)،
+/// وبلا اقتباس حتى أول مسافة. الصمت في الحالات الغامضة (بلا سطر/مسار
+/// فارغ) — لا حكم بلا معرفة.
+fn uninstall_entry_dead(uninstall_string: &str, exe_exists: &dyn Fn(&Path) -> bool) -> bool {
+    let raw = uninstall_string.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let path_str = if let Some(stripped) = raw.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("").trim()
+    } else {
+        raw.split_whitespace().next().unwrap_or("")
+    };
+    if path_str.is_empty() {
+        return false;
+    }
+    !exe_exists(Path::new(path_str))
+}
+
+/// مالك 2026-11-24/١٣ — الإصلاح الذاتي عند الإقلاع: مدخلُ إزالةٍ **لمنتجنا**
+/// (DisplayName = "HaramLite" حصراً — لا نمسّ منتجات الغير) يشير إلى
+/// `uninstall.exe` مفقود يُصافى من HKCU كي لا يفشل التثبيت القادم. والعائد
+/// عدد ما صُفّي (0 في غير ويندوز).
+fn clean_dead_uninstall_entry() -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let uninstall_root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+        let key = match hkcu.open_subkey_with_flags(uninstall_root, KEY_READ) {
+            Ok(k) => k,
+            Err(_) => return 0,
+        };
+        let mut cleaned = 0;
+        for sub in key.enum_keys().flatten() {
+            let sk = match key.open_subkey_with_flags(&sub, KEY_READ) {
+                Ok(k) => k,
+                Err(_) => continue,
+            };
+            let display: String = sk.get_value("DisplayName").unwrap_or_default();
+            if display != "HaramLite" {
+                continue;
+            }
+            let us: String = sk.get_value("UninstallString").unwrap_or_default();
+            if uninstall_entry_dead(&us, &|p| p.is_file()) {
+                let full = format!("{uninstall_root}\\{sub}");
+                match hkcu.delete_subkey(&full) {
+                    Ok(()) => {
+                        cleaned += 1;
+                        tracing::info!(
+                            target: "app",
+                            "صُفّي مدخل إزالة ميت (مزيله مفقود) لكي لا يفشل التثبيت القادم: {full}"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "app", "تعذر تصفية مدخل الإزالة الميت {full}: {e}")
+                    }
+                }
+            }
+        }
+        cleaned
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
 /// Sprint D1: read the unified settings (Rust-backed single source of truth).
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
@@ -1677,6 +1750,10 @@ fn close_action(_label: &str) -> CloseAction {
 pub fn run() {
     // CUDA_RUNTIME_PLAN (الشرط 2): مسار بحث DLL قبل أي خيط وأي تهيئة ORT
     cuda_runtime::ensure_dll_path();
+    // مالك 2026-11-24/١٣: مدخل الإزالة الميت (مزيله مفقود) يجعل كل تثبيتٍ
+    // قادم يفشل بـ"Unable to uninstall!" — الإقلاع يصافيه قبل أن يحتاجه
+    // المثبّت (منتجنا وحده في HKCU).
+    clean_dead_uninstall_entry();
     let show_rx = take_single_instance();
     set_explicit_aumid();
     let shared_settings = Arc::new(Mutex::new(settings::Settings::default()));
@@ -1979,6 +2056,38 @@ pub fn run() {
 #[cfg(test)]
 mod p2_tests {
     use super::*;
+
+    /// مالك 2026-11-24/١٣ — صيغ مدخل الإزالة: مقتبس بوسائط (المثبّت يلحق
+    /// `/_?=`) · بلا اقتباس بوسائط · بلا اقتباس وحده · سطر فارغ صامت ·
+    /// مسار فارغ داخل اقتباس صامت · والميت وحده يُحكم.
+    #[test]
+    fn uninstall_entry_dead_measures_each_shape() {
+        // الدلالة الصحيحة للوسيط: true = الملف موجود فعلاً (على هذه الآلة
+        // المسارات الاصطناعية C:\Users\u وC:\gone غائبة فالمزيل ميت).
+        let exe_exists = |p: &Path| p.is_file();
+        // ميت: المثبّت غير موجود (أشهر صيغة — مسار مقتبس ثم وسائط).
+        assert!(uninstall_entry_dead(
+            r#""C:\Users\u\AppData\Local\HaramLite\uninstall.exe" /NS _?=C:\Users\u\AppData\Local\HaramLite""#,
+            &exe_exists
+        ));
+        // ميت بلا اقتباس وبوسائط، وبلا اقتباس وبلا وسائط.
+        assert!(uninstall_entry_dead(r"C:\gone\uninstall.exe /NS", &exe_exists));
+        assert!(uninstall_entry_dead(r"C:\gone\uninstall.exe", &exe_exists));
+        // صامت: سطر فارغ أو مسار فارغ داخل اقتباس — لا حكم بلا معرفة.
+        assert!(!uninstall_entry_dead("", &exe_exists));
+        assert!(!uninstall_entry_dead(r#""""#, &exe_exists));
+        // حيّ: الملف موجود فعلاً على القرص ⇒ ليس ميتاً.
+        let dir = std::env::temp_dir().join(format!("hl_uninst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alive = dir.join("exists.exe");
+        std::fs::write(&alive, b"exe").unwrap();
+        assert!(!uninstall_entry_dead(
+            &format!(r#""{}" /NS"#, alive.display()),
+            &exe_exists
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hl_p2_{}_{}", std::process::id(), tag));
