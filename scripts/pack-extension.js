@@ -124,10 +124,34 @@ function zip(entries) {
   return Buffer.concat([...parts, centralBuf, eocd]);
 }
 
+/**
+ * Transform the repo manifest into a target-compliant store/runtime manifest.
+ * Pure helper (unit-tested in `packExtension.test.ts` with a real mutant).
+ */
+function manifestForTarget(raw, target) {
+  const manifest = JSON.parse(JSON.stringify(raw));
+  // Store-compliant manifest: no `key` (the store owns the id) and no
+  // Firefox-only block on a Chrome upload.
+  delete manifest.key;
+  if (target === 'chrome') delete manifest.browser_specific_settings;
+
+  // Firefox MV3 (gecko) rejects `background.service_worker` and requires
+  // `background.scripts` event pages (`E_EXTENSION_LOAD_REFUSED` observed
+  // live on Firefox 158.0), while its MV3 `web_accessible_resources` requires
+  // objects `{ resources, matches }` (flattening to `"icon128.png"` caused
+  // `Error processing web_accessible_resources.0: Expected object` live on 158.0).
+  if (target === 'firefox') {
+    if (manifest.background && manifest.background.service_worker) {
+      manifest.background = { scripts: [manifest.background.service_worker] };
+    }
+  }
+  return manifest;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const manifestPath = path.join(EXT_DIR, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
   // The popup shows its own version string (#49: it once showed v1.1.0 while
   // the manifest said 1.1.1). Refuse to pack a build that displays a
@@ -138,26 +162,12 @@ function main() {
     console.error('pack: no .version-tag found in popup.html');
     process.exit(1);
   }
-  if (vm[1] !== manifest.version) {
-    console.error(`pack: version mismatch — manifest ${manifest.version} vs popup ${vm[1]}`);
+  if (vm[1] !== rawManifest.version) {
+    console.error(`pack: version mismatch — manifest ${rawManifest.version} vs popup ${vm[1]}`);
     process.exit(1);
   }
 
-  // Store-compliant manifest: no `key` (the store owns the id) and no
-  // Firefox-only block on a Chrome upload.
-  delete manifest.key;
-  if (args.target === 'chrome') delete manifest.browser_specific_settings;
-
-  // Firefox before 128 knows only the flat string form of
-  // web_accessible_resources — flatten the Chrome object form there; the
-  // resource set itself is unchanged (field bug ج-١ 2026-10-07: the overlay
-  // icon loads from the page context, so it must stay web-accessible in
-  // both targets).
-  if (args.target === 'firefox' && Array.isArray(manifest.web_accessible_resources)) {
-    manifest.web_accessible_resources = manifest.web_accessible_resources.flatMap((r) =>
-      typeof r === 'string' ? [r] : r.resources,
-    );
-  }
+  const manifest = manifestForTarget(rawManifest, args.target);
 
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') },
