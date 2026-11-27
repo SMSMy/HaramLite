@@ -156,7 +156,7 @@ function render(src, languages, opts) {
         popupSent.push(msg);
         if (!cb) return;
         setTimeout(() => {
-          if (down) w.chrome.runtime.lastError = { message: 'no host' };
+          if (down) w.chrome.runtime.lastError = { message: typeof opts.down === 'string' ? opts.down : 'no host' };
           cb(down ? undefined : { ok: true, resp: { state: {} } });
         }, 0);
       },
@@ -280,6 +280,25 @@ async function measure(src, report) {
     textOf(down, '#status-title') === I18N.ar['status.disconnected'] &&
     !down.document.querySelector('#card-offline').classList.contains('hidden'),
     'وُجد ' + JSON.stringify(textOf(down, '#status-title')));
+
+  const downForb = render(src, ['ar'], { down: 'Access to the specified native messaging host is forbidden.' });
+  await sleep(30);
+  const forbStep1 = downForb.document.querySelector('.forbidden-steps li');
+  const regSteps = downForb.document.querySelector('.offline-steps:not(.forbidden-steps)');
+  report('إ6/م6: رفض forbidden يظهر تشخيص الإذن لا بطاقة «شغّل البرنامج»',
+    textOf(downForb, '#status-title') === I18N.ar['status.forbidden'] &&
+    textOf(downForb, '#status-channel') === 'forbidden' &&
+    !!forbStep1 && forbStep1.textContent === I18N.ar['forbidden.step1'] &&
+    !!regSteps && regSteps.classList.contains('hidden'),
+    'وُجد ' + JSON.stringify({ t: textOf(downForb, '#status-title'), ch: textOf(downForb, '#status-channel') }));
+  if (typeof downForb.setLang === 'function') {
+    downForb.setLang('en', false);
+    const enForbInBody = [...downForb.document.body.textContent].filter((c) => AR.test(c)).length;
+    report('إ6/م6: تبديل اللغة على شاشة forbidden يعيد ترجمتها بلا عربية',
+      textOf(downForb, '#status-title') === I18N.en['status.forbidden'] &&
+      textOf(downForb, '.forbidden-steps li') === I18N.en['forbidden.step1'] && enForbInBody === 0,
+      'title=' + JSON.stringify(textOf(downForb, '#status-title')) + ' ar=' + enForbInBody);
+  }
 
   report('لغة غير مدعومة (fr-FR) ⇒ ltr/en (الافتراضي المعلَن)',
     fr.document.documentElement.dir === 'ltr' && fr.document.documentElement.lang === 'en',
@@ -1056,6 +1075,9 @@ async function main() {
        الحارسين معاً قبل قاعدة العرض. */
     ['⑩ بطاقة الاكتمال تقرأ `last.error` خامّاً بدل `errText` (مُفسَد الجاسوس Ⓖ)',
       { ...SHIPPED, js: sub(SHIPPED.js, /fill\(t\('done\.failed'\), \{ e: errText\(last, t\('err\.unknown'\)\) \}\);/, "fill(t('done.failed'), { e: String(last.error || '') });") }, 'fall'],
+    /* إ6/م6: ابتلاع رفض status في .catch(() => setState('disconnected')) يضيع تشخيص forbidden. */
+    ['㉜ ابتلاع خطأ status في boot يعيد بطاقة الانقطاع العادية على forbidden (عطل م6)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /\.catch\(\(e\) => setState\('disconnected', e\)\);/, ".catch(() => setState('disconnected'));") }, 'fall'],
   ];
 
   /* ── مُفسَدات مسار خطأ `content.js` (م٦-ج): كلها في الذاكرة ─────────────── */

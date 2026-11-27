@@ -4192,3 +4192,17 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - **الحارس والمفسد (`check-extension-background.cjs` · `check-extension-background-mutants.spec.cjs`)**: توسيع فحص `هـ3` بحالتَي تبويب Chrome وFirefox لصفحة الإضافة، وإضافة مُفسَّد `هـ3ب` الذي يعكس ترتيب `sender.tab` أمام أصل الإضافة ويُسقط `هـ3`.
 
 **البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 124/0 · 31/31` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ6 (بلاغ م6): عرض تشخيص `forbidden` في المنبثق بدل بطاقة الانقطاع العادية (`popup.js`)
+
+**العطل المقيس قبل الإصلاح (`م6`)**: كانت `boot()` (`popup.js:673`) تبتلع أي رفض من `status()` بـ`.catch(() => setState('disconnected'))`، وكانت `setState('disconnected')` تعرض دوماً `status.disconnected` وبطاقة `#card-offline` («شغّل برنامج HaramLite...»). **قياس حيّ في Chrome (`158.0.8127.88`) بنسخة إضافية مُولَّدة المعرّف خارج `allowed_origins`**: أعاد الخادم `BG_NATIVE_LAST_ERROR: "Access to the specified native messaging host is forbidden."` وعرض المنبثق رغم ذلك `"Not connected to the local bridge"` و`"The HaramLite desktop app is not connected — Run the HaramLite program..."`.
+
+**الإصلاح (`browser-extension/popup.js`)**:
+1. استخراج الدالّة النقية `disconnectKind(err)` (`String(err)` ومطابقة `/\bforbidden\b/i` بلا قراءة `.error`/`.message` حفاظاً على عدّ `bridge:codes`)، وحفظ آخر خطأ انقطاع في `DISCONNECT_ERR` داخل `setState(state, err)` مع تمرير `e` من `boot()` و`pollProgress()`.
+2. عند `kind === 'forbidden'`: يظهر `#status-title` برسالة `t('status.forbidden')` و`#status-channel` بـ`forbidden`، ويستبدل في `#card-offline` عنوانه وخطواته بـ`t('forbidden.title')` و`t('forbidden.step1..2')` الصافية عربياً وإنجليزياً (التزاماً بقاعدة اللغة الواحدة ⑲)، مع حفظ إمكان تبديل اللغة على شاشة الرفض واستعادة بطاقة الانقطاع العادية عند `kind === 'offline'`.
+
+**القياس الحيّ في Chrome الحقيقي بعد الإصلاح (`probe_e6_forbidden.py`)**: عرضت شاشة المنبثق عند رفض الإذن فعلياً: `title: "Bridge access forbidden" · channel: "forbidden" · offlineText: "Extension access rejected by native host Use the official extension build whose ID is listed in allowed_origins. Restart HaramLite, then reopen this popup."`.
+
+**الحوارس والاختبارات (`scripts/check-extension-i18n-jsdom.cjs`)**: دعم تمرير نصّ خطأ مخصّص لـ`opts.down` في `render()`، وقياس `forbidden` بالعربية والإنجليزية بعد `setLang('en')` (صفر عربية)، ومُفسَّد `㉜` الذي يُعيد ابتلاع الخطأ في `boot` ويُسقط الحارس.
+
+**البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 126/0 · 32/32` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.

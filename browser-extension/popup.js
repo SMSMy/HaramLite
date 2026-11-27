@@ -73,6 +73,7 @@ const I18N = {
     // حالة الاتصال
     'status.connected': 'متصل بتطبيق HaramLite',
     'status.disconnected': 'غير متصل بالجسر المحلي',
+    'status.forbidden': 'رفض الجسر إذن الاتصال بهذه الإضافة',
     'status.checking': 'جارٍ الفحص…',
     // أخطاء الجسر
     'err.timeout': 'انتهت المهلة',
@@ -85,6 +86,9 @@ const I18N = {
     'offline.step2': 'من الإعدادات: فعّل',
     'offline.step2code': 'التكامل مع المتصفح',
     'offline.step3': 'أعد فتح هذه القائمة للاتصال الفوري بالجسر.',
+    'forbidden.title': 'رُفض اتصال هذه النسخة بالجسر',
+    'forbidden.step1': 'تأكّد من استخدام الحزمة الرسمية للإضافة المطابِق معرّفها لقائمة الأذون.',
+    'forbidden.step2': 'أعد تشغيل برنامج HaramLite ثم أعد فتح هذه القائمة.',
     // التبويب النشط
     'target.label': 'التبويب النشط حالياً:',
     // اختيار الوضع
@@ -158,6 +162,7 @@ const I18N = {
     'header.iconAlt': 'HaramLite icon',
     'status.connected': 'Connected to the HaramLite app',
     'status.disconnected': 'Not connected to the local bridge',
+    'status.forbidden': 'Bridge access forbidden',
     'status.checking': 'Checking…',
     'err.timeout': 'Timed out',
     'err.bridgeUnreachable': 'Could not reach the bridge',
@@ -168,6 +173,9 @@ const I18N = {
     'offline.step2': 'In Settings, enable',
     'offline.step2code': 'browser integration',
     'offline.step3': 'Reopen this popup to connect to the bridge right away.',
+    'forbidden.title': 'Extension access rejected by native host',
+    'forbidden.step1': 'Use the official extension build whose ID is listed in allowed_origins.',
+    'forbidden.step2': 'Restart HaramLite, then reopen this popup.',
     'target.label': 'Current active tab:',
     'mode.clip.title': 'Clip mode',
     'mode.clip.desc': 'Remove the music only — keeps the dialogue clean',
@@ -389,10 +397,19 @@ function show(node, on) { node.classList.toggle('hidden', !on); }
 /* الحالة المعروضة وبطاقة الاكتمال **مسجَّلتان**: تبديل اللغة يعيد رسمهما بلغتها
  * الجديدة بلا انتظار دورة استطلاع (بند ٤). */
 let STATE = 'ready';
+let DISCONNECT_ERR = null;
 let DONE_VIEW = null;
 
-function setState(state) {
+/** تصنيف سبب فشل الجسر: رفض الإذن (`forbidden`) أم غياب المضيف (بصفر قراءة `.error`/`.message`). */
+function disconnectKind(err) {
+  const msg = err ? String(err) : '';
+  return /\bforbidden\b/i.test(msg) ? 'forbidden' : 'offline';
+}
+
+function setState(state, err) {
   STATE = state;   // مسجَّلة ليُعاد رسمها عند تبديل اللغة (بند ٤)
+  if (state !== 'disconnected') DISCONNECT_ERR = null;
+  else if (err !== undefined) DISCONNECT_ERR = err;
   // Reset to the ready layout, then narrow it down for the current state.
   show(el.offline, false);
   show(el.progress, false);
@@ -417,9 +434,33 @@ function setState(state) {
     show(el.completed, true);
     show(el.completedActions, true);
   } else if (state === 'disconnected') {
+    const kind = disconnectKind(DISCONNECT_ERR);
+    const titleNode = el.offline.querySelector('[data-i18n="offline.title"]');
+    const stepsNode = el.offline.querySelector('.offline-steps:not(.forbidden-steps)');
+    let forbNode = el.offline.querySelector('.forbidden-steps');
     el.indicator.className = 'status-dot bad';
-    el.statusTitle.textContent = t('status.disconnected');
-    el.statusChannel.textContent = '';
+    if (kind === 'forbidden') {
+      el.statusTitle.textContent = t('status.forbidden');
+      el.statusChannel.textContent = 'forbidden';
+      if (titleNode) titleNode.textContent = t('forbidden.title');
+      if (stepsNode) show(stepsNode, false);
+      if (!forbNode) {
+        forbNode = document.createElement('ol');
+        forbNode.className = 'offline-steps forbidden-steps hidden';
+        forbNode.appendChild(document.createElement('li'));
+        forbNode.appendChild(document.createElement('li'));
+        el.offline.appendChild(forbNode);
+      }
+      forbNode.children[0].textContent = t('forbidden.step1');
+      forbNode.children[1].textContent = t('forbidden.step2');
+      show(forbNode, true);
+    } else {
+      el.statusTitle.textContent = t('status.disconnected');
+      el.statusChannel.textContent = '';
+      if (titleNode) titleNode.textContent = t('offline.title');
+      if (stepsNode) show(stepsNode, true);
+      if (forbNode) show(forbNode, false);
+    }
     show(el.offline, true);
     show(el.modes, false);
     show(el.ytNotice, false);
@@ -587,11 +628,11 @@ function pollProgress() {
         stopPoll();
         renderCompleted(st.last, provider);
       }
-    }).catch(() => {
+    }).catch((e) => {
       fails += 1;
       if (fails >= 8) {
         stopPoll();
-        setState('disconnected');
+        setState('disconnected', e);
       }
     });
   }, 1500);
@@ -670,7 +711,7 @@ function boot(got) {
       return;
     }
     setState('ready');
-  }).catch(() => setState('disconnected'));
+  }).catch((e) => setState('disconnected', e));
 }
 
 function readPrefs(keys, cb) {
