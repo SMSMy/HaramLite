@@ -4218,3 +4218,15 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - **الحارس (`check-extension-i18n-jsdom.cjs`)**: دعم `opts.tabUrl` في `render()` + قياس DOM لإعادة ترجمة `#send-result` عند `setLang('en', false)` وصفر عربية + مفسَّد `㉝` بحذف التحديث داخل `setLang()`.
 
 **البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 128/0 · 33/33` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ8 (بلاغ م5): تحديث `aria-label` ديناميكياً لأزرار الشريط (`content.js`)
+
+**العطل المقيس قبل الإصلاح (`م5`)**: زرا `#haramlite-yt-proc` و`#haramlite-yt-watch` كانا يُعيّنان `aria-label` إنجليزية ثابتة (`'HaramLite: download and process'` و`'HaramLite: watch filtered'`) عند الإنشاء من دون تحديث في `setProc`/`setWatchBtn` على عكس `paintModeBtn()` (`695`). **قياس حيّ في Chrome على يوتيوب (`probe_e8_aria.py`)**: بالواجهة العربية ظهر `title: "HaramLite — معالجة هذا الفيديو على جهازك"` بينما بقي `aria-label: "HaramLite: download and process"`.
+
+**الإصلاح (`browser-extension/content.js:660, 765, 812, 863`)**: ضبط الابتدائي بـ`t('btn.proc.idleTitle')` و`t('btn.watch.disabledTitle')`، وتوحيد التحديث في نهاية `setProc` (`procBtn.setAttribute('aria-label', procBtn.title);`) ونهاية `setWatchBtn` (`watchBtn.setAttribute('aria-label', watchBtn.title);`) — فتُحدَّث في كل الحالات وعند `repaintBar()`.
+
+**القياس الحيّ بعد الإصلاح والحوارس**:
+- **Chrome الحقيقي (`probe_e8_aria.py` على يوتيوب `aqz-KE-bpKQ`)**: في العربية وفي الإنجليزية تطابقت `aria-label === title` على الأزرار الثلاثة (`proc`, `watch`, `mode`) بالكامل.
+- **الحارس (`scripts/check-extension-i18n-jsdom.cjs`)**: إضافة فحوص `[switch/m5]` بالعربية والإنجليزية وبالرجوع للعربية، ومُفسدَي `㉞` (لـ`setProc`) و`㉟` (لـ`setWatchBtn`).
+
+**البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 130/0 · 35/35` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.

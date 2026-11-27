@@ -1001,25 +1001,46 @@ async function measureX1(src, report) {
       await sleep(320);
       const arDirs = dirsOf(w);
       const arTexts = { proc: textOf(w, '#haramlite-yt-proc'), mode: textOf(w, '#haramlite-yt-mode') };
+      const ariasOf = () => {
+        const a = (id) => {
+          const n = w.document.getElementById(id);
+          return n ? { aria: n.getAttribute('aria-label'), title: n.title } : null;
+        };
+        return { proc: a('haramlite-yt-proc'), mode: a('haramlite-yt-mode'), watch: a('haramlite-yt-watch') };
+      };
+      const arArias = ariasOf();
       report('[switch] إقلاع بمخزَّن `ar` على متصفّح إنجليزي ⇒ الأزرار الثلاثة `rtl` ونصّها عربي',
         arDirs.proc === 'rtl' && arDirs.mode === 'rtl' && arDirs.watch === 'rtl'
         && arTexts.proc === I18N.ar['btn.proc.idle'] && arTexts.mode === I18N.ar['btn.mode.clip'],
         'dirs=' + JSON.stringify(arDirs) + ' texts=' + JSON.stringify(arTexts));
+      report('[switch/m5] و`aria-label` الأزرار الثلاثة باللغة العربية ويطابق `title`',
+        arArias.proc && arArias.proc.aria === I18N.ar['btn.proc.idleTitle'] && arArias.proc.aria === arArias.proc.title
+        && arArias.watch && arArias.watch.aria === I18N.ar['btn.watch.disabledTitle'] && arArias.watch.aria === arArias.watch.title
+        && arArias.mode && arArias.mode.aria === I18N.ar['btn.mode.title'],
+        JSON.stringify(arArias));
       // التبديل الحيّ إلى `en` عبر `chrome.storage.onChanged` (المسار الحقيقي).
       w.__fireStorage({ 'hl.lang': { newValue: 'en' } });
       await sleep(60);
       const enDirs = dirsOf(w);
       const enTexts = { proc: textOf(w, '#haramlite-yt-proc'), mode: textOf(w, '#haramlite-yt-mode') };
+      const enArias = ariasOf();
       report('[switch] وتبديل حيّ إلى `en` ⇒ النصّ **والاتجاه** معاً (`ltr`)، لا نصّ جديد باتجاه قديم',
         enDirs.proc === 'ltr' && enDirs.mode === 'ltr' && enDirs.watch === 'ltr'
         && enTexts.proc === I18N.en['btn.proc.idle'] && enTexts.mode === I18N.en['btn.mode.clip'],
         'dirs=' + JSON.stringify(enDirs) + ' texts=' + JSON.stringify(enTexts));
+      report('[switch/m5] وتبديل `en` يُحدّث `aria-label` لـproc وwatch إلى الإنجليزية المطابقة',
+        enArias.proc && enArias.proc.aria === I18N.en['btn.proc.idleTitle']
+        && enArias.watch && enArias.watch.aria === I18N.en['btn.watch.disabledTitle'],
+        JSON.stringify(enArias));
       w.__fireStorage({ 'hl.lang': { newValue: 'ar' } });
       await sleep(60);
       const backDirs = dirsOf(w);
+      const backArias = ariasOf();
       report('[switch] ورجوع حيّ إلى `ar` ⇒ الاتجاهات `rtl` والنصّ عربي',
         backDirs.proc === 'rtl' && backDirs.mode === 'rtl' && backDirs.watch === 'rtl'
-        && textOf(w, '#haramlite-yt-proc') === I18N.ar['btn.proc.idle'],
+        && textOf(w, '#haramlite-yt-proc') === I18N.ar['btn.proc.idle']
+        && backArias.proc && backArias.proc.aria === I18N.ar['btn.proc.idleTitle']
+        && backArias.watch && backArias.watch.aria === I18N.ar['btn.watch.disabledTitle'],
         'dirs=' + JSON.stringify(backDirs));
     }
   }
@@ -1185,6 +1206,11 @@ async function main() {
     ['㉔ `menu.setHTMLUnsafe(…)` (معالج كروم ١٢٤+) ⇒ القائمة لا تُفتح',
       { content: sub(CONTENT.js, /    const reprocess = mkNode\('button', null, t\('menu\.reprocess'\)\);/,
         "    menu.setHTMLUnsafe(t('menu.reprocess'));\n    const reprocess = mkNode('button', null, t('menu.reprocess'));") }, 'fall'],
+    /* ㉞/㉟ حذف تحديث aria-label في setProc أو setWatchBtn يجمّد التسمية عند تبديل اللغة والحالة (عطل م5). */
+    ['㉞ إزالة تحديث aria-label من setProc يجمّد تسمية الوصولية (عطل م5)',
+      { content: sub(CONTENT.js, /    procBtn\.setAttribute\('aria-label', procBtn\.title\);\n/, '') }, 'fall'],
+    ['㉟ إزالة تحديث aria-label من setWatchBtn يجمّد تسمية الوصولية (عطل م5)',
+      { content: sub(CONTENT.js, /    watchBtn\.setAttribute\('aria-label', watchBtn\.title\);\n/, '') }, 'fall'],
   ];
 
   let caught = 0, survived = 0, passed = 0, badPass = 0, skipped = 0;

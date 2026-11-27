@@ -657,7 +657,7 @@
     btn.id = BTN_PROC;
     btn.type = 'button';
     btn.className = 'ytp-button';
-    btn.setAttribute('aria-label', 'HaramLite: download and process');
+    btn.setAttribute('aria-label', t('btn.proc.idleTitle'));
     btn.style.cssText = barBtnBase();
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -762,7 +762,7 @@
     btn.id = BTN_WATCH;
     btn.type = 'button';
     btn.className = 'ytp-button';
-    btn.setAttribute('aria-label', 'HaramLite: watch filtered');
+    btn.setAttribute('aria-label', t('btn.watch.disabledTitle'));
     btn.style.cssText = barBtnBase();
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -809,6 +809,7 @@
       procBtn.textContent = t('btn.proc.idle');
       procBtn.title = t('btn.proc.idleTitle');
     }
+    procBtn.setAttribute('aria-label', procBtn.title);
   }
   function setWatchBtn(state) {
     WATCH_VIEW = state || 'disabled';
@@ -859,6 +860,7 @@
       watchBtn.textContent = t('btn.watch.ready');
       watchBtn.title = t('btn.watch.disabledTitle');
     }
+    watchBtn.setAttribute('aria-label', watchBtn.title);
   }
   function resetBar() {
     BUSY = false;
