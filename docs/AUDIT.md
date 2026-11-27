@@ -4236,3 +4236,28 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 **المقيس قبل التعديل**: سطر `browser-extension/README.md:27` كان ما يزال يذكر `- **الإصدار**: \`1.1.9\`` متخلّفاً عن `manifest.json` (`1.1.11`) و`popup.html:29` (`v1.1.11`). **الإصلاح**: تحديث سطر 27 إلى `1.1.11` مع تلخيص 1.1.10 و1.1.11 وإبقاء تاريخ الإصدارات السابقة دون حذف (تعديل سطرٍ توثيقي واحد — بلا تغيير سلوكي ولا مساس برقم الإصدار `1.1.11`).
 
 **البوّابات**: مطابقة `manifest.json` (`1.1.11`) و`popup.html` (`v1.1.11`) و`README.md:27` (`1.1.11`) + `pnpm pack:ext` **exit 0** + `pnpm pack:ext:firefox` **exit 0** + `pnpm test:web` **36 ملفاً · 445/445**.
+
+## 2026-11-27 — إ10 (تحقّق الفرضيات 1 · 3 · 4 · 5 · 6 · 7 · 8 في الإضافة وإغلاقها)
+
+**القياس الحيّ قبل التعديل (`probe_e10_hypotheses.py` في Chrome `158.0.8127.88` مع `src-tauri\target\release\HaramLite.exe`)**:
+- **فرضية 1 (مثبَتة حيّاً)**: `HOST_STATUS` عاد بـ`{"state":...,"provider":"DirectML"}` بينما ردّ `BG_STATUS` بـ`{"ok":true}` بلا `resp` (لأن `background.js` كان يرسل `ping`) ⇒ `boot()` في المنبثق يفشل في استئناف المهمّة الجارية أو المزوّد.
+- **فرضية 6 (مثبَتة حيّاً)**: فتح المنبثق على تبويب غير قابل للإرسال عرض `#send-result` («هذه الصفحة لا يمكن إرسالها…») بينما عاد `#btn-send-page` إلى `disabled: false` عند `POPUP_INITIAL` وعند `POPUP_AFTER_LANG` لأن `setState()` تعيد تمكينه.
+
+**التحكيم والإصلاحات النقية (`background.js` · `popup.js` · `content.js`)**:
+1. **فرضية 1 (`background.js:332-339`, `popup.js:750-754`)**: معالج `status` يرسل `{ type: 'status' }` للمضيف ويُعيد `{ ok: true, resp: r }`، وعند وجود `st.running` في `boot()` يرسم `renderProgress(st, r.provider)` فوراً ويستأنف الاستطلاع بـ`(st.running.url || '', true)`.
+2. **فرضية 3 (`content.js:1765-1768, 2443`)**: الدالّة النقية `returnDecide(firstRunUnits, covered)` — في الجلسات المكتملة (`!w.firstRun || !inc`, كمسار `song` المقصوص حيث لا تعمل `machineTick` وتختلف أزمنة `audio.buffered` عن `video.currentTime`) تعود `returnToFiltered()` دائماً إلى `'filtered'` بلا تعليق لطبقة الانتظار.
+3. **فرضية 4أ/ب/ج (`content.js:1033, 1419-1793, 1876-2050, 2689-2695`)**: (أ) إضافة `abort()` إلى `pumpUnits`/`pumpMediaSource` (و`isAborted` إلى `collectUnit`) واستدعاؤها من `stopWatch()` عبر `w.abortInc` / `pendingAbortInc` ومن الارتداد إلى `fetchPageAudio`؛ (ب) تأجيل مؤقت `awaitMeta` (15s) عبر وعد جهوزية الوحدة الأولى `pu.ready` حتى لا يسقط `firstRun` قبل وصول `unit-0001`؛ (ج) حذف `stopPoll();` المكررة (`1034`).
+4. **فرضية 5 (`content.js:1682-1685, 2762`)**: الدالّة النقية `runMatchesVideo(run, pageUrl)` تطابق `run.url` أولاً (ومعها تراجع خلفي إلى `run.name`) في `checkStatusForCurrentVideo()` بعد إعادة التسمية إلى عنوان الفيديو.
+5. **فرضية 6 (`popup.js:403, 424, 564-567, 689`)**: علم `TAB_SENDABLE` يحفظه `loadTarget()` ويحترمه كلٌّ من `setState()` وردّ `#btn-send-page`.
+6. **فرضية 7 (`popup.js:595-622, 654-679, 695, 752`)**: (7أ) إغلاق الفجوة بإضافة `popupJobDone(st, sawRunning, sentUrl)` النقية مع `sameVideoUrl` لاستئناف المهمات السريعة؛ (7ب) عزل الاستطلاع بعداد `POLL_SEQ` في `stopPoll()` و`pollProgress()` لمنع ردّ طائر بعد نقرة `#btn-cancel` من طمس حالة `ready`؛ (7ج — مغلقة بالتصميم) الردّ المتزامن من `watch-toggle` قبل `await startWatch()` مقصود لأن إغلاق المنبثق يقطع استمرار المكالمة، فيما يتولى `startWatch` أخطاءه على الصفحة عبر التوست.
+7. **فرضية 8 (`background.js:318`)**: (8أ — مثبَتة) تشديد `senderAllowed` إلى `if (sender.id !== chrome.runtime.id) return false;` لرفض انتحال `moz-extension://` عند غياب `sender.id`؛ (8ب — مغلقة بالتصميم) ضبط `menusBuilding = false` داخل `removeAll` يكفي لتسلسل إعادة البناء ولا ينتظر callbacks `create` الفارغة في المحاكاة.
+
+**القائمة البيضاء والحوارس (`scripts/`)**:
+- `check-extension-sync.cjs:1904`: تسجيل `'abortInc'` في `W_STATE_PROPS` (25⟶26) مع التعليل، وتحديث فحص `returnToFiltered` لقياس `returnDecide` وفحص `pumpUnits` لمواءمة إزاحة `try`.
+- `check-extension-background.cjs` + `-mutants.spec.cjs`: فحوص ومُفسِّدا `هـ3ج` (فرضية 8أ) و`إ10-ف1` (فرضية 1) — **10/10** و**12/12**.
+- `check-extension-i18n-jsdom.cjs`: فحوص `إ10/ف6`، `إ10/ف1`، `إ10/ف7أ`، `إ10/ف7ب` ومُفسِّدات `㊱..㊳` — **135/0** و**38/38** وضابطين `2/2`.
+- `check-incremental-watch.cjs`: فحوص `⑱..⑳` ومُفسِّدات `م13..م16` — **50/0** و**16/16**.
+
+**القياس الحيّ بعد الإصلاح والحوارس**:
+- **Chrome (`probe_e10_hypotheses.py`)**: `BG_STATUS` عاد بـ`{"ok":true,"resp":{"id":2,"ok":true,"provider":"DirectML","state":...}}`، وبقي `sendDisabled: true` على الصفحة غير القابلة للإرسال في `POPUP_INITIAL` وبعد تبديل اللغة `POPUP_AFTER_LANG`، وبصفر أخطاء Console في المنبثق والعامل الخلفي ويوتيوب (`verifier`).
+- **البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `css-toplevel` **exit 0** · `i18n 99/0` · `i18n-jsdom 135/0 · 38/38` · `background 10/10` · `incremental 50/0 · 16/16`) · `pnpm ext:mutants` **exit 0** (`36/36` · `12/12` · `53/0 · 10/10`) · `pnpm test:web` **36 ملفاً · 445/445** · `pnpm browser:rows` **49/0 (3 صفوف · CDP)** · وحكم `verifier`: **PASS**.

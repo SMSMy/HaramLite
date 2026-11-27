@@ -337,6 +337,110 @@ const MUTANTS_B = [
         wm.close();
       }
     }],
+  ['م13: returnToFiltered تفحص audio.buffered بعد الاكتمال (`song`) فتعلّق الطبقة بلا machineTick (فرضية 3)',
+    (s2) => MUST_CHANGE(s2,
+      'const d = returnDecide(!!(w.firstRun && inc), covered);',
+      "const d = covered ? { next: 'filtered', action: 'switch' } : { next: 'paused', action: 'pause' }; // مُفسَد: فرضية 3"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'status') return { ok: true, state: { running: null, last: { ok: true, url: 'https://www.youtube.com/watch?v=abc', seconds: 60, kept: [[0, 10]] } } };
+          if (m.type === 'result_file') return { ok: true, file: { total: 2, offset: 0, data: hex([1, 2]), done: true } };
+          return { ok: true };
+        },
+        withMSE: false,
+        src: mutatedSrc,
+      });
+      try {
+        const audios = [];
+        const RealA = wm.Audio;
+        wm.Audio = class extends RealA { constructor(...a) { super(...a); Object.defineProperty(this, 'duration', { configurable: true, value: 10 }); Object.defineProperty(this, 'buffered', { configurable: true, value: { length: 1, start: () => 0, end: () => 10 } }); audios.push(this); } };
+        let btn = null;
+        for (let i = 0; i < 25 && !btn; i++) { await sleep(150); btn = wm.document.querySelector('#haramlite-yt-watch'); }
+        if (!btn) return false;
+        btn.click();
+        await sleep(50);
+        if (audios[0]) audios[0].dispatchEvent(new wm.Event('loadedmetadata'));
+        await sleep(80);
+        const vid = wm.document.querySelector('video');
+        if (vid) vid.currentTime = 35;
+        btn.click();
+        btn.click();
+        const lw = hl(wm).liveWatch ? hl(wm).liveWatch() : null;
+        return !!(lw && (lw.sw === 'paused' || lw.overlay));
+      } finally { wm.close(); }
+    }],
+  ['م14: checkStatusForCurrentVideo تقارن run.name بدل run.url بعد إعادة التسمية (فرضية 5)',
+    (s2) => MUST_CHANGE(s2,
+      'if (run && runMatchesVideo(run, location.href) && !BUSY)',
+      "if (run && typeof run.name === 'string' && sameVideo(location.href, run.name) && !BUSY) /* مُفسَد: فرضية 5 */"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'status') return { ok: true, state: { last: null, running: { name: 'Renamed Title', url: 'https://www.youtube.com/watch?v=abc', pct: 0.4, stage: 'separate' } } };
+          return { ok: true };
+        },
+        src: mutatedSrc,
+      });
+      try {
+        let proc = null;
+        for (let i = 0; i < 25 && !proc; i++) { await sleep(150); proc = wm.document.getElementById('haramlite-yt-proc'); }
+        await sleep(50);
+        return !proc || !/40%/.test(proc.textContent);
+      } finally { wm.close(); }
+    }],
+  ['م15: stopWatch لا يوقف pumpUnits الجارية عند الإنهاء (فرضية 4أ)',
+    (s2) => MUST_CHANGE(s2,
+      '    if (w.abortInc) { try { w.abortInc(); } catch { /* gone */ } w.abortInc = null; }\n',
+      '    // مُفسَد: فرضية 4أ — المضخّة تواصل الاستطلاع بعد stopWatch\n'),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      let unitPolls = 0;
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'status') return { ok: true, state: { last: null, running: { name: 'T', url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'song', pct: 0.2 } } };
+          if (m.type === 'page_units') { unitPolls++; return { ok: true, units: [], runDone: false }; }
+          return { ok: true };
+        },
+        withMSE: true,
+        src: mutatedSrc,
+      });
+      try {
+        hl(wm).FETCH_LIMITS.ms = 5;
+        hl(wm).FETCH_LIMITS.polls = 200;
+        const audios = [];
+        const RealA = wm.Audio;
+        wm.Audio = class extends RealA { constructor(...a) { super(...a); audios.push(this); } };
+        let btn = null;
+        for (let i = 0; i < 25 && !btn; i++) { await sleep(150); btn = wm.document.querySelector('#haramlite-yt-watch'); }
+        if (!btn) return false;
+        btn.click();
+        await sleep(50);
+        if (MS_LOG[0]) MS_LOG[0]._fire('sourceopen');
+        await sleep(30);
+        if (audios[0]) audios[0].dispatchEvent(new wm.Event('loadedmetadata'));
+        await sleep(50);
+        btn.dispatchEvent(new wm.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await sleep(30);
+        // أوقف الجلسة عبر yt-navigate-finish ثم راقب استمرار استطلاع page_units
+        wm.history.pushState({}, '', '/watch?v=other999');
+        wm.dispatchEvent(new wm.Event('yt-navigate-finish'));
+        const atStop = unitPolls;
+        await sleep(60);
+        return unitPolls > atStop + 1;
+      } finally { wm.close(); }
+    }],
+  ['م16: awaitMeta تشغّل مؤقت 15s فوراً قبل وصول أول وحدة (فرضية 4ب)',
+    (s2) => MUST_CHANGE(s2,
+      "      if (waitReady && typeof waitReady.then === 'function') {",
+      "      if (false && waitReady) {"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({ responder: async () => ({ ok: true }), src: mutatedSrc });
+      try {
+        const fakeAudio = { addEventListener() {} };
+        const neverReady = new Promise(() => {});
+        try { await hl(wm).awaitMeta(fakeAudio, neverReady, 25); return false; } catch (e) { return /decode|فك|Audio/i.test(String(e)); }
+      } finally { wm.close(); }
+    }],
 ];
 
 async function selfcheck() {
@@ -889,6 +993,124 @@ async function main() {
     report('⑰ التتابع الأمامي والقفز العكسي يحفظان 0 <= appendWindowStart < appendWindowEnd بلا أخطاء',
       !err && hasForwardAndReverse && a.every((x) => x.ws >= 0 && x.ws < x.we),
       err ? err.message : JSON.stringify(a));
+    w.close();
+  }
+
+  /* ⑱ فرضية 3: returnDecide + العودة من الأصلي بعد الاكتمال في وضع song (بلا machineTick) ⇒ تعود filtered بلا طبقة دائمة. */
+  {
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'status') return { ok: true, state: { running: null, last: { ok: true, url: 'https://www.youtube.com/watch?v=abc', seconds: 60, kept: [[0, 10]] } } };
+        if (m.type === 'result_file') return { ok: true, file: { total: 2, offset: 0, data: hex([1, 2]), done: true } };
+        return { ok: true };
+      },
+      withMSE: false,
+    });
+    const RD = hl(w).returnDecide;
+    const dPost = RD(false, false);
+    const dFirst = RD(true, false);
+    report('⑱ returnDecide نقية: بعد الاكتمال تعود filtered حتى مع !covered، وأول معالجة تتوقف',
+      dPost.next === 'filtered' && dPost.action === 'switch' && dFirst.next === 'paused' && dFirst.action === 'pause',
+      JSON.stringify({ dPost, dFirst }));
+    const audios = [];
+    const RealA = w.Audio;
+    w.Audio = class extends RealA { constructor(...a) { super(...a); Object.defineProperty(this, 'duration', { configurable: true, value: 10 }); Object.defineProperty(this, 'buffered', { configurable: true, value: { length: 1, start: () => 0, end: () => 10 } }); audios.push(this); } };
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(150); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (!btn) {
+      report('⑱ جلسة song مكتملة: العودة من الأصلي عند t>cutDur لا تعلق بالطبقة', false, 'الزرّ لم يُحقن');
+    } else {
+      btn.click();
+      await sleep(50);
+      if (audios[0]) audios[0].dispatchEvent(new w.Event('loadedmetadata'));
+      await sleep(80);
+      const vid = w.document.querySelector('video');
+      if (vid) vid.currentTime = 35;
+      btn.click();
+      btn.click();
+      const lw = hl(w).liveWatch ? hl(w).liveWatch() : null;
+      report('⑱ جلسة song مكتملة: العودة من الأصلي عند t>cutDur تعود filtered بلا طبقة (فرضية 3)',
+        !!lw && lw.sw === 'filtered' && lw.overlay === false, JSON.stringify(lw));
+    }
+    w.close();
+  }
+
+  /* ⑲ فرضية 5: runMatchesVideo + checkStatusForCurrentVideo تتابع المهمّة الجارية عبر run.url بعد إعادة تسمية run.name. */
+  {
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'status') return { ok: true, state: { last: null, running: { name: 'My Video Title', url: 'https://www.youtube.com/watch?v=abc', pct: 0.4, stage: 'separate' } } };
+        return { ok: true };
+      },
+    });
+    const RM = hl(w).runMatchesVideo;
+    report('⑲ runMatchesVideo نقية: تطابق run.url رغم تغيّر run.name، مع سقوط خلفي للقديم',
+      RM({ name: 'Title', url: 'https://www.youtube.com/watch?v=abc' }, 'https://www.youtube.com/watch?v=abc&t=12') === true
+      && RM({ name: 'Title', url: 'https://www.youtube.com/watch?v=other' }, 'https://www.youtube.com/watch?v=abc') === false
+      && RM({ name: 'https://www.youtube.com/watch?v=abc' }, 'https://www.youtube.com/watch?v=abc') === true);
+    let proc = null;
+    for (let i = 0; i < 25 && !proc; i++) { await sleep(150); proc = w.document.getElementById('haramlite-yt-proc'); }
+    await sleep(50);
+    report('⑲ checkStatusForCurrentVideo تستأنف التقدّم بعد إعادة التسمية (فرضية 5)',
+      !!proc && /40%/.test(proc.textContent), proc ? proc.textContent : 'لا زر');
+    w.close();
+  }
+
+  /* ⑳ فرضية 4أ+4ب: abort() يوقف استطلاع pumpUnits/pumpMediaSource، وawaitMeta تؤجّل المهلة حتى وصول الوحدة الأولى. */
+  {
+    let polls = 0, slices = 0, allowUnit1 = false;
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'page_units') {
+          polls++;
+          return allowUnit1
+            ? { ok: true, units: [{ k: 1, done: true }], runDone: false }
+            : { ok: true, units: [], runDone: false };
+        }
+        if (m.type === 'page_unit') {
+          return { ok: true, unit: { k: 1, total: 2, offset: 0, data: hex([0xAA, 0xBB]), done: true } };
+        }
+        if (m.type === 'result_file') {
+          slices++;
+          return { ok: true, file: { total: 10, offset: m.offset || 0, data: '', done: false } };
+        }
+        return { ok: true };
+      },
+      withMSE: true,
+    });
+    hl(w).FETCH_LIMITS.ms = 5;
+    hl(w).FETCH_LIMITS.polls = 500;
+    const vid = w.document.querySelector('video');
+    vid.currentTime = 0;
+    const pu = await hl(w).pumpUnits(vid, null, () => 0, () => 30);
+    MS_LOG[0]._fire('sourceopen');
+    await sleep(30);
+    const fakeAudio = { addEventListener() {} };
+    let metaOutcome = 'pending';
+    const metaP = hl(w).awaitMeta(fakeAudio, pu.ready, 35).then(() => { metaOutcome = 'resolved'; }, (e) => { metaOutcome = e.message; });
+    await sleep(75); // ضعف مهلة 35ms قبل وصول الوحدة 1 ⇒ يجب أن تبقى معلَّقة
+    const pendingBeforeUnit1 = metaOutcome === 'pending';
+    allowUnit1 = true;
+    for (let i = 0; i < 40 && metaOutcome === 'pending'; i++) await sleep(15);
+    const rejectedAfterUnit1 = metaOutcome !== 'pending';
+    void metaP;
+    pu.abort();
+    const pollsAtAbort = polls;
+    let pumpErr = null;
+    try { await pu.pump; } catch (e) { pumpErr = e; }
+    await sleep(40);
+    const pm = await hl(w).pumpMediaSource({ offset: 0, total: 10, data: hex([1, 2]), done: false }, null, () => 0, () => 20);
+    MS_LOG[1]._fire('sourceopen');
+    await sleep(30);
+    pm.abort();
+    const slicesAtAbort = slices;
+    try { await pm.pump; } catch (e) { pumpErr = pumpErr || e; }
+    await sleep(40);
+    report('⑳ awaitMeta لا تسقط قبل وصول الوحدة الأولى وتُسقط بعد المهلة عند تجمّد فك الترميز (فرضية 4ب)',
+      pendingBeforeUnit1 && rejectedAfterUnit1, JSON.stringify({ pendingBeforeUnit1, rejectedAfterUnit1, metaOutcome }));
+    report('⑳ abort() يوقف pumpUnits وpumpMediaSource فوراً وبلا رمي fetch.stalled (فرضية 4أ)',
+      !pumpErr && polls === pollsAtAbort && slices <= slicesAtAbort + 1,
+      JSON.stringify({ pumpErr: pumpErr && pumpErr.message, polls, pollsAtAbort, slices, slicesAtAbort }));
     w.close();
   }
 

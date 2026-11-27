@@ -156,6 +156,10 @@ function render(src, languages, opts) {
         popupSent.push(msg);
         if (!cb) return;
         setTimeout(() => {
+          if (typeof (opts && opts.sendFn) === 'function') {
+            opts.sendFn(msg, cb);
+            return;
+          }
           if (down) w.chrome.runtime.lastError = { message: typeof opts.down === 'string' ? opts.down : 'no host' };
           cb(down ? undefined : { ok: true, resp: { state: {} } });
         }, 0);
@@ -170,6 +174,10 @@ function render(src, languages, opts) {
   w.__store = store;
   w.__storeWrites = writes;
   w.__popupSent = popupSent;
+  if (opts && opts.fastPoll) {
+    const realSI = w.setInterval.bind(w);
+    w.setInterval = (fn, ms, ...a) => realSI(fn, Math.min(ms || 0, 5), ...a);
+  }
   w.eval(src.js);
   OPEN_WINDOWS.push(w);
   return w;
@@ -311,6 +319,77 @@ async function measure(src, report) {
     report('إ7/م4: تبديل اللغة يُحدّث #send-result للإنجليزية بصفر عربية (عطل م4)',
       textOf(nonSend, '#send-result') === I18N.en['send.unsendable'] && enSendInBody === 0,
       'sendResult=' + JSON.stringify(textOf(nonSend, '#send-result')) + ' ar=' + enSendInBody);
+    report('إ10/ف6: #btn-send-page يبقى معطّلاً على صفحة غير قابلة للإرسال بعد status وsetLang',
+      nonSend.document.getElementById('btn-send-page').disabled === true,
+      'disabled=' + nonSend.document.getElementById('btn-send-page').disabled);
+  }
+
+  /* إ10/ف1: عند استئناف المنبثق أثناء مهمّة جارية يعرض التقدّم والمزوّد فوراً. */
+  {
+    const runW = render(src, ['en'], {
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'status') {
+          cb({ ok: true, resp: { provider: 'CUDA', state: { running: { name: 'ClipA', url: 'https://www.youtube.com/watch?v=abc', stage: 'separate', pct: 0.42 }, last: null } } });
+        } else cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    const progVis = !runW.document.getElementById('card-progress').classList.contains('hidden');
+    report('إ10/ف1: المنبثق يستأنف التقدّم والمزوّد عند الفتح أثناء مهمّة جارية',
+      progVis && textOf(runW, '#job-pct-val') === '42%' && textOf(runW, '#job-hw-mode') === 'CUDA',
+      JSON.stringify({ progVis, pct: textOf(runW, '#job-pct-val'), hw: textOf(runW, '#job-hw-mode') }));
+  }
+
+  /* إ10/ف7أ+ف7ب: مطابقة sentUrl للمهمات السريعة وعزل POLL_SEQ بعد الإلغاء. */
+  {
+    const wFast = render(src, ['en'], {
+      fastPoll: true,
+      tabUrl: 'https://www.youtube.com/watch?v=fast123',
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'send') { cb({ ok: true, reply: { ok: true } }); return; }
+        if (msg && msg.type === 'native' && msg.message && msg.message.type === 'status') {
+          cb({ ok: true, resp: { provider: 'CPU', state: { running: null, last: { ok: true, seconds: 1.2, url: 'https://youtu.be/fast123' } } } });
+          return;
+        }
+        cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    report('إ10/ف7أ: popupJobDone نقية تطابق sentUrl (بلا الاعتماد على sawRunning وحده)',
+      typeof wFast.popupJobDone === 'function'
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/fast123' } }, false, 'https://www.youtube.com/watch?v=fast123') === true
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/other' } }, false, 'https://www.youtube.com/watch?v=fast123') === false
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/other' } }, true, 'https://www.youtube.com/watch?v=fast123') === true);
+    wFast.document.getElementById('btn-send-page').click();
+    for (let i = 0; i < 15 && wFast.document.getElementById('card-completed').classList.contains('hidden'); i++) await sleep(10);
+    const doneFast = !wFast.document.getElementById('card-completed').classList.contains('hidden');
+    report('إ10/ف7أ: pollProgress تُنهي مهمّةً سريعة عند تطابق sentUrl ولو لم تُرَ running',
+      doneFast, 'completedVisibleFast=' + doneFast);
+
+    let pendingPollReply = null;
+    const w7 = render(src, ['en'], {
+      fastPoll: true,
+      tabUrl: 'https://www.youtube.com/watch?v=fast123',
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'send') { cb({ ok: true, reply: { ok: true } }); return; }
+        if (msg && msg.type === 'native' && msg.message && msg.message.type === 'status') {
+          if (!pendingPollReply) pendingPollReply = cb;
+          return;
+        }
+        cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    w7.document.getElementById('btn-send-page').click();
+    for (let i = 0; i < 15 && !pendingPollReply; i++) await sleep(10);
+    w7.document.getElementById('btn-cancel').click();
+    if (pendingPollReply) pendingPollReply({ ok: true, resp: { provider: 'CPU', state: { running: null, last: { ok: true, seconds: 1.0, url: 'https://www.youtube.com/watch?v=fast123' } } } });
+    await sleep(25);
+    const stuckOnProg = !w7.document.getElementById('card-progress').classList.contains('hidden');
+    const stuckOnDone = !w7.document.getElementById('card-completed').classList.contains('hidden');
+    report('إ10/ف7ب: ردّ status طائر قبل الإلغاء لا يمحو العودة إلى حالة ready',
+      !!pendingPollReply && !stuckOnProg && !stuckOnDone,
+      JSON.stringify({ captured: !!pendingPollReply, stuckOnProg, stuckOnDone }));
   }
 
   report('لغة غير مدعومة (fr-FR) ⇒ ltr/en (الافتراضي المعلَن)',
@@ -1115,6 +1194,15 @@ async function main() {
     /* إ7/م4: عدم إعادة رسم #send-result داخل setLang يترك النصّ العتيق بعد تبديل اللغة. */
     ['㉝ تجاهل HINT_VIEW داخل setLang يبقي #send-result بلغة سابقة (عطل م4)',
       { ...SHIPPED, js: sub(SHIPPED.js, /  if \(HINT_VIEW\) showHint\(HINT_VIEW\.key, HINT_VIEW\.ok\);\n/, '') }, 'fall'],
+    /* إ10/ف6: إعادة تمكين #btn-send-page في setState يكسر حماية الصفحات غير القابلة للإرسال. */
+    ['㊱ setState تعيد el.send.disabled = false وتفكّ تعطيل صفحة غير مرسَلة (فرضية 6)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /  el\.send\.disabled = !TAB_SENDABLE;\n/, '  el.send.disabled = false;\n') }, 'fall'],
+    /* إ10/ف7أ: حذف مطابقة sentUrl في popupJobDone يترك المهمات السريعة عالقة بلا اكتمال. */
+    ['㊲ popupJobDone تتجاهل sentUrl عند غياب running (فرضية 7أ)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /return !!\(sawRunning \|\| \(sentUrl && sameVideoUrl\(sentUrl, st\.last\.url\)\)\);/, 'return !!sawRunning;') }, 'fall'],
+    /* إ10/ف7ب: حذف فحص POLL_SEQ يسمح لردّ status طائر بعد الإلغاء باسترجاع التقدّم. */
+    ['㊳ تجاهل POLL_SEQ يسمح بتغلب ردّ طائر على زر الإلغاء (فرضية 7ب)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /    native\(\{ type: 'status' \}\)\.then\(\(r\) => \{\n      if \(seq !== POLL_SEQ\) return;\n/, "    native({ type: 'status' }).then((r) => {\n") }, 'fall'],
   ];
 
   /* ── مُفسَدات مسار خطأ `content.js` (م٦-ج): كلها في الذاكرة ─────────────── */

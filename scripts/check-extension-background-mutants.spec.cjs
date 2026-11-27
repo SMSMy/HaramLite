@@ -42,6 +42,18 @@ module.exports = {
         "  if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0\n    || url.indexOf('moz-extension://') === 0) {\n    return true;\n  }\n  if (sender.tab) {\n    return /^https?:\\/\\/([a-z0-9-]+\\.)*youtube\\.com\\//i.test(url);\n  }\n  return false;",
         "  if (sender.tab) {\n    return /^https?:\\/\\/([a-z0-9-]+\\.)*youtube\\.com\\//i.test(url);\n  }\n  return url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0 || url.indexOf('moz-extension://') === 0;"
       )],
+    // إ10 (فرضية 8أ): التغاضي عن غياب sender.id يسمح بانتحال moz-extension:// بلا معرّف.
+    ['هـ3ج: السماح بغياب sender.id يمرّر moz-extension:// بلا هوية (فرضية 8)',
+      (s) => s.replace(
+        '  if (sender.id !== chrome.runtime.id) return false;',
+        '  if (sender.id && sender.id !== chrome.runtime.id) return false;'
+      )],
+    // إ10 (فرضية 1): إرسال ping وإسقاط resp يحرم المنبثق من استئناف الحالة.
+    ['إ10-ف1: معالج status يعود إلى ping بلا resp (فرضية 1)',
+      (s) => s.replace(
+        '    sendNative({ type: \'status\' })\n      .then((r) => sendResponse({ ok: true, resp: r }))',
+        '    sendNative({ type: \'ping\' })\n      .then(() => sendResponse({ ok: true }))'
+      )],
     // هـ4: أي مخططٍ يمرّ — javascript:/file: تُرسل ثانيةً.
     ['هـ4: فحص المخطط مقطوع (أي رابط يمرّ)',
       (s) => s.replace("return (typeof raw === 'string' && /^https?:\\/\\/\\S/i.test(raw)) ? raw : null;",

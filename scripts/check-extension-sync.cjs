@@ -1901,7 +1901,7 @@ const CONST_FALSE_RE = /\bif\s*\(\s*(?:false|0|null|undefined|''|""|!\s*(?:true|
 const constFalseHits = (text) => (stripComments(text).match(CONST_FALSE_RE) || []);
 ok(`لا شرط ثابت كاذب في الملف المشحون: if (false) · if (0) · if (null) · if (undefined) · if (!true) · if ('') (وجد ${constFalseHits(src).length})`,
   constFalseHits(src).length === 0, constFalseHits(src).join(' · '));
-const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swOrigin', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · إ2: swOrigin لتمييز أصل الزرّ عن الطبقة · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف
+const W_STATE_PROPS = ['abortInc', 'audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swOrigin', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · إ2: swOrigin لتمييز أصل الزرّ عن الطبقة · إ10: abortInc لإيقاف المضخّة التدريجية عند التوقف · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف
 const wPropsOf = (text) => {
   const out = new Set();
   const re = /\bw\.([A-Za-z_$][\w$]*)/g;
@@ -2457,9 +2457,12 @@ for (const asset of pageInjected) {
   ok('طلب ٥: enterUnfiltered يوقف الصوت المعالج (لا صوتين معاً)',
     !!enterBlock && enterBlock.body.includes('audio.pause()'));
   const returnBlock = extractBlock(src, 'const returnToFiltered = () => {');
-  ok('طلب ٥: returnToFiltered يفرّق المغطى (تبديل فوري) من غير المغطى (افتراضي الجاهزية)',
-    !!returnBlock && returnBlock.body.includes("covered ? 'filtered' : 'paused'") &&
-    returnBlock.body.includes('overlayForPosition(now)'));
+  const rdBlock = extractBlock(src, 'function returnDecide');
+  const rdFn = rdBlock ? new Function(`${rdBlock.full} return returnDecide;`)() : null;
+  ok('طلب ٥ / إ10-ف3: returnToFiltered يفرّق المغطى من غير المغطى عبر returnDecide النقية',
+    !!returnBlock && returnBlock.body.includes('returnDecide(') &&
+    returnBlock.body.includes('overlayForPosition(now)') &&
+    !!rdFn && rdFn(true, true).next === 'filtered' && rdFn(true, false).next === 'paused' && rdFn(false, false).next === 'filtered');
   const toggleBlock = extractBlock(src, 'const toggleHear = () => {');
   ok('طلب ٥: toggleHear يبدّل بالحالة (unfiltered ⇒ عودة، سواه ⇒ أصلي)',
     !!toggleBlock && toggleBlock.body.includes("w.swState === 'unfiltered'"));
@@ -2494,7 +2497,7 @@ for (const asset of pageInjected) {
   }
   const unitsLoop = extractBlock(src, 'for (let k = startUnit; ; k++)');
   ok('طلب ٤: مضخّة الوحدات تفحص تقدّم المهمّة وتعيد العدّاد',
-    !!unitsLoop && unitsLoop.body.includes('runProgressAdvances') && unitsLoop.body.includes('quiet = 0;\n              lastRunPct = run.pct;'));
+    !!unitsLoop && unitsLoop.body.includes('runProgressAdvances') && /quiet = 0;\s+lastRunPct = run\.pct;/.test(unitsLoop.body));
   const growWhile = extractBlock(src, 'let lastRunPct = 0;');
   ok('طلب ٤: مضخّة الملف النامي تفحص تقدّم المهمّة أيضاً',
     !!growWhile && growWhile.body.includes('runProgressAdvances'));

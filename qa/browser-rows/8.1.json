@@ -93,15 +93,15 @@
   "surface": [
     {
       "path": "browser-extension/popup.html",
-      "sha256": "691459d161497b5a6421af822ea81153623085411577e12af0ca737927b96544"
+      "sha256": "cda238711f53a0068fa00000b73288909396ddabc942c18e81eac58bcded4147"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "cf43e558e83f41f18955b4e44e0a8b2120edaf1784d49e3c9816dc519903bf92"
+      "sha256": "6c789de13178cbec41ce246b0669e2cf682e85ebe92f6f73e3f32b496e983757"
     },
     {
       "path": "browser-extension/manifest.json",
-      "sha256": "fa60fe0a0b6e8f1d9f3e345e31c582ccbbc22371acf14d8c6a6112bb9b41ecca"
+      "sha256": "46203d707e8b9bf91bca2f16f3ac4c0e5c74030507c43c0ebd581bff0d761ead"
     },
     {
       "path": "scripts/check-browser-rows.mjs",

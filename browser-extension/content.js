@@ -1031,7 +1031,6 @@
           // Fast jobs can finish between 1.5s polls unseen — the recorded
           // request URL (not the title-derived filename) proves ownership.
           stopPoll();
-          stopPoll();
           BUSY = false;
           if (st.last.ok) {
             LAST = {
@@ -1417,19 +1416,25 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const ms = new MediaSource();
     const url = URL.createObjectURL(ms);
     const sourceOpen = onceEvent(ms, 'sourceopen');
+    let aborted = false;
+    const abort = () => { aborted = true; };
     const pump = (async () => {
       await sourceOpen;
+      if (aborted) return;
       const sb = ms.addSourceBuffer('audio/mpeg');
       try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
       let offset = first.offset + first.data.length / 2;
       let total = first.total || 0;
       let done = !!first.done;
       await appendWithQuotaGuard(sb, hexToBytes(first.data), frontSecs);
+      if (aborted) return;
       if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
       let quiet = 0;
       let lastRunPct = 0;
       while (!done) {
+        if (aborted) return;
         const f = await sliceAt(offset);
+        if (aborted) return;
         total = f.total || 0;
         done = !!f.done;
         if (!f.data.length && !done) {
@@ -1449,15 +1454,17 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         }
         quiet = 0;
         await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+        if (aborted) return;
         await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs);
         offset = f.offset + f.data.length / 2;
         if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
       }
+      if (aborted) return;
       if (ms.readyState === 'open') {
         try { ms.endOfStream(); } catch { /* gone */ }
       }
     })();
-    return { url, pump, ms };
+    return { url, pump, ms, abort };
   }
 
   /* ── وضع الوحدات (الخطوة ٤أ/٣) ─────────────────────────────────────────
@@ -1491,14 +1498,16 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   /** يجلب وحدة كاملة بشرائحها حتى `done` **الوحدة نفسها** (لا الملف كله):
    * الوحدة ~178KB مُقيسة فغالباً شريحة واحدة، والاستطلاع الهادئ
    * (`total:0 · data:"" · done:false`) يحمل حدود `FETCH_LIMITS` كما الناميّ. */
-  async function collectUnit(k, onProg) {
+  async function collectUnit(k, onProg, isAborted) {
     const parts = [];
     let offset = 0;
     let total = 0;
     let done = false;
     let quiet = 0;
     while (!done) {
+      if (isAborted && isAborted()) return new Uint8Array(0);
       const u = await unitSlice(k, offset);
+      if (isAborted && isAborted()) return new Uint8Array(0);
       total = u.total || 0;
       done = !!u.done;
       if (!u.data.length && !done) {
@@ -1531,13 +1540,21 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const appended = new Set();   // ما أُلحق فعلاً — مرجع seekServe لا التخمين
     let marchK = startUnit;       // وحدة الإلحاق الأمامي القادمة
     let serving = false;
+    let aborted = false;
+    let resolveReady = null;
+    let rejectReady = null;
+    const ready = new Promise((res, rej) => { resolveReady = res; rejectReady = rej; });
+    ready.catch(() => {});        // منع رفضٍ غير معالَج إن سقطت المضخّة قبل awaitMeta
+    const markReady = () => { if (resolveReady) { resolveReady(); resolveReady = null; rejectReady = null; } };
+    const failReady = (err) => { if (rejectReady) { rejectReady(err); resolveReady = null; rejectReady = null; } };
+    const abort = () => { aborted = true; markReady(); };
     // **ج-٣ (0.3.0)**: كل الإلحاقات تمرّ بسلسلة واحدة — خصائص النافذة/الإزاحة
     // تُقرأ لحظة تنفيذ الإلحاق، فتداخلُ الإلحاق الأمامي مع خدمة القفز كان
     // سيُرسى وحدةً على مرساة غيرها.
     let appendChain = Promise.resolve();
     const appendUnit = (k, bytes) => {
       const job = appendChain.then(async () => {
-        if (!sb) return;
+        if (!sb || aborted) return;
         const anchor = unitAnchorSecs(k);
         // توسيع النافذة قبل تضييقها يحفظ قيد W3C MSE (0 <= appendWindowStart < appendWindowEnd) أماماً وعكساً
         sb.appendWindowStart = 0;
@@ -1547,6 +1564,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         sb.timestampOffset = anchor;
         await appendWithQuotaGuard(sb, bytes, frontSecs);
         appended.add(k);
+        markReady();
         // §٢-1 (ج-٣-تحوّل): خدمة وحدة تصل السجل المرئي — وحدةٌ كل ~4.44 ث،
         // وهي **أثر الإنتاج الحيّ**: حين توقفت المشاهدة والسجل لا يقول شيئاً
         // كان آخر سطر هنا هو الحدّ المُخدَم حينها.
@@ -1562,63 +1580,79 @@ function keptStretchAround(kept, gapStart, gapEnd) {
      * المخزن الحالي فتُسدّ الفجوة كلها، والإلحاق الأمامي يمضي كما هو.
      * والوحدة غير الجاهزة تُترك: الطبقة (ج-٢) وطلب الأولوية طريقهما. */
     const seekServe = async (t) => {
-      if (serving || !sb) return;
+      if (serving || !sb || aborted) return;
       serving = true;
       try {
         const k0 = unitAt(t || 0);
         const stopK = Math.max(marchK, k0 + 1);
         const { units } = await unitsList();
         for (let k = k0; k < stopK; k++) {
+          if (aborted) break;
           if (appended.has(k)) continue;
           if (!units.some((u) => u.k === k && u.done)) continue;
-          await appendUnit(k, await collectUnit(k, null));
+          await appendUnit(k, await collectUnit(k, null, () => aborted));
         }
       } catch { /* انحدار: الفجوة تبقى والطبقة تُعلن */ }
       finally { serving = false; }
     };
     const pump = (async () => {
-      await sourceOpen;
-      sb = ms.addSourceBuffer('audio/mpeg');
-      try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
-      let quiet = 0;
-      let lastRunPct = 0;
-      for (let k = startUnit; ; k++) {
-        let bytes = null;
-        while (bytes === null) {
-          const { units, runDone } = await unitsList();
-          const ready = units.find((u) => u.k === k && u.done);
-          if (ready) { bytes = await collectUnit(k, onProg); break; }
-          if (runDone) {
-            // المهمّة اكتملت وقائمة الوحدات اكتملت بلا هذه: نهاية ما وُصل
-            // (انحدارٌ مُعلَن أو نهاية الملف) — القناة تُنهى بما أُلحق،
-            // والمشاهدة التالية تسلك الملف الكامل (بوابة الطريق تقلبها).
-            try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* gone */ }
-            // §٢-1 (ج-٣-تحوّل): نهاية الإنتاج حدثٌ مُسمّى في السجل المرئي —
-            // آخر وحدة أُلحقت هي `k−1` (ما قبل الوحدة الغائبة نفسها).
-            hlLog(fill(t('log.watch.end'), { k: Math.max(k - 1, 0) }));
-            return;
-          }
-          if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
-          // طلب المالك 2026-11-24 (>15 د): التنزيل الكامل قد يفوق سقف الصمت
-          // قبل أول وحدة — مضيّ تقدّم المهمّة نفسها يعيد العدّاد، والتجمد
-          // (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
-          try {
-            const s = await native({ type: 'status' });
-            const run = (s && s.state && s.state.running) || null;
-            if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
-              quiet = 0;
-              lastRunPct = run.pct;
+      try {
+        await sourceOpen;
+        if (aborted) return;
+        sb = ms.addSourceBuffer('audio/mpeg');
+        try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
+        let quiet = 0;
+        let lastRunPct = 0;
+        for (let k = startUnit; ; k++) {
+          let bytes = null;
+          while (bytes === null) {
+            if (aborted) return;
+            const { units, runDone } = await unitsList();
+            if (aborted) return;
+            const readyU = units.find((u) => u.k === k && u.done);
+            if (readyU) {
+              bytes = await collectUnit(k, onProg, () => aborted);
+              if (aborted) return;
+              break;
             }
-          } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
-          await sleepMs(FETCH_LIMITS.ms);
+            if (runDone) {
+              markReady();
+              // المهمّة اكتملت وقائمة الوحدات اكتملت بلا هذه: نهاية ما وُصل
+              // (انحدارٌ مُعلَن أو نهاية الملف) — القناة تُنهى بما أُلحق،
+              // والمشاهدة التالية تسلك الملف الكامل (بوابة الطريق تقلبها).
+              try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* gone */ }
+              // §٢-1 (ج-٣-تحوّل): نهاية الإنتاج حدثٌ مُسمّى في السجل المرئي —
+              // آخر وحدة أُلحقت هي `k−1` (ما قبل الوحدة الغائبة نفسها).
+              hlLog(fill(t('log.watch.end'), { k: Math.max(k - 1, 0) }));
+              return;
+            }
+            if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+            // طلب المالك 2026-11-24 (>15 د): التنزيل الكامل قد يفوق سقف الصمت
+            // قبل أول وحدة — مضيّ تقدّم المهمّة نفسها يعيد العدّاد، والتجمد
+            // (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
+            try {
+              const s = await native({ type: 'status' });
+              const run = (s && s.state && s.state.running) || null;
+              if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+                quiet = 0;
+                lastRunPct = run.pct;
+              }
+            } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
+            await sleepMs(FETCH_LIMITS.ms);
+          }
+          if (aborted) return;
+          await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+          if (aborted) return;
+          await appendUnit(k, bytes);
+          marchK = k + 1;
+          quiet = 0;
         }
-        await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
-        await appendUnit(k, bytes);
-        marchK = k + 1;
-        quiet = 0;
+      } catch (err) {
+        failReady(err);
+        throw err;
       }
     })();
-    return { url, pump, ms, seekServe };
+    return { url, pump, ms, seekServe, abort, ready };
   }
 
   /** **بوابة الوحدات**: تبدأ المشاهدة بوضع الوحدات iff وحداتٌ جاهزة
@@ -1642,6 +1676,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   function gateOpen(run, pageUrl) {
     return !!run && run.watch === true && run.mode === 'song' && sameVideo(pageUrl, run.url);
   }
+  /** إ10 (فرضية 5): نقية — مطابقة مهمّة جارية بـ`running.url` (الذي يبقى
+   *  ثابتاً بعد إعادة تسمية `running.name` إلى عنوان الفيديو)، مع السقوط إلى
+   *  `running.name` إن غاب الحقل في مضيف أقدم. */
+  function runMatchesVideo(run, pageUrl) {
+    const target = run && (typeof run.url === 'string' && run.url ? run.url : run.name);
+    return typeof target === 'string' && sameVideo(pageUrl, target);
+  }
   async function gateForPage() {
     try {
       const r = await native({ type: 'status' });
@@ -1658,7 +1699,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       MediaSource.isTypeSupported('audio/mpeg');
     if (!supported) return { url: await collectToBlob(first, onProg), mode: 'full' };
     const p = await pumpMediaSource(first, onProg, frontSecs, estimateSecs);
-    return { url: p.url, mode: 'mse', pump: p.pump };
+    return { url: p.url, mode: 'mse', pump: p.pump, abort: p.abort };
   }
 
   /** قرار الطبقة (نقية — ضابط jsdom ⑨): أين يجب أن تكون طبقة «لم يصل الإنتاج»
@@ -1717,6 +1758,38 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     return covered
       ? { next: 'filtered', action: 'none' }
       : { next: 'paused', action: 'pause' };
+  }
+  /** إ10 (فرضية 3): نقية — العودة من الصوت الأصلي بعد انتهاء المعالجة الأولى
+   *  (`!firstRunUnits`، حيث لا تعمل `machineTick` ولا تتطابق أزمنة أغنية
+   *  مقصوصة مع `video.currentTime`) تعود دوماً إلى `filtered` بلا طبقة عالقة. */
+  function returnDecide(firstRunUnits, covered) {
+    if (!firstRunUnits || covered) return { next: 'filtered', action: 'switch' };
+    return { next: 'paused', action: 'pause' };
+  }
+  /** إ10 (فرضية 4ب): نقية — مهلة فك الترميز لا تبدأ قبل وصول الوحدة الأولى
+   *  (حتى لا يسقط `firstRun` على تنزيل/فصل يفوق 15 ثانية قبل أول إلحاق). */
+  function awaitMeta(a, waitReady, timeoutMs) {
+    const limit = typeof timeoutMs === 'number' ? timeoutMs : 15000;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let to = 0;
+      const finish = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        if (to) clearTimeout(to);
+        fn(arg);
+      };
+      const armTimer = () => {
+        if (!settled && !to) to = setTimeout(() => finish(reject, new Error(t('fetch.decodeFailed'))), limit);
+      };
+      a.addEventListener('loadedmetadata', () => finish(resolve), { once: true });
+      a.addEventListener('error', () => finish(reject, new Error(t('fetch.unsupported'))), { once: true });
+      if (waitReady && typeof waitReady.then === 'function') {
+        waitReady.then(armTimer, () => finish(reject, new Error(t('fetch.decodeFailed'))));
+      } else {
+        armTimer();
+      }
+    });
   }
 
   /** **الطبقة (المرحلة ٣)**: يقفز المشاهد إلى ما لم تُعالجه بعد ⇒ طبقة شبه
@@ -1786,8 +1859,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
 
   window.__hlIncremental = {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
-    pumpUnits, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
-    gateOpen, switchDecide, bufferedCovers, fetchProgressVisible,
+    pumpUnits, pumpMediaSource, unitsList, unitAt, unitsRouteReady, collectUnit, overlayDecide,
+    gateOpen, runMatchesVideo, switchDecide, returnDecide, awaitMeta, bufferedCovers, fetchProgressVisible,
     aheadRoomNeeded, quotaTrimTarget, runProgressAdvances,
     PAGE_SLICE_LEN, SEGMENT_SECS, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
     AHEAD_MAX_SECS, OVERLAY_KEEP_BEHIND_SECS,
@@ -1800,8 +1873,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       : t('watch.line');
   }
 
+  let watchSeq = 0;
+  let pendingAbortInc = null;
+
   async function startWatch() {
     if (WATCH) return;
+    const mySeq = ++watchSeq;
     /* **باب ج-٣-تحوّل (0.3.0)**: `firstRun` — جلسة أول معالجة (لا خريطة بعد)
      * ووحدات ممكنة (جاهزة الآن أو مهمّة هذا الفيديو تُنتجها)، و`gate` — باب
      * الوحدات بلا أي وحدة بعد (التنزيل/التوحيد يجريان فالوحدة الأولى قادمة).
@@ -1855,7 +1932,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           () => (audioRef.current ? audioRef.current.currentTime : 0),
           () => { try { return video.duration || 0; } catch { return 0; } });
         url = p.url;
-        inc = { pump: p.pump, seekServe: p.seekServe };
+        inc = { pump: p.pump, seekServe: p.seekServe, abort: p.abort, ready: p.ready };
       } else {
         const opened = await openPageAudio(onProg,
           () => (audioRef.current ? audioRef.current.currentTime : 0),
@@ -1863,26 +1940,24 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         url = opened.url;
         if (opened.mode === 'mse') inc = opened;
       }
+      pendingAbortInc = inc && typeof inc.abort === 'function' ? inc.abort : null;
     } catch (e) {
       setWatchBtn('ready');
       toast('✗ ' + errText(e, t('fetch.failed')), 4000);
       return;
     }
-    const awaitMeta = (a) => new Promise((resolve, reject) => {
-      const to = setTimeout(() => reject(new Error(t('fetch.decodeFailed'))), 15000);
-      a.addEventListener('loadedmetadata', () => { clearTimeout(to); resolve(); }, { once: true });
-      a.addEventListener('error', () => { clearTimeout(to); reject(new Error(t('fetch.unsupported'))); }, { once: true });
-    });
     const audio = new Audio();
     audio.preload = 'auto';
     audio.src = url;
     audioRef.current = audio;
     try {
-      await awaitMeta(audio);
+      await awaitMeta(audio, inc && inc.ready);
     } catch (e) {
       // ‏MSE فشل قبل الجاهزية ⇒ **العودة للقديم مرة واحدة**: انتظار الكامل
       // (السلوك الحالي) — بلا استثناء يفلت؛ وفشل القديم نفسه ⇒ خروج كما كان.
       if (inc) {
+        if (typeof inc.abort === 'function') inc.abort();
+        pendingAbortInc = null;
         try { URL.revokeObjectURL(url); } catch { /* gone */ }
         try {
           url = await fetchPageAudio(onProg);
@@ -1907,6 +1982,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         toast('✗ ' + errText(e), 4000);
         return;
       }
+    }
+    if (mySeq !== watchSeq || WATCH) {
+      if (inc && typeof inc.abort === 'function') inc.abort();
+      pendingAbortInc = null;
+      try { URL.revokeObjectURL(url); } catch { /* gone */ }
+      return;
     }
     if (inc && inc.pump && typeof inc.pump.catch === 'function') {
       // فشل المضخّة بعد الالتحاق لا يُترك استثناءً بلا التقاط (لا unhandled):
@@ -1963,7 +2044,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // الآلة. swUserPause: وقفة المستخدم يُحترَم — الآلة لا تستأنف فوقها
       // (الطبقة تُزال وحدها عند الجاهزية).
       swState: 'filtered', swOrigin: 'overlay', firstRun, swUserPause: false, swTimer: 0,
+      abortInc: inc && typeof inc.abort === 'function' ? inc.abort : null,
     };
+    pendingAbortInc = null;
     sessionRef = w;
     const SELF_SEEK_MS = 1200; // كان 600؛ مشغّل ثقيل قد يتأخّر play أكثر من ذلك
     const on = (el, ev, fn) => { el.addEventListener(ev, fn); w.handlers.push([el, ev, fn]); };
@@ -2357,15 +2440,16 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (!WATCH || w.swState !== 'unfiltered') return;
       const now = video.currentTime || 0;
       const covered = bufferedCovers(audio.buffered, now);
-      w.swState = covered ? 'filtered' : 'paused';
+      const d = returnDecide(!!(w.firstRun && inc), covered);
+      w.swState = d.next;
       w.swOrigin = 'overlay';
       try { video.muted = true; } catch { /* gone */ }
-      if (covered) {
+      if (d.action === 'switch') {
         setAudioTime('sw-return', audioPos(), true);
         removeOverlay();
         hlLog(fill(t('log.sw.switch'), { s: now.toFixed(1), ms: 0 }));
         toast(t('watch.filtered.back'), 2500);
-        trace('sw-return', 'covered');
+        trace('sw-return', covered ? 'covered' : 'mapped');
         if (!video.paused) playMedia(audio);
       } else {
         if (!video.paused) { try { video.pause(); } catch { /* gone */ } }
@@ -2603,9 +2687,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
 
   function stopWatch(quiet) {
+    watchSeq += 1;
+    if (pendingAbortInc) { try { pendingAbortInc(); } catch { /* gone */ } pendingAbortInc = null; }
     const w = WATCH;
     WATCH = null;
     if (!w) return;
+    if (w.abortInc) { try { w.abortInc(); } catch { /* gone */ } w.abortInc = null; }
     if (w.drift) clearInterval(w.drift);
     if (w.gap) clearInterval(w.gap);
     if (w.tracePulse) clearInterval(w.tracePulse);
@@ -2669,10 +2756,10 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         setWatchBtn('ready');
         return true;
       }
-      // A download-phase job of THIS video still running → track it (the
-      // running name is the request URL there; later phases rename it).
+      // A job of THIS video still running → track it by request URL (`run.url`),
+      // with fallback to `run.name` for older hosts (since `name` becomes the title later).
       const run = st && st.running;
-      if (run && typeof run.name === 'string' && sameVideo(location.href, run.name) && !BUSY) {
+      if (run && runMatchesVideo(run, location.href) && !BUSY) {
         BUSY = true;
         setProc('working', run.pct || 0);
         poll();

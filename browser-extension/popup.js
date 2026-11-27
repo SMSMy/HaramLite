@@ -400,6 +400,7 @@ function show(node, on) { node.classList.toggle('hidden', !on); }
 let STATE = 'ready';
 let DISCONNECT_ERR = null;
 let DONE_VIEW = null;
+let TAB_SENDABLE = false;
 
 /** تصنيف سبب فشل الجسر: رفض الإذن (`forbidden`) أم غياب المضيف (بصفر قراءة `.error`/`.message`). */
 function disconnectKind(err) {
@@ -420,7 +421,7 @@ function setState(state, err) {
   show(el.modes, true);
   show(el.action, true);
   show(el.ytNotice, true);
-  el.send.disabled = false;
+  el.send.disabled = !TAB_SENDABLE;
   el.indicator.className = 'status-dot ok';
   el.statusTitle.textContent = t('status.connected');
   el.statusChannel.textContent = 'Native Messaging';
@@ -560,8 +561,10 @@ function loadTarget() {
     activeTab = (tabs && tabs[0]) || null;
     const url = activeTab && activeTab.url ? activeTab.url : '';
     const sendable = /^https?:/i.test(url);
+    TAB_SENDABLE = sendable;
     el.targetTitle.textContent = (activeTab && activeTab.title) || '—';
     el.targetUrl.textContent = url || '';
+    if (STATE !== 'disconnected') el.send.disabled = !TAB_SENDABLE;
     if (!sendable) {
       el.send.disabled = true;
       showHint('send.unsendable', false);
@@ -589,8 +592,34 @@ function showHint(key, ok) {
   show(el.sendResult, true);
 }
 
+function vidOfUrl(u) {
+  if (!u || typeof u !== 'string') return null;
+  let m = u.match(/[?&]v=([^&#]+)/);
+  if (m) return m[1];
+  m = u.match(/youtu\.be\/([^?&#/]+)/);
+  if (m) return m[1];
+  m = u.match(/\/(shorts|embed|live)\/([^?&#/]+)/);
+  return m ? m[2] : null;
+}
+
+function sameVideoUrl(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const va = vidOfUrl(a);
+  const vb = vidOfUrl(b);
+  return !!va && va === vb;
+}
+
+/** إ10 (فرضية 7): نقية — تحكم باكتمال مهمة المنبثق عند غياب `running` إما
+ *  بعد رصد تشغيلها أو بتطابق رابطها المرسَل للمهمات السريعة/المكررة. */
+function popupJobDone(st, sawRunning, sentUrl) {
+  if (!st || !st.last) return false;
+  return !!(sawRunning || (sentUrl && sameVideoUrl(sentUrl, st.last.url)));
+}
+
+let POLL_SEQ = 0;
 let pollTimer = null;
-function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } POLL_SEQ += 1; }
 
 function renderProgress(st, provider) {
   el.jobName.textContent = st.running.name || '';
@@ -617,30 +646,31 @@ function renderCompleted(last, provider) {
   if (!last.ok) { el.watch.disabled = true; }
 }
 
-function pollProgress() {
+function pollProgress(sentUrl, initialSawRunning) {
   // هـ6 (1.1.10): نداء `stopPoll()` الافتتاحي كان مكرراً فحُذف — آلية الحالة
-  // تضمن فارغَ المؤقّت عند نداء هذه الدالة: نداؤها الوحيد من معالج الإرسال،
-  // وبطاقة الإرسال مخفية أثناء المعالجة (`setState('processing')`)، وكل مخرج
-  // من المعالجة يوقف الاستطلاع صراحة (الاكتمال · الانقطاع بعد 8 أخطاء ·
-  // الإلغاء). والنداءات الثلاثة الباقية هي الإيقافات المقصودة لا مكررٌ بينها.
+  // تضمن فارغَ المؤقّت عند نداء هذه الدالة؛ مع جيل استطلاع `POLL_SEQ` لعزل
+  // الردود الطائرة بعد الإلغاء، ومطابقة `sentUrl` للمهمات السريعة (فرضية 7).
   setState('processing');
+  const seq = ++POLL_SEQ;
   let done = false;
-  let sawRunning = false; // لا نقبل «انتهى» قبل أن نرى هذه المهمة تعمل فعلاً
+  let sawRunning = !!initialSawRunning; // لا نقبل «انتهى» قبل رؤية المهمة أو تطابق رابطها
   let fails = 0;
   pollTimer = setInterval(() => {
     native({ type: 'status' }).then((r) => {
+      if (seq !== POLL_SEQ) return;
       fails = 0;
       const st = (r && r.state) || {};
       const provider = r && r.provider;
       if (st.running) {
         sawRunning = true;
         renderProgress(st, provider);
-      } else if (st.last && sawRunning && !done) {
+      } else if (!done && popupJobDone(st, sawRunning, sentUrl)) {
         done = true;
         stopPoll();
         renderCompleted(st.last, provider);
       }
     }).catch((e) => {
+      if (seq !== POLL_SEQ) return;
       fails += 1;
       if (fails >= 8) {
         stopPoll();
@@ -656,13 +686,13 @@ el.send.addEventListener('click', () => {
   el.send.disabled = true;
   showHint('send.sending', true);
   chrome.runtime.sendMessage({ type: 'send', url, mode }, (resp) => {
-    el.send.disabled = false;
+    el.send.disabled = !TAB_SENDABLE;
     if (chrome.runtime.lastError || !resp || !resp.ok) {
       showHint('send.failed', false);
       return;
     }
     showHint('send.sent', true);
-    pollProgress();
+    pollProgress(url, false);
   });
 });
 
@@ -717,7 +747,11 @@ function boot(got) {
   loadTarget();
   status().then((r) => {
     const st = (r && r.state) || {};
-    if (st.running) { pollProgress(); return; }
+    if (st.running) {
+      renderProgress(st, r.provider);
+      pollProgress(st.running.url || '', true);
+      return;
+    }
     if (st.last && st.last.ok) {
       renderCompleted(st.last, r.provider);
       return;

@@ -282,6 +282,14 @@ const CHECKS = [
       { id: OUR_ID, tab: { id: 10 }, url: 'moz-extension://ff-uuid-1/popup.html' }, respond);
     await tick();
     if (!(c.ports[0].sent.length === 4)) throw new Error('صفحة الإضافة في تبويب Firefox صُدَّت (عطل م2)');
+    // (٤) إ10 (فرضية 8أ): غياب sender.id مع moz-extension:// يُرفض صراحةً ولا يمرّر.
+    const beforeSpoof = out.length;
+    c.nativeListener({ type: 'native', message: { type: 'ping' } },
+      { tab: { id: 11 }, url: 'moz-extension://evil-uuid/popup.html' }, respond);
+    await tick();
+    if (c.ports[0].sent.length !== 4 || !out[beforeSpoof] || out[beforeSpoof].ok !== false) {
+      throw new Error('مرسل moz-extension بلا sender.id مرّ من senderAllowed');
+    }
   }],
 
   ['هـ4: javascript: وfile: لا يُرسلان وhttps: يمرّ', async (ctxF) => {
@@ -339,6 +347,24 @@ const CHECKS = [
     if ('ts' in wire) throw new Error('حمولة الرابط ما زالت تحمل الحقل الميت ts');
     if (typeof wire.id !== 'number') throw new Error('حمولة الرابط بلا معرّف طلب');
     if (wire.url !== 'https://w.example/' || wire.type !== 'link') throw new Error('عقد الرابط تغيّر');
+  }],
+
+  ['إ10/فرضية 1: رسالة status تمرّر طلب الحالة وتعيد resp للمنبثق', async (ctxF) => {
+    const c = ctxF();
+    const out = [];
+    c.nativeListener({ type: 'status' }, { id: OUR_ID }, (r) => out.push(r));
+    await tick();
+    const wire = c.ports[0] && c.ports[0].sent[0];
+    if (!wire || wire.type !== 'status') {
+      throw new Error('معالج status لم يُرسل {type:"status"}: ' + JSON.stringify(wire));
+    }
+    const payload = { ok: true, id: wire.id, provider: 'DirectML', state: { running: null, last: { ok: true } } };
+    c.ports[0]._deliver(payload);
+    await tick();
+    const reply = out[0];
+    if (!reply || !reply.ok || !reply.resp || reply.resp.provider !== 'DirectML' || !reply.resp.state) {
+      throw new Error('معالج status لم يُعد {ok:true, resp}: ' + JSON.stringify(reply));
+    }
   }],
 ];
 

@@ -315,7 +315,7 @@ function urlFor(info) {
  * (بلا `externally_connectable` لا تصل أصلاً — وهذا تثبيتٌ للعقد لا افتراضه). */
 function senderAllowed(sender) {
   if (!sender) return false;
-  if (sender.id && sender.id !== chrome.runtime.id) return false;
+  if (sender.id !== chrome.runtime.id) return false;
   const url = sender.url || '';
   if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
     || url.indexOf('moz-extension://') === 0) {
@@ -330,10 +330,10 @@ function senderAllowed(sender) {
 // The popup asks whether the desktop bridge is reachable.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'status') {
-    // هـ5 (1.1.10): بلا `ts` — الحقل الميت: المضيف (0.2.9 و0.3.0 قياساً) لم
-    // يقرأه قط، والمعرّفُ الذي يُطابَق به الردّ يضبطه sendNative نفسه.
-    sendNative({ type: 'ping' })
-      .then(() => sendResponse({ ok: true }))
+    // إ10 (فرضية 1): إرسال طلب الحالة الفعلي وتمرير `{ state, provider }` عبر
+    // `resp` ليتمكن المنبثق عند الإقلاع من استئناف مهمّة جارية أو بطاقة اكتمال.
+    sendNative({ type: 'status' })
+      .then((r) => sendResponse({ ok: true, resp: r }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true; // keep the channel open for the async reply
   }

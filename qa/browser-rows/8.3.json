@@ -89,19 +89,19 @@
   "surface": [
     {
       "path": "browser-extension/background.js",
-      "sha256": "96980551ef2b1d4c8d2010a15f6f5ca146adfa6dbe466a0e82bce0c32c7475ef"
+      "sha256": "dd025b3628224007ce69cd3ce89d15438d0c4eac6fb166f1e312ca1e285c5339"
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "1c9908f797e81741f7f1b5edfcf13255f5506de2f3861947f20fb6fc8357e6fc"
+      "sha256": "877b55e3f4652df0e6eb77eb8dc815cfae372e7bdc05ddedae747c649c997884"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "cf43e558e83f41f18955b4e44e0a8b2120edaf1784d49e3c9816dc519903bf92"
+      "sha256": "6c789de13178cbec41ce246b0669e2cf682e85ebe92f6f73e3f32b496e983757"
     },
     {
       "path": "browser-extension/popup.html",
-      "sha256": "691459d161497b5a6421af822ea81153623085411577e12af0ca737927b96544"
+      "sha256": "cda238711f53a0068fa00000b73288909396ddabc942c18e81eac58bcded4147"
     },
     {
       "path": "scripts/check-browser-rows.mjs",
@@ -109,7 +109,7 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "c1b01ec668d06b87557bda47ff84a42c6d190ba50dbc0c1d23204f3748418983"
+      "sha256": "36fa56f3bd3f958f0df8fda40b9cc9fe5c116e7d4b77affbaf44d403202e9939"
     },
     {
       "path": "src-tauri/src/pipeline.rs",
