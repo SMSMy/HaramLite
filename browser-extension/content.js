@@ -1537,6 +1537,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       const job = appendChain.then(async () => {
         if (!sb) return;
         const anchor = unitAnchorSecs(k);
+        // توسيع النافذة قبل تضييقها يحفظ قيد W3C MSE (0 <= appendWindowStart < appendWindowEnd) أماماً وعكساً
+        sb.appendWindowStart = 0;
+        sb.appendWindowEnd = Infinity;
         sb.appendWindowStart = anchor;
         sb.appendWindowEnd = anchor + UNIT_SECS;
         sb.timestampOffset = anchor;
@@ -1693,7 +1696,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   /** قرار انتقال واحد — نقية، بلا حالة ولا عناصر: الحالة الحالية وجاهزية
    *  الموضع، والناتج `{ next, action }`. كل حالة تُختبر جدولياً في الحارس،
    *  ولكل فرع مُفسِّد م8/م9/م10 (check-extension-mutants عبر selfcheck). */
-  function switchDecide(state, covered) {
+  function switchDecide(state, covered, origin) {
+    if (state === 'unfiltered' && origin === 'button') {
+      return covered
+        ? { next: 'unfiltered', action: 'none' }
+        : { next: 'paused', action: 'pause' };
+    }
     if (state === 'unfiltered') {
       return covered
         ? { next: 'filtered', action: 'switch' }
@@ -1952,7 +1960,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // المرئي (§٢-1). firstRun: جلسة أول معالجة (وحدات بلا خريطة) وحدها تديرها
       // الآلة. swUserPause: وقفة المستخدم يُحترَم — الآلة لا تستأنف فوقها
       // (الطبقة تُزال وحدها عند الجاهزية).
-      swState: 'filtered', firstRun, swUserPause: false, swTimer: 0,
+      swState: 'filtered', swOrigin: 'overlay', firstRun, swUserPause: false, swTimer: 0,
     };
     sessionRef = w;
     const SELF_SEEK_MS = 1200; // كان 600؛ مشغّل ثقيل قد يتأخّر play أكثر من ذلك
@@ -2316,12 +2324,14 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (overlayRemove && overlaySegment === seg) return;   // الثبات لا إعادة بناء
       if (overlayRemove) { try { overlayRemove(); } catch { /* gone */ } }
       overlaySegment = seg;
-      overlayRemove = showPriorityOverlay(video, seg, { allowUnfiltered: true, onUnfiltered: enterUnfiltered });
+      overlayRemove = showPriorityOverlay(video, seg, { allowUnfiltered: true, onUnfiltered: () => enterUnfiltered('overlay') });
       w.overlayRemove = overlayRemove;
     };
-    const enterUnfiltered = () => {
+    const enterUnfiltered = (origin) => {
       if (!WATCH || w.swState === 'unfiltered') return;
+      const wantOrigin = origin === 'button' && bufferedCovers(audio.buffered, video.currentTime || 0) ? 'button' : 'overlay';
       w.swState = 'unfiltered';
+      w.swOrigin = wantOrigin;
       removeOverlay();
       // فك الكتم (§٢-2): الصوت الأصلي يُسمَع — والحالة تُعطِّل تثبيت الكتم في
       // المعالجات الأربعة (play · volumechange · النبضة · kickAudio).
@@ -2346,6 +2356,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       const now = video.currentTime || 0;
       const covered = bufferedCovers(audio.buffered, now);
       w.swState = covered ? 'filtered' : 'paused';
+      w.swOrigin = 'overlay';
       try { video.muted = true; } catch { /* gone */ }
       if (covered) {
         setAudioTime('sw-return', audioPos(), true);
@@ -2367,7 +2378,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     /** الزرّ أثناء الجلسة (طلب المالك 2026-11-24): تبديل السماع لا إيقاف. */
     const toggleHear = () => {
       if (w.swState === 'unfiltered') returnToFiltered();
-      else enterUnfiltered();
+      else enterUnfiltered('button');
     };
     w.toggleHear = toggleHear;
     const machineTick = () => {
@@ -2375,11 +2386,14 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         if (!WATCH || !w.firstRun || !inc) return;
         const now = video.currentTime || 0;
         const covered = bufferedCovers(audio.buffered, now);
-        const d = switchDecide(w.swState, covered);
+        const d = switchDecide(w.swState, covered, w.swOrigin);
         if (d.action === 'pause') {
+          const wasUnfiltered = w.swState === 'unfiltered';
           w.swState = d.next;
+          w.swOrigin = 'overlay';
           w.swUserPause = video.paused;
           if (!video.paused) { try { video.pause(); } catch { /* gone */ } }
+          if (wasUnfiltered) { try { video.muted = true; } catch { /* gone */ } setWatchBtn('watching'); }
           overlayForPosition(now);
           hlLog(fill(t('log.sw.pause'), { s: now.toFixed(1) }));
           trace('sw-pause', covered ? 'covered' : 'frontier');
@@ -2393,12 +2407,14 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         } else if (d.action === 'switch') {
           const t0 = Date.now();
           w.swState = d.next;
+          w.swOrigin = 'overlay';
           // كتم فوري + إقلاع الصوت المفلتر على الموضع المعيَّن — المخزن يغطي
           // الموضع (شرط القرار) والإرساء بـallowBack (الموضع هو المرجع) ⇒
           // لا فرقعة ولا صمت بين الكتم والإقلاع.
           try { video.muted = true; } catch { /* gone */ }
           setAudioTime('sw-switch', audioPos(), true);
           removeOverlay();
+          setWatchBtn('watching');
           hlLog(fill(t('log.sw.switch'), { s: now.toFixed(1), ms: Date.now() - t0 }));
           toast(t('watch.filtered.back'), 2500);
           trace('sw-switch', `ms=${Date.now() - t0}`);
@@ -2426,6 +2442,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       rate: video.playbackRate,
       route: inc ? (inc.seekServe ? 'units' : 'mse') : 'full',
       sw: w.swState,
+      swOrigin: w.swOrigin,
       overlay: !!document.getElementById('haramlite-priority-overlay'),
     });
     // §٢-1 (ج-٣-تحوّل): بداية الجلسة حدثٌ مُسمّى في السجل المرئي — بمساره.

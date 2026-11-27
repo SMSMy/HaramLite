@@ -88,9 +88,19 @@ class FakeSB {
     this.throwOnce = false;
     this.buffered = { length: 1, end: () => 10 };
     this.timestampOffset = 0;
-    this.appendWindowStart = 0;
-    this.appendWindowEnd = Infinity;
+    this._ws = 0;
+    this._we = Infinity;
     this._l = {};
+  }
+  get appendWindowStart() { return this._ws; }
+  set appendWindowStart(v) {
+    if (!(v >= 0 && v < this._we)) throw new TypeError(`Failed to set the 'appendWindowStart' property on 'SourceBuffer': The value provided (${v}) is outside the range [0, ${this._we}).`);
+    this._ws = v;
+  }
+  get appendWindowEnd() { return this._we; }
+  set appendWindowEnd(v) {
+    if (!(v > this._ws)) throw new TypeError(`Failed to set the 'appendWindowEnd' property on 'SourceBuffer': The value provided (${v}) is not greater than appendWindowStart (${this._ws}).`);
+    this._we = v;
   }
   addEventListener(ev, fn) { (this._l[ev] = this._l[ev] || []).push(fn); }
   _fire(ev) { (this._l[ev] || []).slice().forEach((f) => f({})); }
@@ -293,6 +303,40 @@ const MUTANTS_B = [
       const r = D('unfiltered', true);
       return !!r && r.action !== 'switch';
     }],
+  ['م11: تجاهل أصل الزرّ في switchDecide ⇒ «اسمع الأصلي» يرتد للفلترة فوراً (عطل ٥-ب)',
+    (s2) => MUST_CHANGE(s2,
+      "    if (state === 'unfiltered' && origin === 'button') {\n      return covered\n        ? { next: 'unfiltered', action: 'none' }\n        : { next: 'paused', action: 'pause' };\n    }",
+      "    if (state === 'unfiltered' && origin === 'button') {\n      return covered ? { next: 'filtered', action: 'switch' } : { next: 'paused', action: 'pause' }; // مُفسَد: يرتد للفلترة\n    }"),
+    async (w2) => {
+      const D = hl(w2).switchDecide;
+      const r = D('unfiltered', true, 'button');
+      return !!r && (r.next !== 'unfiltered' || r.action !== 'none');
+    }],
+  ['م12: تضييق appendWindowStart قبل توسيع appendWindowEnd ⇒ انهيار MSE عند الوحدة الثانية',
+    (s2) => MUST_CHANGE(s2,
+      "        sb.appendWindowStart = 0;\n        sb.appendWindowEnd = Infinity;\n        sb.appendWindowStart = anchor;",
+      "        sb.appendWindowStart = anchor; // مُفسَد: يُضبط قبل توسيع appendWindowEnd"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'page_units') return { ok: true, units: [{ k: 1, done: true }, { k: 2, done: true }], runDone: true };
+          if (m.type === 'page_unit') return { ok: true, unit: { k: m.k, total: 2, offset: 0, data: hex([0xA0 + m.k]), done: true } };
+          return { ok: true };
+        },
+        withMSE: true,
+        src: mutatedSrc,
+      });
+      try {
+        hl(wm).FETCH_LIMITS.ms = 1;
+        const vid = wm.document.querySelector('video');
+        if (vid) vid.currentTime = 0;
+        const pu = await hl(wm).pumpUnits(vid, null, () => 0, () => 40);
+        pu.ms._fire('sourceopen');
+        try { await pu.pump; return false; } catch (e) { return /appendWindowStart/.test(String(e)); }
+      } finally {
+        wm.close();
+      }
+    }],
 ];
 
 async function selfcheck() {
@@ -324,7 +368,7 @@ async function selfcheck() {
         ? { ok: true, file: { total: 2, offset: 0, data: hex([1, 2]), done: false } }
         : { ok: true, file: { total: 4, offset: 2, data: hex([3, 4]), done: true } };
     }, withMSE: true, src: mutated });
-    const fell = await expectFall(w2, sent2, blobs2);
+    const fell = await expectFall(w2, sent2, blobs2, mutated);
     w2.close();
     if (fell) { caught += 1; console.log('  ✅ سقط   ' + label); }
     else { console.log('  ❌ مرّ    ' + label + '  ← ثقب في الحارس'); }
@@ -726,6 +770,126 @@ async function main() {
         logMsgs() >= 4, 'log=' + logMsgs());
       w.close();
     }
+  }
+
+  /* ⑮ جدول switchDecide لأصل الزرّ (إ2 / عطل ٥-ب): يبقى غير مفلتر ما دام مغطى، ويتوقف عند الفجوة. */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true, state: { last: null } }) });
+    const D = hl(w).switchDecide;
+    const bCov = D('unfiltered', true, 'button');
+    report('⑮ أصل الزرّ + موضع مغطى ⇒ يبقى unfiltered بلا ارتداد (§عطل ٥-ب)',
+      !!bCov && bCov.next === 'unfiltered' && bCov.action === 'none', JSON.stringify(bCov));
+    const bGap = D('unfiltered', false, 'button');
+    report('⑮ أصل الزرّ + فجوة غير مغطاة ⇒ يوقف ويعيد الكتم',
+      !!bGap && bGap.next === 'paused' && bGap.action === 'pause', JSON.stringify(bGap));
+    const oCov = D('unfiltered', true, 'overlay');
+    report('⑮ أصل الطبقة + موضع مغطى ⇒ يبدّل للفلترة كالأصل',
+      !!oCov && oCov.next === 'filtered' && oCov.action === 'switch', JSON.stringify(oCov));
+    w.close();
+  }
+
+  /* ⑯ جلسة jsdom حيّة: نقر «اسمع الأصلي لوهلة» على موضع مغطى يصمد بعد >500ms، والنقر الثاني يعيد للفلترة، والفجوة تُوقِف وتعيد الكتم والزرّ. */
+  {
+    const responder = async (m) => {
+      if (m.type === 'status') {
+        return { ok: true, state: { last: null, running: {
+          name: 'https://www.youtube.com/watch?v=abc',
+          url: 'https://www.youtube.com/watch?v=abc',
+          stage: 'separate', pct: 0.4, watch: true, mode: 'song',
+        } } };
+      }
+      if (m.type === 'page_units') return { ok: true, units: [], runDone: false };
+      return { ok: true };
+    };
+    const { w } = await makeWindow({ responder, withMSE: true });
+    hl(w).FETCH_LIMITS.ms = 1;
+    hl(w).FETCH_LIMITS.polls = 500;
+    const RealAudio = w.Audio;
+    const audios = [];
+    w.Audio = class extends RealAudio { constructor(...a) { super(...a); audios.push(this); } };
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(200); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (!btn) {
+      report('⑯ الزرّ يُحقَن لقياس الصمود والارتداد', false, 'الزرّ لم يُحقَن');
+      w.close();
+    } else {
+      btn.click();
+      await sleep(60);
+      if (MS_LOG[0]) MS_LOG[0]._fire('sourceopen');
+      await sleep(30);
+      if (audios[0]) {
+        Object.defineProperty(audios[0], 'buffered', { configurable: true, value: { length: 1, start: () => 0, end: () => 10 } });
+        audios[0].dispatchEvent(new w.Event('loadedmetadata'));
+      }
+      await sleep(350);
+      const watchTxtBefore = btn.textContent;
+      btn.click(); // دخول بأصل الزرّ على موضع مغطى [0..10]
+      await sleep(600); // > دورتَي machineTick (250ms × 2)
+      const lwStay = (() => { try { return hl(w).liveWatch(); } catch { return null; } })();
+      const btnTextUnf = btn.textContent;
+      report('⑯ بعد النقر على موضع مغطى + 600ms: يبقى unfiltered (button) ومفكوك الكتم وتبدّل نص الزرّ',
+        !!lwStay && lwStay.sw === 'unfiltered' && lwStay.swOrigin === 'button' && lwStay.muted === false && btnTextUnf !== watchTxtBefore,
+        JSON.stringify({ lwStay, watchTxtBefore, btnTextUnf }));
+      btn.click(); // نقرة ثانية تعود للفلترة فوراً
+      await sleep(150);
+      const lwBack = (() => { try { return hl(w).liveWatch(); } catch { return null; } })();
+      report('⑯ النقرة الثانية تعود فوراً إلى filtered (overlay) ومكتوم الصوت ونص المراقبة',
+        !!lwBack && lwBack.sw === 'filtered' && lwBack.swOrigin === 'overlay' && lwBack.muted === true && btn.textContent === watchTxtBefore,
+        JSON.stringify({ lwBack, btnText: btn.textContent }));
+      btn.click(); // دخول ثالث ثم الانتقال إلى فجوة غير مغطاة
+      await sleep(100);
+      const vid = w.document.querySelector('video');
+      if (vid) vid.currentTime = 25;
+      await sleep(400);
+      const lwGap = (() => { try { return hl(w).liveWatch(); } catch { return null; } })();
+      report('⑯ دخول فجوة غير مغطاة أثناء أصلي-الزرّ ⇒ يتوقف ويعيد الكتم وتظهر الطبقة ويرجع الزرّ',
+        !!lwGap && lwGap.sw === 'paused' && lwGap.swOrigin === 'overlay' && lwGap.muted === true && lwGap.overlay === true && btn.textContent === watchTxtBefore,
+        JSON.stringify({ lwGap, btnText: btn.textContent }));
+      w.close();
+    }
+  }
+
+  /* ⑰ قيد W3C MSE على appendWindow: تشغيل وحدتَي k0 ثم k0+1 (1-أساس) ثم طلب عكسي seekServe(0) ⇒ k=1 بلا أي TypeError. */
+  {
+    let allowEnd = false;
+    let vidRef = null;
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'page_units') {
+          const kStart = hl(w).unitAt((vidRef && vidRef.currentTime) || 60);
+          return {
+            ok: true,
+            units: [{ k: 1, done: true }, { k: kStart, done: true }, { k: kStart + 1, done: true }],
+            runDone: allowEnd,
+          };
+        }
+        if (m.type === 'page_unit') {
+          return { ok: true, unit: { k: m.k, total: 2, offset: 0, data: hex([0xB0 + m.k, 0x01]), done: true } };
+        }
+        return { ok: true };
+      },
+      withMSE: true,
+    });
+    hl(w).FETCH_LIMITS.ms = 1;
+    hl(w).FETCH_LIMITS.polls = 100;
+    vidRef = w.document.querySelector('video');
+    if (vidRef) vidRef.currentTime = 60;
+    let err = null;
+    const pu = await hl(w).pumpUnits(vidRef, null, () => 0, () => 90);
+    pu.ms._fire('sourceopen');
+    try {
+      for (let i = 0; i < 40 && (!pu.ms.sourceBuffer || pu.ms.sourceBuffer.anchors.length < 2); i++) await sleep(10);
+      await pu.seekServe(0);
+      allowEnd = true;
+      await pu.pump;
+    } catch (e) { err = e; }
+    const sb = pu.ms.sourceBuffer;
+    const a = sb ? sb.anchors : [];
+    const hasForwardAndReverse = a.length >= 3 && a[1].ws > a[0].ws && a[2].ws === 0;
+    report('⑰ التتابع الأمامي والقفز العكسي يحفظان 0 <= appendWindowStart < appendWindowEnd بلا أخطاء',
+      !err && hasForwardAndReverse && a.every((x) => x.ws >= 0 && x.ws < x.we),
+      err ? err.message : JSON.stringify(a));
+    w.close();
   }
 
   console.log('');

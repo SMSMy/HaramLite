@@ -4143,3 +4143,26 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - **بلاغ فرق Gecko جديد (موثَّق فقط حسب أمر `إ1` دون تعديل خارج النطاق)**: عند نداء `connectNative('com.harammute.haramlite')` داخل Firefox أعاد المتصفح `"No such native application com.harammute.haramlite"` رغم تسجيل `HKCU\Software\Mozilla\NativeMessagingHosts\com.harammute.haramlite`. وبفحص `omni.ja` (`modules/NativeManifests.sys.mjs:109-117` و`chrome/toolkit/content/extensions/schemas/native_manifest.json`) تبيّن أن مخطط Firefox للـNative Manifest لا يقبل خاصية `"allowed_origins"` الموجودة في الملف المشترك (`bridge.rs:60`) فيرفض `Schemas.normalize` الملف كله ويرد `null`.
 
 **البوّابات**: `pnpm pack:ext` **exit 0** (319.5 KB) · `pnpm pack:ext:firefox` **exit 0** (319.6 KB) · `npx tsc --noEmit` **exit 0** · `pnpm test:web` **36 ملفاً · 445/445** (+3) · `pnpm bridge:codes` **44/0** · `pnpm ext:i18n:live` **124/0 · 31/31** · `pnpm ext:guard` **exit 0** (sync **580/0** · i18n **99/0** · incremental **37/0 · 10/10**) · `pnpm ext:mutants` **exit 0** (**53 أسقط · 10 ضوابط · 0 ثقب**) · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ2 (عطل ٥-ب + عائق MSE مكتشف حيّاً): زرّ «اسمع الأصلي» يصمد على المغطى ومسار `units` يعمل حيّاً (`content.js`)
+
+**العطلان المقيسان قبل الإصلاح**:
+- **عطل ٥-ب (فرضية 2 المؤكَّدة)**: `switchDecide('unfiltered', true)` كان يعيد `{ next: 'filtered', action: 'switch' }` مطلقاً بغضّ النظر عن منشأ الدخول؛ فالنقر على زرّ الشريط «اسمع الأصلي لوهلة ▶» (`toggleHear`) يدخل `unfiltered` من موضع مغطى ثم ترتدّه `machineTick` خلال 250ms إلى `'filtered'`.
+- **عائق MSE في مسار الوحدات (مقيس حيّاً في كروم الحقيقي على `aqz-KE-bpKQ`)**: `appendUnit` (`content.js:1540`) كان يكتب `sb.appendWindowStart = anchor` قبل توسيع `sb.appendWindowEnd` من الوحدة السابقة، فيخرق قيد W3C MSE (`0 <= appendWindowStart < appendWindowEnd`) عند الوحدة الثانية مباشرة وتنهار الجلسة في `haramlite.log`: `Failed to set the 'appendWindowStart' property on 'SourceBuffer': The value provided (17.7633) is outside the range (0, 17.7633].`، ولهذا كان فحص القفز في الحارس يعمل فقط لأن `FakeSB` كانت حقولاً ساكنة بلا فحص النطاق.
+
+**الإصلاح (`browser-extension/content.js`)**:
+1. **منشأ الدخول `swOrigin` (`'button' | 'overlay'`) في الآلة (`content.js`)**:
+   - تبقى دالة `switchDecide(state, covered, origin)` نقية ومحتفظة بفرعها القائم عند `origin !== 'button'`؛ وعند `state === 'unfiltered' && origin === 'button'` يعيد المغطى `{ next: 'unfiltered', action: 'none' }` ويعيد غير المغطى `{ next: 'paused', action: 'pause' }`.
+   - `enterUnfiltered(origin)` يثبّت `w.swOrigin = 'button'` فقط حين يكون الدخول من الزرّ وعلى موضع مغطى (`bufferedCovers(...)`), أمّا عند الفجوة غير المغطاة فيبقى `'overlay'` كي يعبر الفجوة ويعود للفلترة تلقائياً عند أول تغطية.
+   - في `machineTick` (فرعا `pause` و`switch`) وفي `returnToFiltered()`: تُعاد `w.swOrigin = 'overlay'` و`video.muted = true` (عند `wasUnfiltered` في `pause`) ويُحدَّث زرّ الشريط بـ`setWatchBtn('watching')` فلا يعلق نص الزرّ عند الفجوة ولا بعد التبديل التلقائي؛ ويصدر `liveWatch()` الخاصية `swOrigin`.
+2. **حفظ قيد W3C MSE في `appendUnit`**: توسيع النافذة أولاً (`sb.appendWindowStart = 0; sb.appendWindowEnd = Infinity;`) قبل ضبط `[anchor, anchor + UNIT_SECS]`، الصالح للتتابع الأمامي والقفز العكسي معاً.
+
+**الحوارس والاختبارات (`scripts/check-extension-sync.cjs` · `scripts/check-incremental-watch.cjs`)**:
+- تحديث قوائم `check-extension-sync.cjs` واعياً ومعلَّلاً (`CT_ALLOWED` +1 لـ`wasUnfiltered` · `WANT_SYNC_CALLEES` +`setWatchBtn` · `WANT_CONDITIONS.machineTick` +`wasUnfiltered` · `W_STATE_PROPS` +`swOrigin` · توقيع `enterUnfiltered(origin)`).
+- تشديد `FakeSB` في `check-incremental-watch.cjs` بـgetters/setters تفرض `[0, _we)` و`_we > _ws` برمي `TypeError`، وإضافة فحوص `⑮..⑰` (جدول الزرّ · جلسة jsdom للصمود >600ms والنقرة الثانية والفجوة · تتابع أمامي وقفز عكسي) ومُفسدَي `م11` و`م12` (`selfcheck`: **12/12**).
+
+**القياس الحيّ في Chrome الحقيقي (`158.0.8127.88` على يوتيوب `YE7VzlLtp-4` مع `src-tauri\target\release\HaramLite.exe` بنظام `units`)**:
+- `buffered` تقدّم حيّاً عبر الوحدات بلا أي خطأ `appendWindowStart`: `[[0, 39.97]] → [[0, 88.82]] → [[0, 93.26]] → [[0, 97.7]]`، وحتى بعد القفز الأمامي لـ`142.7s` خدم `seekServe` الوحدة فوراً (`[[0, 97.7], [142.11, 146.55]]`).
+- نقر `#haramlite-yt-watch`: قبل النقر `sw:'filtered' · swOrigin:'overlay' · muted:true` ← عند `50ms` و`650ms` و`1650ms`: بقي `sw:'unfiltered' · swOrigin:'button' · muted:false` والنص `«عُد للصوت المعالج ▶»` (صمد >6 دورات `machineTick`) ← النقرة الثانية أعادته فوراً إلى `sw:'filtered' · swOrigin:'overlay' · muted:true · «اسمع الأصلي لوهلة ▶»`.
+
+**البوّابات (أُعيد تشغيلها كاملة بعد الانقطاع عبر `verifier` المستقل)**: `pnpm ext:guard` **exit 0** (`sync 580/0` · `css-toplevel ✓` · `i18n 99/0` · `i18n-jsdom 124/0 · 31/31` · `background 8/8` · `incremental 44/0 · selfcheck 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 8/8` · `i18n 53 أسقط / 10 ضوابط / 0 ثقب`) · `pnpm test:web` **36 ملفاً · 445/445** · `pnpm bridge:codes` **44/0** · وحكم `verifier`: **PASS**.

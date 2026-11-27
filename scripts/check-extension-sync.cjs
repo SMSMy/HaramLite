@@ -156,6 +156,8 @@ const CT_ALLOWED = [
   // طلب المالك 2026-11-24: العودة للصوت المعالج (returnToFiltered) تعيد
   // الكتم — موضع سابع للكتم داخل جسم startWatch.
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // إ2 (عطل ٥-ب): مغادرة «اسمع الأصلي» (أصل الزرّ) عند بلوغ فجوة غير مغطاة يعيد الكتم داخل machineTick.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'w.prevMuted', ctx: 'function stopWatch(' },
@@ -1272,7 +1274,7 @@ const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift
 // ج-٣-تحوّل: نداءات كتلة الآلة تُدرج وعياً — القرار النقي (switchDecide) والجاهزية
 // (bufferedCovers) وطبقة الانتقال (overlayForPosition/removeOverlay) وقناة السجل
 // (hlLog/fill/t) والتشغيل المحصون (playMedia) مع الباقي القائم.
-const WANT_SYNC_CALLEES = ['audioPos', 'bufferedCovers', 'clearTimeout', 'fill', 'gapTick', 'hlLog', 'isGap', 'nextGapStart', 'overlayEval', 'overlayForPosition', 'paceEnter', 'paceExit', 'pacePlan', 'playMedia', 'reanchorAudio', 'removeOverlay', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'switchDecide', 't', 'toast', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف · كتلة الآلة: ج-٣-تحوّل (0.3.0) — والتوست إعلامُ انتقال التبديل
+const WANT_SYNC_CALLEES = ['audioPos', 'bufferedCovers', 'clearTimeout', 'fill', 'gapTick', 'hlLog', 'isGap', 'nextGapStart', 'overlayEval', 'overlayForPosition', 'paceEnter', 'paceExit', 'pacePlan', 'playMedia', 'reanchorAudio', 'removeOverlay', 'setAudioTime', 'setTimeout', 'setWatchBtn', 'skipVideoGaps', 'switchDecide', 't', 'toast', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف · كتلة الآلة: ج-٣-تحوّل (0.3.0) — والتوست إعلامُ انتقال التبديل · إ2: setWatchBtn لإعادة الزرّ عند الفجوة أو التبديل التلقائي
 const RESERVED_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function', 'new', 'do', 'else', 'in', 'of', 'await', 'yield', 'void', 'delete', 'instanceof', 'case', 'super', 'this']);
 const SYNC_PATH_OPENERS = [
   'const gapTick = (boundary, landing) =>', 'const armGapJump = () =>', 'w.drift = setInterval(',
@@ -1365,6 +1367,7 @@ const WANT_CONDITIONS = {
     '!WATCH || !w.firstRun || !inc',
     "d.action === 'pause'",
     '!video.paused',
+    'wasUnfiltered',
     "d.action === 'resume'",
     '!w.swUserPause && video.paused',
     "d.action === 'switch'",
@@ -1898,7 +1901,7 @@ const CONST_FALSE_RE = /\bif\s*\(\s*(?:false|0|null|undefined|''|""|!\s*(?:true|
 const constFalseHits = (text) => (stripComments(text).match(CONST_FALSE_RE) || []);
 ok(`لا شرط ثابت كاذب في الملف المشحون: if (false) · if (0) · if (null) · if (undefined) · if (!true) · if ('') (وجد ${constFalseHits(src).length})`,
   constFalseHits(src).length === 0, constFalseHits(src).join(' · '));
-const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف
+const W_STATE_PROPS = ['audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swOrigin', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · إ2: swOrigin لتمييز أصل الزرّ عن الطبقة · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف
 const wPropsOf = (text) => {
   const out = new Set();
   const re = /\bw\.([A-Za-z_$][\w$]*)/g;
@@ -2450,7 +2453,7 @@ for (const asset of pageInjected) {
   const pollBlock = extractBlock(src, 'function poll()');
   ok('طلب ٥: اكتمال poll ⇒ الحقن التلقائي بعلم الطيران بلا جلسة قائمة',
     !!pollBlock && pollBlock.body.includes('autoWatchInFlight') && pollBlock.body.includes('startWatch()'));
-  const enterBlock = extractBlock(src, 'const enterUnfiltered = () => {');
+  const enterBlock = extractBlock(src, 'const enterUnfiltered = (origin) => {');
   ok('طلب ٥: enterUnfiltered يوقف الصوت المعالج (لا صوتين معاً)',
     !!enterBlock && enterBlock.body.includes('audio.pause()'));
   const returnBlock = extractBlock(src, 'const returnToFiltered = () => {');
