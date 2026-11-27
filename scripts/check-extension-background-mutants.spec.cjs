@@ -38,7 +38,12 @@ module.exports = {
                        'function senderAllowed(sender) {\n  return true; // مُفسَّد')],
     // هـ4: أي مخططٍ يمرّ — javascript:/file: تُرسل ثانيةً.
     ['هـ4: فحص المخطط مقطوع (أي رابط يمرّ)',
-      (s) => s.replace('return (raw && /^https?:\\/\\//i.test(raw)) ? raw : null;', 'return raw;')],
+      (s) => s.replace("return (typeof raw === 'string' && /^https?:\\/\\/\\S/i.test(raw)) ? raw : null;",
+                       "return typeof raw === 'string' ? raw : null;")],
+    // م3 / إ3: فحص المخطط في send معطَّل رغم بقائه في urlFor.
+    ['هـ4ب: معالج send يُمرّر غير http(s) رغم فحص urlFor (عطل م3)',
+      (s) => s.replace("    const url = httpUrl(msg.url);\n    if (!url) {\n      sendResponse({ ok: false, error: 'unsupported url scheme' });\n      return undefined;\n    }\n",
+                       "    const url = msg.url; // مُفسَّد م3\n")],
     // هـ5: الحقل الميت يعود إلى حمولة الرابط.
     ['هـ5: إعادة ts الميت إلى حمولة الرابط',
       (s) => s.replace("const link = { type: 'link', url }; // هـ5: بلا ts — الحقل الميت (لا يقرؤه المضيف قط)",

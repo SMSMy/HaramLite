@@ -296,6 +296,33 @@ const CHECKS = [
     if (c.ports[0].sent.length !== 1) throw new Error('srcUrl غير ويب سقط إلى pageUrl واُرسل');
   }],
 
+  ['م3/إ3: معالج send والمرحل لـlink يرفضان غير http(s) ولا يمرّران للمضيف', async (ctxF) => {
+    const c = ctxF();
+    const replies = [];
+    const respond = (r) => replies.push(r);
+    for (const bad of ['javascript:alert(1)', 'file:///C:/x.txt', 'data:text/html,x', 'https://', '', null, ['https://x']]) {
+      c.nativeListener({ type: 'send', url: bad }, {}, respond);
+      await tick();
+    }
+    c.nativeListener(
+      { type: 'native', message: { type: 'link', url: 'javascript:alert(2)' } },
+      { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html' },
+      respond
+    );
+    await tick();
+    if (c.ports.length && c.ports[0].sent.length) {
+      throw new Error('رابط غير ويب وصل المضيف عبر send/native: ' + JSON.stringify(c.ports[0].sent));
+    }
+    if (replies.length !== 8 || replies.some((r) => !r || r.ok !== false)) {
+      throw new Error('رفض send/native لم يُعِد {ok:false} لجميع الحالات: ' + JSON.stringify(replies));
+    }
+    c.nativeListener({ type: 'send', url: 'https://ok.example/send', mode: 'song' }, {}, respond);
+    await tick();
+    if (!(c.ports[0] && c.ports[0].sent.length === 1 && c.ports[0].sent[0].url === 'https://ok.example/send')) {
+      throw new Error('رابط https صالح عبر send صُدَّ');
+    }
+  }],
+
   ['هـ5: حمولة الرابط بلا ts ومعها معرّف الطلب', async (ctxF) => {
     const c = ctxF();
     await menuLink(c, 'https://w.example/');

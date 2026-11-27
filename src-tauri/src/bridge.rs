@@ -333,11 +333,15 @@ fn handle_host_message(msg: &serde_json::Value) {
             // job_watch_of). الإضافة ≤1.1.9 كانت ترسل `ts` كذلك — **يُتجاهَل** لا
             // يُقرأ (قِيس: لم يقرأه المضيف في 0.2.9 ولا 0.3.0)، فالطلب بلا `ts`
             // يُقبل (اختبار التوافق في أسفل الملف) ومعرّف هـ1 يُصدّ بالرد إن حمله.
-            let url = msg.get("url").and_then(|u| u.as_str()).unwrap_or("");
-            if url.trim().is_empty() {
+            let raw = msg.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            if raw.trim().is_empty() {
                 reply_err(rid, E_BAD_INPUT, "empty url");
                 return;
             }
+            let Some(url) = link_url_of(raw) else {
+                reply_err(rid, E_BAD_INPUT, "unsupported url scheme");
+                return;
+            };
             match write_request(
                 url,
                 job_watch_of(msg),
@@ -599,6 +603,20 @@ fn reply_err(rid: Option<u64>, code: &str, msg: &str) {
         v["detail"] = serde_json::json!(msg);
     }
     reply_ok(rid, v);
+}
+
+/// فحص مخطط رابط الطلب (`http://` أو `https://` غير حساس لحالة الحرف مع وجود لاحقة)؛
+/// يرفض `javascript:` و`file:` و`data:` دفاعاً بالعمق في المضيف وقارئ الطلبات (إ3 / م3).
+pub fn link_url_of(raw: &str) -> Option<&str> {
+    let s = raw.trim();
+    let b = s.as_bytes();
+    if (b.len() > 8 && b[..8].eq_ignore_ascii_case(b"https://"))
+        || (b.len() > 7 && b[..7].eq_ignore_ascii_case(b"http://"))
+    {
+        Some(s)
+    } else {
+        None
+    }
 }
 
 fn write_request(url: &str, watch: bool, mode: Option<&str>) -> Result<String, String> {
@@ -1404,14 +1422,15 @@ fn dispatch_file(path: &Path, ctx: &DispatchCtx) {
             }));
         }
         "link" => {
-            let url = msg
+            let Some(url) = msg
                 .get("url")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if url.is_empty() {
+                .and_then(link_url_of)
+                .map(str::to_string)
+            else {
+                tracing::warn!(target: "bridge", "تخطي طلب برابط غير صالح المخطط أو فارغ");
                 return;
-            }
+            };
             if seen_before(&url) {
                 tracing::warn!(target: "bridge", "طلب مكرر لنفس الرابط — تخطي: {url}");
                 write_state(&serde_json::json!({
@@ -2522,6 +2541,54 @@ mod tests {
             "https://example.invalid/h5_legacy_ts"
         );
         drop(q);
+        teardown(&base);
+    }
+
+    /// **إ3 / م3**: حصر روابط المضيف بـ`http://` و`https://` في `link_url_of` ورفض غيرها في `dispatch_file`.
+    #[test]
+    fn non_http_schemes_are_rejected_at_host_and_dispatcher() {
+        assert_eq!(
+            link_url_of("https://youtu.be/abc"),
+            Some("https://youtu.be/abc")
+        );
+        assert_eq!(
+            link_url_of("  HTTP://example.com/v "),
+            Some("HTTP://example.com/v")
+        );
+        assert_eq!(
+            link_url_of("HTTPS://example.com/v"),
+            Some("HTTPS://example.com/v")
+        );
+        assert_eq!(link_url_of("javascript:alert(1)"), None);
+        assert_eq!(link_url_of("file:///C:/Windows/win.ini"), None);
+        assert_eq!(link_url_of("data:text/html,hi"), None);
+        assert_eq!(link_url_of("https://"), None);
+        assert_eq!(link_url_of("   "), None);
+        assert_eq!(link_url_of("مرحبا_بك_في_عربي"), None);
+
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("i3_scheme");
+        let (ctx, pending) = ctx_with();
+        let bad1 = write_req(
+            "bad_js.json",
+            r#"{"type":"link","url":"javascript:alert(1)"}"#,
+        );
+        let bad2 = write_req("bad_file.json", r#"{"type":"link","url":"file:///C:/x"}"#);
+        let good = write_req(
+            "good.json",
+            r#"{"type":"link","url":"https://example.invalid/ok"}"#,
+        );
+        dispatch_file(&bad1, &ctx);
+        dispatch_file(&bad2, &ctx);
+        assert_eq!(
+            pending.load(Ordering::SeqCst),
+            0,
+            "المخططات غير الويبية لا تدخل الطابور"
+        );
+        dispatch_file(&good, &ctx);
+        assert_eq!(pending.load(Ordering::SeqCst), 1, "الرابط السليم وحده يصفّ");
         teardown(&base);
     }
 

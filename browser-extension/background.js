@@ -295,13 +295,17 @@ chrome.contextMenus.onClicked.addListener((info) => {
  * مخططات الويب لا تُرسَل (لا معنى لإرسالها لمحمّل فيديو، ولا يجوز أن يمرّ رابط
  * مصنوع من الصفحة كأمر). غير `http(s)` ⇒ بلا رابط ⇒ لا إرسال — ولا سقوطٌ إلى
  * مرشّح آخر (srcUrl غير ويب في مسار الفيديو لا يعيد pageUrl). */
+function httpUrl(raw) {
+  return (typeof raw === 'string' && /^https?:\/\/\S/i.test(raw)) ? raw : null;
+}
+
 function urlFor(info) {
   const raw =
     info.menuItemId === MENU_LINK ? info.linkUrl
     : info.menuItemId === MENU_PAGE ? info.pageUrl
     : info.menuItemId === MENU_VIDEO ? (info.srcUrl || info.pageUrl)
     : (info.pageUrl || info.linkUrl || info.srcUrl);
-  return (raw && /^https?:\/\//i.test(raw)) ? raw : null;
+  return httpUrl(raw);
 }
 
 /* هـ3 (1.1.10): فحص المرسل على مُرحِّل `native` — كان `_sender` يمرّ بلا فحص.
@@ -331,10 +335,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // keep the channel open for the async reply
   }
   if (msg && msg.type === 'send') {
+    // م3 / إ3: فحص المخطط قبل الإرسال للمضيف (لا يقتصر على قوائم السياق).
+    const url = httpUrl(msg.url);
+    if (!url) {
+      sendResponse({ ok: false, error: 'unsupported url scheme' });
+      return undefined;
+    }
     // The popup may state a per-request mode (song/clip). Only those two travel:
     // anything else — absent, garbage — lets the app keep its own setting.
     // هـ5: بلا `ts` — الحقل الميت نفسه (عقد الرابط: type/url/mode + معرّف هـ1).
-    const link = { type: 'link', url: msg.url };
+    const link = { type: 'link', url };
     if (msg.mode === 'song' || msg.mode === 'clip') link.mode = msg.mode;
     sendNative(link)
       .then((r) => sendResponse({ ok: true, reply: r }))
@@ -344,11 +354,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // Relay for content scripts: sendNativeMessage is NOT exposed to content
   // scripts — they proxy arbitrary host messages through this worker.
   if (msg && msg.type === 'native' && msg.message) {
+    const inner = msg.message;
     if (!senderAllowed(_sender)) {
       sendResponse({ ok: false, error: 'foreign sender' });
       return undefined;
     }
-    sendNative(msg.message)
+    if (inner.type === 'link' && !httpUrl(inner.url)) {
+      sendResponse({ ok: false, error: 'unsupported url scheme' });
+      return undefined;
+    }
+    sendNative(inner)
       .then((r) => sendResponse({ ok: true, resp: r }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;
