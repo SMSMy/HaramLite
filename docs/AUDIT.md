@@ -4230,3 +4230,9 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - **الحارس (`scripts/check-extension-i18n-jsdom.cjs`)**: إضافة فحوص `[switch/m5]` بالعربية والإنجليزية وبالرجوع للعربية، ومُفسدَي `㉞` (لـ`setProc`) و`㉟` (لـ`setWatchBtn`).
 
 **البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 130/0 · 35/35` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ9 (فرضية 9): تحديث رقم الإضافة في `browser-extension/README.md:27` إلى `1.1.11`
+
+**المقيس قبل التعديل**: سطر `browser-extension/README.md:27` كان ما يزال يذكر `- **الإصدار**: \`1.1.9\`` متخلّفاً عن `manifest.json` (`1.1.11`) و`popup.html:29` (`v1.1.11`). **الإصلاح**: تحديث سطر 27 إلى `1.1.11` مع تلخيص 1.1.10 و1.1.11 وإبقاء تاريخ الإصدارات السابقة دون حذف (تعديل سطرٍ توثيقي واحد — بلا تغيير سلوكي ولا مساس برقم الإصدار `1.1.11`).
+
+**البوّابات**: مطابقة `manifest.json` (`1.1.11`) و`popup.html` (`v1.1.11`) و`README.md:27` (`1.1.11`) + `pnpm pack:ext` **exit 0** + `pnpm pack:ext:firefox` **exit 0** + `pnpm test:web` **36 ملفاً · 445/445**.
