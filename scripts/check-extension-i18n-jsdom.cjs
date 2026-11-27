@@ -163,7 +163,7 @@ function render(src, languages, opts) {
     },
     storage: storageShim(store, writes, listeners),
     tabs: {
-      query: (_q, cb) => cb([{ id: 1, url: 'https://www.youtube.com/watch?v=abc', title: 'Example video' }]),
+      query: (_q, cb) => cb([{ id: 1, url: (opts && opts.tabUrl) || 'https://www.youtube.com/watch?v=abc', title: 'Example video' }]),
       sendMessage: (_id, _m, cb) => cb({ ok: true }),
     },
   };
@@ -298,6 +298,19 @@ async function measure(src, report) {
       textOf(downForb, '#status-title') === I18N.en['status.forbidden'] &&
       textOf(downForb, '.forbidden-steps li') === I18N.en['forbidden.step1'] && enForbInBody === 0,
       'title=' + JSON.stringify(textOf(downForb, '#status-title')) + ' ar=' + enForbInBody);
+  }
+
+  const nonSend = render(src, ['ar'], { tabUrl: 'chrome://extensions' });
+  await sleep(30);
+  report('إ7/م4: #send-result يعرض send.unsendable بالعربية أولاً',
+    textOf(nonSend, '#send-result') === I18N.ar['send.unsendable'],
+    'وُجد ' + JSON.stringify(textOf(nonSend, '#send-result')));
+  if (typeof nonSend.setLang === 'function') {
+    nonSend.setLang('en', false);
+    const enSendInBody = [...nonSend.document.body.textContent].filter((c) => AR.test(c)).length;
+    report('إ7/م4: تبديل اللغة يُحدّث #send-result للإنجليزية بصفر عربية (عطل م4)',
+      textOf(nonSend, '#send-result') === I18N.en['send.unsendable'] && enSendInBody === 0,
+      'sendResult=' + JSON.stringify(textOf(nonSend, '#send-result')) + ' ar=' + enSendInBody);
   }
 
   report('لغة غير مدعومة (fr-FR) ⇒ ltr/en (الافتراضي المعلَن)',
@@ -1078,6 +1091,9 @@ async function main() {
     /* إ6/م6: ابتلاع رفض status في .catch(() => setState('disconnected')) يضيع تشخيص forbidden. */
     ['㉜ ابتلاع خطأ status في boot يعيد بطاقة الانقطاع العادية على forbidden (عطل م6)',
       { ...SHIPPED, js: sub(SHIPPED.js, /\.catch\(\(e\) => setState\('disconnected', e\)\);/, ".catch(() => setState('disconnected'));") }, 'fall'],
+    /* إ7/م4: عدم إعادة رسم #send-result داخل setLang يترك النصّ العتيق بعد تبديل اللغة. */
+    ['㉝ تجاهل HINT_VIEW داخل setLang يبقي #send-result بلغة سابقة (عطل م4)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /  if \(HINT_VIEW\) showHint\(HINT_VIEW\.key, HINT_VIEW\.ok\);\n/, '') }, 'fall'],
   ];
 
   /* ── مُفسَدات مسار خطأ `content.js` (م٦-ج): كلها في الذاكرة ─────────────── */

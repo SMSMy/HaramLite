@@ -366,10 +366,11 @@ function setLang(next, persist) {
   RTL = l === 'ar';
   applyI18n();
   paintLang();
-  // إعادة رسم ما هو معروض الآن (الحالة والوضع وبطاقة الاكتمال) — لا إنشاء جديد.
+  // إعادة رسم ما هو معروض الآن (الحالة والوضع وبطاقة الاكتمال وإشارة الإرسال) — لا إنشاء جديد.
   setState(STATE);
   paintMode();
   if (DONE_VIEW) renderCompleted(DONE_VIEW.last, DONE_VIEW.provider);
+  if (HINT_VIEW) showHint(HINT_VIEW.key, HINT_VIEW.ok);
   if (persist) {
     try {
       if (chrome.storage && chrome.storage.local) chrome.storage.local.set({ [LANG_KEY]: LANG });
@@ -563,16 +564,27 @@ function loadTarget() {
     el.targetUrl.textContent = url || '';
     if (!sendable) {
       el.send.disabled = true;
-      el.sendResult.textContent = t('send.unsendable');
-      el.sendResult.className = 'action-hint bad';
-      show(el.sendResult, true);
+      showHint('send.unsendable', false);
     }
   });
 }
 
 // ── الإرسال والمتابعة ──────────────────────────────────────────────────────
-function hint(msg, ok) {
-  el.sendResult.textContent = msg;
+const HINT_TEXT = {
+  'send.unsendable': () => t('send.unsendable'),
+  'send.sending': () => t('send.sending'),
+  'send.failed': () => t('send.failed'),
+  'send.sent': () => t('send.sent'),
+  'watch.started': () => t('watch.started'),
+  'watch.needPlayer': () => t('watch.needPlayer'),
+};
+let HINT_VIEW = null;
+
+function showHint(key, ok) {
+  const say = HINT_TEXT[key];
+  if (!say) return;
+  HINT_VIEW = { key, ok: !!ok };
+  el.sendResult.textContent = say();
   el.sendResult.className = 'action-hint ' + (ok ? 'ok' : 'bad');
   show(el.sendResult, true);
 }
@@ -642,14 +654,14 @@ el.send.addEventListener('click', () => {
   const url = activeTab && activeTab.url;
   if (!url) return;
   el.send.disabled = true;
-  hint(t('send.sending'), true);
+  showHint('send.sending', true);
   chrome.runtime.sendMessage({ type: 'send', url, mode }, (resp) => {
     el.send.disabled = false;
     if (chrome.runtime.lastError || !resp || !resp.ok) {
-      hint(t('send.failed'), false);
+      showHint('send.failed', false);
       return;
     }
-    hint(t('send.sent'), true);
+    showHint('send.sent', true);
     pollProgress();
   });
 });
@@ -671,7 +683,7 @@ el.watch.addEventListener('click', () => {
   if (!activeTab || !activeTab.id) return;
   chrome.tabs.sendMessage(activeTab.id, { type: 'watch-toggle' }, (resp) => {
     const ok = !chrome.runtime.lastError && resp && resp.ok;
-    hint(ok ? t('watch.started') : t('watch.needPlayer'), !!ok);
+    showHint(ok ? 'watch.started' : 'watch.needPlayer', !!ok);
     if (ok) window.close();
   });
 });

@@ -4206,3 +4206,15 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 **الحوارس والاختبارات (`scripts/check-extension-i18n-jsdom.cjs`)**: دعم تمرير نصّ خطأ مخصّص لـ`opts.down` في `render()`، وقياس `forbidden` بالعربية والإنجليزية بعد `setLang('en')` (صفر عربية)، ومُفسَّد `㉜` الذي يُعيد ابتلاع الخطأ في `boot` ويُسقط الحارس.
 
 **البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 126/0 · 32/32` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ7 (بلاغ م4): إعادة ترجمة `#send-result` عند تبديل اللغة في المنبثق (`popup.js`)
+
+**العطل المقيس قبل الإصلاح (`م4`)**: كان `#send-result` بلا `data-i18n` وكان `loadTarget()` يكتب `t('send.unsendable')` ثم يُغفِله `setLang()` عند تبديل اللغة. **قياس حيّ في Chrome (`158.0.8127.88` عبر `probe_e7_lang.py`)**: بعد نقر `#lang-en` تحوّل المستند (`lang="en" · dir="ltr"`) وبقي `#send-result`: `"هذه الصفحة لا يمكن إرسالها — افتح صفحة فيديو أو صفحة ويب عادية."`.
+
+**الإصلاح (`browser-extension/popup.js`)**: خريطة دوالّ حرفية `HINT_TEXT` بالنمط القائم (`STAGE_LABEL`/`SUB_TEXT` — بلا زيادة في `computedT: 2`) للرسائل الستّ (`send.unsendable` · `send.sending` · `send.failed` · `send.sent` · `watch.started` · `watch.needPlayer`) مع حفظ `HINT_VIEW = { key, ok }` داخل الدالّة الموحدة `showHint(key, ok)` وإعادة رسمها في `setLang()` عبر `if (HINT_VIEW) showHint(HINT_VIEW.key, HINT_VIEW.ok);`.
+
+**القياس الحيّ بعد الإصلاح والحوارس**:
+- **Chrome الحقيقي (`probe_e7_lang.py`)**: `BEFORE_AR` عرض النص العربي ← بعد النقر على `#lang-en`: `AFTER_EN` عرض فوراً `"This page cannot be sent — open a video page or a regular web page."`.
+- **الحارس (`check-extension-i18n-jsdom.cjs`)**: دعم `opts.tabUrl` في `render()` + قياس DOM لإعادة ترجمة `#send-result` عند `setLang('en', false)` وصفر عربية + مفسَّد `㉝` بحذف التحديث داخل `setLang()`.
+
+**البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 128/0 · 33/33` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
