@@ -431,9 +431,13 @@ impl MdxSession {
 
             if provider_type == "cuda" {
                 use ort::execution_providers::CUDAExecutionProvider;
-                b = b
-                    .with_execution_providers([CUDAExecutionProvider::default().build()])
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
+                return crate::cuda_runtime::with_provider_bridge(|| {
+                    let b = b
+                        .with_execution_providers([CUDAExecutionProvider::default().build()])
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    b.commit_from_file(&model_path)
+                        .map_err(|e| SepError::Inference(format!("{}: {e}", model_path.display())))
+                });
             } else if provider_type == "dml" {
                 use ort::execution_providers::DirectMLExecutionProvider;
                 b = b
@@ -1817,30 +1821,17 @@ mod tests {
     /// what caught the missing-cufft / stub-shadowing era.
     #[test]
     fn cuda_ep_registers_with_shipped_runtime() {
-        // Mirror production (`ensure_dll_path`): sweep exe-dir stubs recreated
-        // by every cargo build, and put our bin on the loader search path via
-        // SetDllDirectory (thread-safe API — never `set_var(PATH)` next to
-        // the harness's parallel test threads).
+        let _serial = crate::paths::serial_guard();
+        // Mirror production (`ensure_dll_path` + `with_provider_bridge`): sweep
+        // any 0-byte build stubs and load from active CUDA dir (`user_cuda_dir`
+        // or legacy `exe_dir/bin`) using thread-safe `SetDllDirectoryW`.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 crate::cuda_runtime::sweep_provider_stubs_in(exe_dir);
-                #[cfg(target_os = "windows")]
-                {
-                    use windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW;
-                    let bin = exe_dir.join("bin");
-                    let wide: Vec<u16> = bin
-                        .to_string_lossy()
-                        .encode_utf16()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    unsafe {
-                        let _ = SetDllDirectoryW(wide.as_ptr());
-                    }
-                }
             }
         }
         if !crate::cuda_runtime::is_available() {
-            eprintln!("skipping live CUDA registration: runtime absent beside test binary");
+            eprintln!("skipping live CUDA registration: runtime absent in active CUDA dir");
             return;
         }
         if !crate::cuda_runtime::nvidia_gpu_present() {
@@ -1855,17 +1846,19 @@ mod tests {
             }
         };
         let (res, failed) = watch_ep_errors(|| {
-            (|| -> Result<ort::session::Session, SepError> {
-                let b = ort::session::Session::builder()
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
-                let b = b
-                    .with_execution_providers([
-                        ort::execution_providers::CUDAExecutionProvider::default().build(),
-                    ])
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
-                b.commit_from_file(&model)
-                    .map_err(|e| SepError::Inference(e.to_string()))
-            })()
+            crate::cuda_runtime::with_provider_bridge(
+                || -> Result<ort::session::Session, SepError> {
+                    let b = ort::session::Session::builder()
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    let b = b
+                        .with_execution_providers([
+                            ort::execution_providers::CUDAExecutionProvider::default().build(),
+                        ])
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    b.commit_from_file(&model)
+                        .map_err(|e| SepError::Inference(e.to_string()))
+                },
+            )
         });
         assert!(res.is_ok(), "CUDA session must build with the full runtime");
         assert!(
