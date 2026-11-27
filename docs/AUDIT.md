@@ -4180,3 +4180,15 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - إضافة `non_http_schemes_are_rejected_at_host_and_dispatcher` في `bridge.rs` (فحص `link_url_of` بـ9 حالات + تشغيل `dispatch_file` لملفَي `javascript:`/`file:` مقابل `https://`).
 
 **البوّابات**: `rustfmt --check src-tauri/src/bridge.rs` **exit 0** (بينما `cargo fmt --check` الكلي يبلغ **exit 1** على سطر `src-tauri/src/lib.rs:2071` الموروث خارج إ3) · `cargo clippy --all-targets` **exit 0** (14 تحذيراً فريداً بلا زيادة و0 في `bridge.rs`) · `cargo test --lib` **547/0/11** (+1) · `pnpm bridge:codes` **44/0** (7 رموز · 22 موضعاً) · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 124/0 · 31/31` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 9/9` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.
+
+## 2026-11-27 — إصلاح إ5 (بلاغ م2): ترتيب `senderAllowed` يمرّر صفحة الإضافة المفتوحة تبويباً (`background.js`)
+
+**العطل المقيس قبل الإصلاح (`م2`)**: دالة `senderAllowed(sender)` (`background.js:315-320`) كانت تفحص `if (sender.tab)` (`youtube.com` وحدها) **قبل** فحص أصل الإضافة — وبما أن صفحة الإضافة (`popup.html`) عند فتحها في تبويب تحمل `sender.tab`، كانت تُرفض بـ`{ ok: false, error: "foreign sender" }`. **قياس حيّ في Chrome (`158.0.8127.88` عبر Playwright على `chrome-extension://.../popup.html` كتَبويب)**: قبل الإصلاح أعاد `{ ok: false, error: "foreign sender" }`.
+
+**الإصلاح (`browser-extension/background.js:316-328`)**: التحقق أولاً من `!sender` وعدم تطابق `sender.id`، ثم فحص أصل الإضافة (`chrome-extension://<runtime.id>/` أو `moz-extension://`) وإعادة `true` **قبل** فرع `if (sender.tab)` (الذي يقتصر على `*.youtube.com/`)؛ وإلا `false`.
+
+**القياس الحيّ بعد الإصلاح والحوارس**:
+- **Chrome الحقيقي (`probe_e5_tab.py` بملف مستخدم نظيف بلا كاش ServiceWorker)**: نداء `chrome.runtime.sendMessage({ type: 'native', message: { type: 'ping' } })` من تبويب صفحة الإضافة أعاد `{ ok: true, resp: { app: "HaramLite", id: 2, ok: true } }`.
+- **الحارس والمفسد (`check-extension-background.cjs` · `check-extension-background-mutants.spec.cjs`)**: توسيع فحص `هـ3` بحالتَي تبويب Chrome وFirefox لصفحة الإضافة، وإضافة مُفسَّد `هـ3ب` الذي يعكس ترتيب `sender.tab` أمام أصل الإضافة ويُسقط `هـ3`.
+
+**البوّابات**: `pnpm bridge:codes` **44/0** · `pnpm ext:guard` **exit 0** (`sync 580/0` · `i18n 99/0` · `i18n-jsdom 124/0 · 31/31` · `background 9/0` · `incremental 44/0 · 12/12`) · `pnpm ext:mutants` **exit 0** (`sync 36/0` · `background 10/10` · `i18n 53/0`) · `pnpm test:web` **36 ملفاً · 445/445** · وحكم `verifier`: **PASS**.

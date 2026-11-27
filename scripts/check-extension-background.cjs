@@ -268,12 +268,20 @@ const CHECKS = [
     if (!(c.ports[0] && c.ports[0].sent.length === 1)) throw new Error('سكربت المحتوى على يوتيوب صُدَّ خطأً');
     c.ports[0]._deliver({ ok: true, id: c.ports[0].sent[0].id });
     await tick();
-    // (٣) صفحة الإضافة نفسها (المنبثق): تمرّ.
+    // (٣) صفحة الإضافة نفسها (المنبثق، وكذلك مفتوحةً تبويباً بوجود tab — م2/إ5): تمرّ.
     out.length = 0;
     c.nativeListener({ type: 'native', message: { type: 'status' } },
       { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html' }, respond);
     await tick();
     if (!(c.ports[0].sent.length === 2)) throw new Error('صفحة الإضافة صُدَّت خطأً');
+    c.nativeListener({ type: 'native', message: { type: 'ping' } },
+      { id: OUR_ID, tab: { id: 9 }, url: 'chrome-extension://' + OUR_ID + '/popup.html' }, respond);
+    await tick();
+    if (!(c.ports[0].sent.length === 3)) throw new Error('صفحة الإضافة المفتوحة في تبويب صُدَّت (عطل م2)');
+    c.nativeListener({ type: 'native', message: { type: 'ping' } },
+      { id: OUR_ID, tab: { id: 10 }, url: 'moz-extension://ff-uuid-1/popup.html' }, respond);
+    await tick();
+    if (!(c.ports[0].sent.length === 4)) throw new Error('صفحة الإضافة في تبويب Firefox صُدَّت (عطل م2)');
   }],
 
   ['هـ4: javascript: وfile: لا يُرسلان وhttps: يمرّ', async (ctxF) => {

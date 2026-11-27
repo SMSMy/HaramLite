@@ -36,6 +36,12 @@ module.exports = {
     ['هـ3: فحص المرسل مقطوع (كل مرسل مقبول)',
       (s) => s.replace('function senderAllowed(sender) {',
                        'function senderAllowed(sender) {\n  return true; // مُفسَّد')],
+    // م2 / إ5: عكس الترتيب (فحص sender.tab قبل أصل الإضافة) يرفض صفحة الإضافة المفتوحة تبويباً.
+    ['هـ3ب: فحص sender.tab قبل أصل الإضافة ⇒ يرفض التبويب الإضافي (عطل م2)',
+      (s) => s.replace(
+        "  if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0\n    || url.indexOf('moz-extension://') === 0) {\n    return true;\n  }\n  if (sender.tab) {\n    return /^https?:\\/\\/([a-z0-9-]+\\.)*youtube\\.com\\//i.test(url);\n  }\n  return false;",
+        "  if (sender.tab) {\n    return /^https?:\\/\\/([a-z0-9-]+\\.)*youtube\\.com\\//i.test(url);\n  }\n  return url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0 || url.indexOf('moz-extension://') === 0;"
+      )],
     // هـ4: أي مخططٍ يمرّ — javascript:/file: تُرسل ثانيةً.
     ['هـ4: فحص المخطط مقطوع (أي رابط يمرّ)',
       (s) => s.replace("return (typeof raw === 'string' && /^https?:\\/\\/\\S/i.test(raw)) ? raw : null;",

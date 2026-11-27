@@ -316,12 +316,15 @@ function urlFor(info) {
 function senderAllowed(sender) {
   if (!sender) return false;
   if (sender.id && sender.id !== chrome.runtime.id) return false;
-  if (sender.tab) {
-    return /^https?:\/\/([a-z0-9-]+\.)*youtube\.com\//i.test(sender.url || '');
-  }
   const url = sender.url || '';
-  return url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
-    || url.indexOf('moz-extension://') === 0;
+  if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
+    || url.indexOf('moz-extension://') === 0) {
+    return true;
+  }
+  if (sender.tab) {
+    return /^https?:\/\/([a-z0-9-]+\.)*youtube\.com\//i.test(url);
+  }
+  return false;
 }
 
 // The popup asks whether the desktop bridge is reachable.
