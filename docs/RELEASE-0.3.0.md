@@ -13,7 +13,7 @@
 | البند | القيمة المقيسة |
 |---|---|
 | **إصدار التطبيق** | **`0.3.0`** — موحَّد في `package.json` · `src-tauri/tauri.conf.json` · `src-tauri/Cargo.toml` · `src-tauri/Cargo.lock` (`pnpm versions:check`) |
-| **إصدار الإضافة** | **`1.1.11`** — دورة مستقلة في `browser-extension/manifest.json` (`335,619` بايت Chrome · `335,666` بايت Firefox في بناء الحزمة الأخير) |
+| **إصدار الإضافة** | **`1.1.11`** — دورة مستقلة في `browser-extension/manifest.json` (`335,619` بايت Chrome · `335,699` بايت Firefox في بناء الحزمة الأخير) |
 | **الوسم والالتزام** | `v0.3.0` ⇐ `f587bb65a565d557e903168bc2b1628b8adfa33c` (`built_at_utc: 2026-11-28T15:33:34.245Z`) |
 | **بيئة البناء** | `rustc 1.95.0 (59807616e 2026-04-14)` · `cargo 1.95.0 (f2d3ce0bd 2026-03-21)` · `Node v25.9.0` · `Tauri 2.11.5` (`tauri-cli 2.11.4`) · `win32-x64` |
 | **بيان المكوّنات (SBOM)** | `788` مكوّناً (`577` Rust/Cargo · `211` Node · تغطية الرخص: `577` cargo · `136` node · بصمة المكوّنات `c4b8681e9790546c0a56c2c0ec34057eefd104e501b6504b688063a85bd2955a`) |
@@ -59,7 +59,7 @@
 - **ما قِيس على شجرة `0.3.0` بعد بناء الإصدار وتحديث الموقع**:
   - `node scripts/check-rust-baselines.cjs --allow-dirty`: **`570` اختبار Rust ناجح · `0` فاشل · `11` مُهمَل · `14/14` موضع `clippy` فريد · الجرد `570/570` (`0` غائب)** (`qa/rust-baselines.json`).
   - `pnpm test:web`: **`36` ملف اختبار · `450/450` ناجح**.
-  - `pnpm ext:guard` و`pnpm ext:mutants`: **`580/580` مزامنة + `1` CSS + `99/0` تعريب (`5` ملفات) + `135/0` DOM (`39/39` مُفسَد) + `10` سلوك خلفية + `56/0` مشاهدة تدريجية**؛ وحاكم المُفسَدات **`53` مُسقَط / `10` ضابط / `0` ثقوب**.
+  - `pnpm ext:guard` و`pnpm ext:mutants`: **`580/580` مزامنة + `1` CSS + `100/0` تعريب (`5` ملفات) + `135/0` DOM (`39/39` مُفسَد) + `10` سلوك خلفية + `56/0` مشاهدة تدريجية**؛ وحاكم المُفسَدات **`54` مُسقَط / `10` ضابط / `0` ثقوب**.
   - `pnpm bridge:codes` (`44/0` · `7` رموز في `23` موضعاً) · `pnpm atomic:guard` (`13` موضعاً) · `pnpm settings:parity` (`24 = 24`) · `pnpm separation:entry` (`6` مواضع مسموحة: `5` اختبارات + `1` غلاف · `0` غير مسموح).
   - `pnpm release:verify` (`HaramLite.exe` `37,017,600` بايت · `3` أعلام حيّة) · `pnpm release:parity` (`5/5` أدوار) · `pnpm matrix:check` (`66` صفاً · `20` إلزامية) · `pnpm guards:selfcheck:all` (`ضوابط 18/18 · مُفسَدات 85/85 · صفر مدخل 18/18`) · `pnpm notices:fidelity` (`4 · 16 · 577 · 32 · 11`) · `node scripts/check-layout.cjs` (`30` صندوقاً عائماً عبر `6` حالات · `234/234` تبويب).
   - حراس الموقع والروابط والتعريب (`pnpm site:css` · `pnpm site:check` · `pnpm site:latest-trust` · `pnpm doc:commands`).

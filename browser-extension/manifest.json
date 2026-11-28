@@ -22,7 +22,10 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "haramlite_bridge@harammute.app"
+      "id": "haramlite_bridge@harammute.app",
+      "data_collection_permissions": {
+        "required": ["none"]
+      }
     }
   },
   "icons": {

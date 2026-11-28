@@ -19,7 +19,7 @@
 | إصدار التطبيق (المشحون) | **0.3.0** — موحَّد في `package.json` · `src-tauri/tauri.conf.json` · `src-tauri/Cargo.toml` · `src-tauri/Cargo.lock` (مفحوص بـ`pnpm versions:check`) |
 | الإصدار **المنشور** | **0.3.0** — منشور بتاريخ `2026-11-28T15:48:13Z` على [`releases/tag/v0.3.0`](https://github.com/SMSMy/HaramLite/releases/tag/v0.3.0) |
 | وسم الإصدار | `v0.3.0` — على الالتزام `f587bb65a565d557e903168bc2b1628b8adfa33c` (`release/0.3.0`)؛ الأصول مبنيّة محلّياً عبر `pnpm tauri build` ومدقّقة البصمات ثلاثيّاً |
-| إضافة المتصفح | **1.1.11** — دورة إصدار **مستقلة** عن التطبيق، فلا توحَّد معه (`browser-extension/manifest.json` · `335,619` B Chrome · `335,666` B Firefox) |
+| إضافة المتصفح | **1.1.11** — دورة إصدار **مستقلة** عن التطبيق، فلا توحَّد معه (`browser-extension/manifest.json` · `335,619` B Chrome · `335,699` B Firefox) |
 | `HaramLite_0.3.0_x64-setup.exe` | `195,280,272` بايت (`186.2 MB`) · `sha256:d1ec2849f073f8eef9369f9ab3896b7cf19f592c2533ab981511a7d59cb72b85` |
 | `HaramLite_0.3.0_x64_en-US.msi` | `234,893,312` بايت (`224.0 MB`) · `sha256:ae5683a52e4166676bb22343a196955ba0dd8689d24d996b20da381d0255008b` |
 
@@ -36,13 +36,13 @@
 | clippy | **0 خطأ** · 14 تحذيراً موثَّقاً (محرَسة بخطّ أساس) | `cargo clippy --all-targets` ضمن بوابة `qa/rust-baselines.json` — **14/14 موضعاً فريداً · 0 خطأ** |
 | حرّاس الواجهة | **450 حالة · 36 ملفاً · 0 فاشل** | `pnpm test:web` — **مقيس 2026-11-28 على شجرة `release/0.3.0`** (`Test Files 36 passed · Tests 450 passed`) |
 | حارس الهندسة (تخطيط) | **يمرّ** على 6 حالات نافذة و**30 صندوقاً** عائماً و**234/234** قياس تبويب إعدادات | `node scripts/check-layout.cjs` (على `dist/` المبنية) — **مقيس 2026-11-28**: `measured 30 floating box(es) across 6 window state(s)` · `234/234 tab-id measurement(s) drawn` |
-| حراسة الإضافة | **881 فحصاً · 0 فاشل** (`580` مزامنة + `1` CSS + `99` تعريب على `5` ملفات + `135` DOM بـjsdom + `10` سلوك خلفية + `56` مشاهدة تدريجية) | `pnpm ext:guard` — **مقيس 2026-11-28 على شجرة `0.3.0`** (و`check-incremental-watch.cjs --selfcheck` يمرّ، و`check-extension-i18n-jsdom` يسقط `39/39` مُفسَداً) |
-| مُفسَدات الإضافة | **أسقط 53 · مرّ ضابطاً 10 · ثقوب 0 · اصطياد كاذب 0** | `pnpm ext:mutants` (بوابة **سلبية** شاملة للمحتوى والخلفية والتعريب) — **مقيس 2026-11-28** |
+| حراسة الإضافة | **882 فحصاً · 0 فاشل** (`580` مزامنة + `1` CSS + `100` تعريب على `5` ملفات + `135` DOM بـjsdom + `10` سلوك خلفية + `56` مشاهدة تدريجية) | `pnpm ext:guard` — **مقيس 2026-11-28 على شجرة `0.3.0`** (و`check-incremental-watch.cjs --selfcheck` يمرّ، و`check-extension-i18n-jsdom` يسقط `39/39` مُفسَداً) |
+| مُفسَدات الإضافة | **أسقط 54 · مرّ ضابطاً 10 · ثقوب 0 · اصطياد كاذب 0** | `pnpm ext:mutants` (بوابة **سلبية** شاملة للمحتوى والخلفية والتعريب) — **مقيس 2026-11-28** |
 | **مُفسَدات رست** | **فحص ذاتي 6/6 + بوابة 3/3** | `pnpm rust:mutants` (و`guards:selfcheck:all` الذي يُشغّل فحصها الذاتي `6/6`) |
 | حارس مدخل الفصل الواحد | **6 مواضع مسموحة · 0 غير مسموح** (`5` مباشرة في الاختبارات · `0` في مسار المنتج · `1` غلاف) | `pnpm separation:entry` — **مقيس 2026-11-28** (`0 غير مسموح`) |
 | بوّابة الحرّاس | **ضوابط 18/18 · مُفسَدات 85/85 · صفر مدخل 18/18** | `pnpm guards:selfcheck:all` — **مقيس 2026-11-28** في 59.5 ث · مع `release:verify` (`37,017,600` B · 3 أعلام حيّة) و`bridge:codes` (`44/0`) و`atomic:guard` (`13/13`) و`settings:parity` (`24=24`) و`notices:fidelity` (`4 · 16 · 577 · 32 · 11`) |
 | مُقيِّمات المصفوفة والامتثال | `matrix:check` **66 صفاً (20 إلزامية)** · `release:parity` **5/5** · `site:check` **21 صفحة** | `pnpm matrix:check` · `pnpm release:parity` · `pnpm site:css` · `pnpm site:check` · `pnpm site:latest-trust` · `pnpm doc:commands` |
-| إنجليزية الإضافة | **99 فحصاً تعريباً + 135 فحص DOM حيّاً (`39/39` مُفسَد)** · الإضافة **1.1.11** | `pnpm ext:guard` · `pnpm ext:mutants` · وحزمة المتجر (`Chrome` و`Firefox` MV3) تحمل `_locales/ar|en` و`__MSG_appName__` |
+| إنجليزية الإضافة | **100 فحصاً تعريباً + 135 فحص DOM حيّاً (`39/39` مُفسَد)** · الإضافة **1.1.11** | `pnpm ext:guard` · `pnpm ext:mutants` · وحزمة المتجر (`Chrome` و`Firefox` MV3) تحمل `_locales/ar|en` و`__MSG_appName__` |
 | البناء من المصدر | ✔ يُبنى (tailwind + vite + tauri) | `pnpm tauri build` — أُعيد بناؤه محلياً لإصدار `0.3.0` على الالتزام `f587bb6` |
 
 **وما يفعله التطبيق فعلاً**: يفصل الموسيقى عن الكلام **محلياً** بنموذج `UVR-MDX-NET-Voc_FT`

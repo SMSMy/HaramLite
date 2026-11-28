@@ -168,6 +168,15 @@ function main() {
   }
 
   const manifest = manifestForTarget(rawManifest, args.target);
+  if (args.target === 'firefox') {
+    const req = manifest.browser_specific_settings?.gecko?.data_collection_permissions?.required;
+    const valid = Array.isArray(req) && req.length > 0 && req.every((v) => typeof v === 'string' && v.length > 0)
+      && (!req.includes('none') || req.length === 1);
+    if (!valid) {
+      console.error('pack: Firefox requires valid browser_specific_settings.gecko.data_collection_permissions.required');
+      process.exit(1);
+    }
+  }
 
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') },
