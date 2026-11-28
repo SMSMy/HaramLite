@@ -372,20 +372,10 @@ fn handle_host_message(msg: &serde_json::Value) {
             }
         }
         "page_units" => {
-            // الخطوة ٤أ/٣: وحدات الخطوة الجاهزة — **الحقيقة على القرص**:
-            // إعادة التسمية الذرّية تضمن أن الظاهر مكتمل لا نصف مكتمل.
-            // و`runDone` إشارةُ «لا وحدات قادمة» للعميل: بلاها يظلّ يستطلع
-            // عند الاكتمال حتى يُعلن `fetch.stalled` ظلماً.
+            // الخطوة ٤أ/٣: وحدات الخطوة الجاهزة — **الحقيقة على القرص** مع التحقق من المالك:
+            // لا تعود وحدات فيديو سابق أو ملغى أو مهمّة حفظ تُعرَض على فيديو آخر.
             let st = read_state();
-            let run_done = state_run_done(&st);
-            reply_ok(
-                rid,
-                serde_json::json!({
-                    "ok": true,
-                    "units": list_page_units(&page_audio_dir()),
-                    "runDone": run_done,
-                }),
-            );
+            reply_ok(rid, page_units_reply(&st, &page_audio_dir()));
         }
         "page_unit" => {
             // شريحة بايتات من وحدة واحدة بمرساتها المطلقة من الشبكة —
@@ -405,6 +395,28 @@ fn handle_host_message(msg: &serde_json::Value) {
                 serde_json::json!({
                     "ok": true,
                     "unit": serve_unit_slice(&page_audio_dir(), k, offset, len),
+                }),
+            );
+        }
+        "page_clip_chunks" => {
+            let st = read_state();
+            reply_ok(rid, page_clip_chunks_reply(&st, &page_audio_dir()));
+        }
+        "page_clip_chunk" => {
+            let Some(k) = msg.get("k").and_then(|v| v.as_u64()).map(|v| v as usize) else {
+                reply_err(rid, E_BAD_INPUT, "missing chunk k");
+                return;
+            };
+            let offset = msg.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let len = msg
+                .get("len")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(PAGE_SLICE_MAX as u64) as usize;
+            reply_ok(
+                rid,
+                serde_json::json!({
+                    "ok": true,
+                    "chunk": serve_clip_chunk_slice(&page_audio_dir(), k, offset, len),
                 }),
             );
         }
@@ -715,16 +727,52 @@ fn write_log_note(level: &str, message: &str) -> Result<String, String> {
 /// protocol caps messages at 1MB — 256KB binary ≈ 524KB JSON, safe margin.
 pub const PAGE_SLICE_MAX: usize = 262144;
 
-/// Pure slice (unit-tested): clamped offset, lowercase hex, done flag.
+/// Encode raw bytes as lowercase hex using a constant lookup table.
+fn encode_hex_lut(slice: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = Vec::with_capacity(slice.len() * 2);
+    for &b in slice {
+        hex.push(HEX[(b >> 4) as usize]);
+        hex.push(HEX[(b & 0x0f) as usize]);
+    }
+    String::from_utf8(hex).unwrap_or_default()
+}
+
+/// Pure slice (unit-tested): clamped offset, lowercase hex via LUT, done flag.
+#[cfg(test)]
 pub fn slice_bytes(bytes: &[u8], offset: usize, len: usize) -> (usize, String, bool) {
     let total = bytes.len();
     let off = offset.min(total);
     let end = (off + len.min(PAGE_SLICE_MAX)).min(total);
-    let mut hex = String::with_capacity((end - off) * 2);
-    for b in &bytes[off..end] {
-        hex.push_str(&format!("{b:02x}"));
+    (off, encode_hex_lut(&bytes[off..end]), end >= total)
+}
+
+/// قراءة شريحة واحدة بالموضع فقط (`File::seek` + `Read`) بدل قراءة كامل الملف من القرص.
+fn read_file_slice(
+    path: &std::path::Path,
+    offset: usize,
+    len: usize,
+) -> std::io::Result<(usize, usize, String, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let total = usize::try_from(file.metadata()?.len()).unwrap_or(usize::MAX);
+    let off = offset.min(total);
+    let want = len.min(PAGE_SLICE_MAX).min(total - off);
+    if want > 0 {
+        file.seek(SeekFrom::Start(off as u64))?;
     }
-    (off, hex, end >= total)
+    let mut buf = vec![0u8; want];
+    let mut read_n = 0usize;
+    while read_n < want {
+        let n = file.read(&mut buf[read_n..])?;
+        if n == 0 {
+            break;
+        }
+        read_n += n;
+    }
+    buf.truncate(read_n);
+    let at_end = off + read_n >= total;
+    Ok((total, off, encode_hex_lut(&buf), at_end))
 }
 
 /// Serve ONLY the recorded last page-audio (same rule as open_file — the
@@ -793,29 +841,21 @@ fn list_page_units(dir: &std::path::Path) -> Vec<crate::unit_sink::UnitInfo> {
     units
 }
 
-/// خدمة شريحة بايتات من وحدة واحدة. العقد (`serve_slice_from`) نفسه لكن
-/// على مستوى الوحدة: `total` = بايتات **تلك الوحدة** (لا الملف كله)،
-/// و`done` = اكتمال **تلك الوحدة**. والوحدة الغائبة ليست عطلاً:
-/// `total: 0 · data: "" · done: false` — استطلاعٌ هادئ كالملفّ الناميّ
-/// (نمط المُفسِّر ١)، لا رمزُ خطأ يُترجم.
-fn serve_unit_slice(
-    dir: &std::path::Path,
+/// خدمة شريحة بايتات من ملف وحدة أو مقطع clip بالوصول العشوائي (`File::seek`) لمنع قراءة كامل الملف.
+fn serve_chunk_file_slice(
+    path: &std::path::Path,
     k: usize,
     offset: usize,
     len: usize,
 ) -> serde_json::Value {
-    let path = dir.join(crate::unit_sink::unit_file_name(k));
-    match std::fs::read(&path) {
-        Ok(bytes) => {
-            let (off, data, at_end) = slice_bytes(&bytes, offset, len);
-            serde_json::json!({
-                "k": k,
-                "total": bytes.len(),
-                "offset": off,
-                "data": data,
-                "done": at_end,
-            })
-        }
+    match read_file_slice(path, offset, len) {
+        Ok((total, off, data, at_end)) => serde_json::json!({
+            "k": k,
+            "total": total,
+            "offset": off,
+            "data": data,
+            "done": at_end,
+        }),
         Err(_) => serde_json::json!({
             "k": k,
             "total": 0,
@@ -826,9 +866,64 @@ fn serve_unit_slice(
     }
 }
 
-/// تفريغ وحدات مهمّة سابقة عند بدء مهمّة جديدة — وحداتٌ لا تصف صوت
-/// المهمّة الحالية كذبٌ للمشغّل (ثابت «الخريطة تصف الملف المُسلَّم»)،
-/// فلا تختلط وحداتُ ملفٍّ بصوت ملفٍّ آخر في المجلد نفسه.
+fn serve_unit_slice(
+    dir: &std::path::Path,
+    k: usize,
+    offset: usize,
+    len: usize,
+) -> serde_json::Value {
+    serve_chunk_file_slice(
+        &dir.join(crate::unit_sink::unit_file_name(k)),
+        k,
+        offset,
+        len,
+    )
+}
+
+fn serve_clip_chunk_slice(
+    dir: &std::path::Path,
+    k: usize,
+    offset: usize,
+    len: usize,
+) -> serde_json::Value {
+    serve_chunk_file_slice(
+        &dir.join(crate::unit_sink::clip_chunk_file_name(k)),
+        k,
+        offset,
+        len,
+    )
+}
+
+fn parse_clip_chunk_file_name(name: &str) -> Option<usize> {
+    name.strip_prefix("clip-chunk-")?
+        .strip_suffix(".mp3")?
+        .parse::<usize>()
+        .ok()
+}
+
+/// تفريغ وحدات ومقاطع clip والأولوية لمهمّة سابقة عند بدء مهمّة جديدة.
+const PAGE_UNITS_OWNER_FILE: &str = "page-units-url.txt";
+
+fn write_page_units_owner(dir: &std::path::Path, url: &str) {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ =
+        crate::atomic::write_atomic(&dir.join(PAGE_UNITS_OWNER_FILE), trimmed.as_bytes(), "tmp");
+}
+
+fn read_page_units_owner(dir: &std::path::Path) -> Option<String> {
+    let s = std::fs::read_to_string(dir.join(PAGE_UNITS_OWNER_FILE)).ok()?;
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
 fn clear_page_units(dir: &std::path::Path) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -837,10 +932,115 @@ fn clear_page_units(dir: &std::path::Path) {
         let Some(name) = e.file_name().into_string().ok() else {
             continue;
         };
-        if name.starts_with("unit-") {
+        if name.starts_with("unit-")
+            || name.starts_with("clip-chunk-")
+            || name == crate::unit_sink::CLIP_CHUNKS_MANIFEST
+            || name == PRIORITY_OVERRIDE_FILE
+            || name == PAGE_UNITS_OWNER_FILE
+        {
             let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// يفرّغ `page-audio` (الوحدات والمقاطع والوسائط السابقة وملف المالك) قبل بدء مهمّة
+/// أو عند إلغاء/فشل مهمّة مشاهدة، ويسجّل مالك الوحدات عند بدء مهمّة `watch`.
+fn reset_page_audio_for_job(dir: &std::path::Path, url: &str, watch: bool) {
+    clear_page_units(dir);
+    sweep_page_audio_dir(dir, None);
+    if watch {
+        write_page_units_owner(dir, url);
+    }
+}
+
+/// هل الحالة الحالية تمنع تقديم وحدات/مقاطع مخزّنة (مهمّة حفظ جارية أو آخر مهمّة ألغيت/فشلت)؟
+fn watch_media_disallowed(st: &serde_json::Value) -> bool {
+    if let Some(run) = st.get("running").filter(|r| !r.is_null()) {
+        return run.get("watch").and_then(|v| v.as_bool()) == Some(false);
+    }
+    st.get("last")
+        .and_then(|l| l.get("ok"))
+        .and_then(|v| v.as_bool())
+        == Some(false)
+}
+
+fn non_empty_url(v: Option<&serde_json::Value>) -> Option<String> {
+    v.and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// مالك وحدات/مقاطع `page-audio` على القرص: يفضّل ملف المالك الصريح، ثم `running.url`
+/// لمهمّة مشاهدة جارية أو `last.url` لمهمّة صوت صفحة مكتملة بنجاح.
+fn page_owner_url(st: &serde_json::Value, dir: &std::path::Path) -> Option<String> {
+    if watch_media_disallowed(st) {
+        return None;
+    }
+    if let Some(run) = st.get("running").filter(|r| !r.is_null()) {
+        return read_page_units_owner(dir).or_else(|| non_empty_url(run.get("url")));
+    }
+    if let Some(owner) = read_page_units_owner(dir) {
+        return Some(owner);
+    }
+    let last = st.get("last").filter(|l| !l.is_null())?;
+    let ok = last.get("ok").and_then(|v| v.as_bool()) == Some(true);
+    let page_done = last.get("page_audio_done").and_then(|v| v.as_bool()) == Some(true)
+        || non_empty_url(last.get("page_audio")).is_some();
+    if ok && page_done {
+        non_empty_url(last.get("url"))
+    } else {
+        None
+    }
+}
+
+fn page_units_reply(st: &serde_json::Value, dir: &std::path::Path) -> serde_json::Value {
+    if watch_media_disallowed(st) {
+        let running = st.get("running").map(|r| !r.is_null()).unwrap_or(false);
+        return serde_json::json!({
+            "ok": true,
+            "units": [],
+            "runDone": !running,
+            "url": serde_json::Value::Null,
+        });
+    }
+    serde_json::json!({
+        "ok": true,
+        "units": list_page_units(dir),
+        "runDone": state_run_done(st),
+        "url": page_owner_url(st, dir),
+    })
+}
+
+fn page_clip_chunks_reply(st: &serde_json::Value, dir: &std::path::Path) -> serde_json::Value {
+    if watch_media_disallowed(st) {
+        let running = st.get("running").map(|r| !r.is_null()).unwrap_or(false);
+        return serde_json::json!({
+            "ok": true,
+            "chunks": [],
+            "kept": [],
+            "degraded": serde_json::Value::Null,
+            "runDone": !running,
+            "url": serde_json::Value::Null,
+        });
+    }
+    let snap = crate::unit_sink::read_clip_chunks_manifest(dir).unwrap_or_default();
+    let run_done = state_run_done(st);
+    let all_done = if snap.chunks.is_empty() && !run_done {
+        false
+    } else if !snap.chunks.is_empty() {
+        run_done && snap.done
+    } else {
+        run_done
+    };
+    serde_json::json!({
+        "ok": true,
+        "chunks": snap.chunks,
+        "kept": snap.kept,
+        "degraded": snap.degraded,
+        "runDone": all_done,
+        "url": page_owner_url(st, dir),
+    })
 }
 
 /// هل اكتملت مهمّة صوت الصفحة في هذه الحالة؟ (`last.page_audio_done`).
@@ -868,13 +1068,34 @@ fn state_run_done(st: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
+const PRIORITY_OVERRIDE_FILE: &str = "priority.txt";
+
+fn read_priority_override(dir: &std::path::Path) -> Option<usize> {
+    let s = std::fs::read_to_string(dir.join(PRIORITY_OVERRIDE_FILE)).ok()?;
+    s.trim().parse::<usize>().ok().filter(|&n| n >= 1)
+}
+
+fn write_priority_override(dir: &std::path::Path, seg: usize) {
+    let _ = std::fs::create_dir_all(dir);
+    let _ = crate::atomic::write_atomic(
+        &dir.join(PRIORITY_OVERRIDE_FILE),
+        seg.to_string().as_bytes(),
+        "tmp",
+    );
+}
+
 /// طلبُ الأولوية الحيّ من الحالة قبل كل مقطع (٤-ب): `last.page_priority`
 /// واحد-أساس كما وصل من الصفحة — غيابه أو الحالات الأقدم ⇒ `0` =
 /// الترتيب الطبيعيّ، وآخرُ طلبٍ فائز لأن `write_state` ذرّية.
 fn state_priority_request(st: &serde_json::Value) -> usize {
-    st.get("last")
-        .and_then(|l| l.get("page_priority"))
+    st.get("running")
+        .and_then(|r| r.get("page_priority"))
         .and_then(|v| v.as_u64())
+        .or_else(|| {
+            st.get("last")
+                .and_then(|l| l.get("page_priority"))
+                .and_then(|v| v.as_u64())
+        })
         .unwrap_or(0) as usize
 }
 
@@ -887,10 +1108,10 @@ fn serve_slice_from(
     offset: usize,
     len: usize,
 ) -> Result<serde_json::Value, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("تعذر قراءة صوت الصفحة: {e}"))?;
-    let (off, hex, at_end) = slice_bytes(&bytes, offset, len);
+    let (total, off, hex, at_end) =
+        read_file_slice(path, offset, len).map_err(|e| format!("تعذر قراءة صوت الصفحة: {e}"))?;
     Ok(serde_json::json!({
-        "total": bytes.len(),
+        "total": total,
         "offset": off,
         "data": hex,
         "done": produced && at_end,
@@ -898,21 +1119,18 @@ fn serve_slice_from(
 }
 
 /// الدفعة ب (المرحلة ٣): طلب أولوية من الصفحة — النقي القابل للاختبار.
-/// يضع `last.page_priority` (رقم المقطع واحد الأساس كما وصل) ويعيد الترتيب
-/// المحسوب من `segqueue` حين يكون عدد المقاطع معلَناً في الحالة
-/// (`last.page_segments` — يكتبه مُنتِج المقاطع؛ غيابه ⇒ ترتيب فارغ
-/// والطلب يُحفظ ظاهراً للمنتج القادم).
 fn apply_priority(
     st: &serde_json::Value,
     seg: usize,
 ) -> Result<(serde_json::Value, Vec<usize>), String> {
+    let is_running = st.get("running").map(|r| !r.is_null()).unwrap_or(false);
     let has_audio = st
         .get("last")
         .and_then(|l| l.get("page_audio"))
         .and_then(|v| v.as_str())
         .map(|s| !s.is_empty())
         .unwrap_or(false);
-    if !has_audio {
+    if !has_audio && !is_running {
         return Err("لا يوجد صوت صفحة بعد لأولويته".to_string());
     }
     let n = st
@@ -926,16 +1144,21 @@ fn apply_priority(
     let mut out = st.clone();
     if let Some(last) = out.get_mut("last").and_then(|v| v.as_object_mut()) {
         last.insert("page_priority".into(), serde_json::json!(seg));
+    } else if let Some(run) = out.get_mut("running").and_then(|v| v.as_object_mut()) {
+        run.insert("page_priority".into(), serde_json::json!(seg));
     }
     Ok((out, order))
 }
 
 /// اليد الحاملة للحالة داخل [`apply_priority`]: تقرأ وتكتب عبر المساعدين
-/// القائمين (الكتابة ذرّية)، وترجع الترتيب للردّ.
+/// القائمين (الكتابة ذرّية)، وتكتب ملف الأولوية المستقل لتفادي الكتابة فوقها.
 fn set_page_priority(seg: usize) -> Result<Vec<usize>, String> {
     let st = read_state();
     let (next, order) = apply_priority(&st, seg)?;
     write_state(&next);
+    if seg >= 1 {
+        write_priority_override(&page_audio_dir(), seg);
+    }
     Ok(order)
 }
 
@@ -974,7 +1197,56 @@ fn sweep_deletable(entry: &Path, dir: &Path, keep: Option<&Path>) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or_default();
-    entry.parent() == Some(dir) && Some(entry) != keep && parse_unit_file_name(name).is_none()
+    entry.parent() == Some(dir)
+        && Some(entry) != keep
+        && parse_unit_file_name(name).is_none()
+        && parse_clip_chunk_file_name(name).is_none()
+        && name != crate::unit_sink::CLIP_CHUNKS_MANIFEST
+        && name != PRIORITY_OVERRIDE_FILE
+        && name != PAGE_UNITS_OWNER_FILE
+}
+
+/// دمج سريع لمقاطع `clip-chunk-XXXX.mp3` الجاهزة بلا إعادة ترميز عند اكتمال المهمّة.
+fn try_concat_clip_chunks(o: &crate::pipeline::PipelineOutput, dir: &Path) -> Option<PageAudio> {
+    let snap = crate::unit_sink::read_clip_chunks_manifest(dir)?;
+    if snap.degraded.is_some()
+        || snap.chunks.is_empty()
+        || !snap.chunks.iter().all(|c| c.contiguous)
+    {
+        return None;
+    }
+    let parts: Vec<PathBuf> = snap
+        .chunks
+        .iter()
+        .map(|c| dir.join(crate::unit_sink::clip_chunk_file_name(c.k)))
+        .collect();
+    if parts.iter().any(|p| !p.is_file()) {
+        return None;
+    }
+    let stem = o
+        .vocals
+        .as_ref()
+        .or(o.video.as_ref())
+        .and_then(|p| p.file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "page".into());
+    let stitched = dir.join(format!("{stem}_cut.mp3"));
+    crate::media::concat_audio_files(&parts, &stitched, dir).ok()?;
+    let full_secs = snap.chunks.last().map(|c| c.full_end).unwrap_or(0.0);
+    let served_secs = crate::media::probe(&stitched)
+        .map(|i| i.duration_secs)
+        .unwrap_or_else(|_| crate::playermap::kept_sum(&snap.kept));
+    let tol = crate::playermap::MAP_TOLERANCE_SECS.max(snap.chunks.len() as f64 * 0.06);
+    let verified =
+        crate::playermap::verified_map_with_tolerance(&snap.kept, served_secs, full_secs, tol);
+    if verified.is_empty() && !crate::playermap::is_identity(&snap.kept, full_secs) {
+        let _ = std::fs::remove_file(&stitched);
+        return None;
+    }
+    Some(PageAudio {
+        path: stitched,
+        kept: verified,
+    })
 }
 
 /// صوت الصفحة المُسلَّم للمشغّل + **خريطة الملف المُسلَّم نفسه**.
@@ -1001,6 +1273,15 @@ fn ensure_page_audio(
     dir: &Path,
     mode: Mode,
 ) -> Option<PageAudio> {
+    if o.vocals.is_none() && o.video.is_none() {
+        return None;
+    }
+    if matches!(mode, Mode::Clip) {
+        if let Some(served) = try_concat_clip_chunks(o, dir) {
+            sweep_page_audio_dir(dir, Some(&served.path));
+            return Some(served);
+        }
+    }
     // (١) الملف كامل الطول الذي يُشتقّ منه صوت الصفحة — كما كان بالضبط.
     let (source, produced_in_dir) = if o.video.is_none() {
         (o.vocals.clone()?, false)
@@ -1032,11 +1313,43 @@ fn ensure_page_audio(
             ),
         }
     }
+    let final_source = if source
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"))
+    {
+        let stem = source
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "page".into());
+        let mp3_path = dir.join(format!("{stem}_page.mp3"));
+        match crate::media::compress_audio(&source, &mp3_path, crate::unit_sink::PAGE_AUDIO_KBPS) {
+            Ok(p) => {
+                if source.parent() == Some(dir) {
+                    let _ = std::fs::remove_file(&source);
+                }
+                sweep_page_audio_dir(dir, Some(&p));
+                return Some(PageAudio {
+                    path: p,
+                    kept: o.kept_ranges.clone(),
+                });
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "bridge",
+                    "تعذر ضغط صوت الصفحة إلى mp3 ({e}) — متابعة بالملف الأصلي"
+                );
+                source
+            }
+        }
+    } else {
+        source
+    };
     if produced_in_dir {
-        sweep_page_audio_dir(dir, Some(&source));
+        sweep_page_audio_dir(dir, Some(&final_source));
     }
     Some(PageAudio {
-        path: source,
+        path: final_source,
         kept: o.kept_ranges.clone(),
     })
 }
@@ -1069,47 +1382,86 @@ fn cut_page_audio(source: &Path, kept: &[(f64, f64)], dir: &Path) -> Option<Page
     }
 }
 
-/// داخل [`cut_page_audio`]: يقرأ العيّنات، يقصّ، يكتب، يرمّز، ثم **يتحقّق** أن
-/// الخريطة تصف الملف المُسلَّم فعلاً ([`crate::playermap::verified_map`]).
-///
-/// والخريطة تُقاس على **العيّنات المقصوصة** (`served_secs`) مقابل طول الأصل
-/// (`full_secs`) — فالمدّة هنا مدّة الصوت نفسه لا تخمين، وmp3 يضيف حشواً بإطار
-/// وهو داخل [`crate::playermap::MAP_TOLERANCE_SECS`].
+/// داخل [`cut_page_audio`]: يقرأ العيّنات (أو يتدفّق للملفات الطويلة > ~4 د)، يقصّ،
+/// يكتب، يرمّز، ثم **يتحقّق** أن الخريطة تصف الملف المُسلَّم فعلاً ([`crate::playermap::verified_map`]).
 fn cut_page_audio_inner(
     full_wav: &Path,
     kept: &[(f64, f64)],
     dir: &Path,
 ) -> Result<PageAudio, String> {
-    let (mut l, mut r, sr) =
-        crate::separator::read_wav_stereo(full_wav).map_err(|e| e.to_string())?;
-    if sr == 0 || l.is_empty() {
+    let info = crate::separator::wav_stream_info(full_wav).map_err(|e| e.to_string())?;
+    let sr = info.sample_rate;
+    let total_frames = info.total_frames;
+    if sr == 0 || total_frames == 0 {
         return Err("صوت الصفحة فارغ".into());
     }
-    let full_secs = l.len() as f64 / sr as f64;
+    let full_secs = total_frames as f64 / sr as f64;
+    let cfg = crate::silence::SilenceConfig::default();
     let ranges = crate::silence::ranges_from_secs(kept, sr);
-    crate::silence::cut_silence_with_ranges(
-        &mut l,
-        &mut r,
-        sr,
-        &crate::silence::SilenceConfig::default(),
-        &ranges,
-    );
-    let served_secs = l.len() as f64 / sr as f64;
-
     let stem = full_wav
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "page".into());
     let cut_wav = dir.join(format!("{stem}_cut.wav"));
-    crate::separator::write_wav_stereo_f32_pub(&cut_wav, &l, &r, sr).map_err(|e| e.to_string())?;
+
+    let served_secs = if total_frames <= crate::segments::STREAM_THRESHOLD_SAMPLES {
+        let (mut l, mut r, _) =
+            crate::separator::read_wav_stereo(full_wav).map_err(|e| e.to_string())?;
+        crate::silence::cut_silence_with_ranges(&mut l, &mut r, sr, &cfg, &ranges);
+        let secs = l.len() as f64 / sr as f64;
+        crate::separator::write_wav_stereo_f32_pub(&cut_wav, &l, &r, sr)
+            .map_err(|e| e.to_string())?;
+        secs
+    } else {
+        let active_ranges: Vec<(usize, usize)> = if ranges.is_empty() {
+            vec![(0, total_frames)]
+        } else {
+            ranges
+                .iter()
+                .filter_map(|&(a, b)| {
+                    let s0 = a.min(total_frames);
+                    let e0 = b.min(total_frames);
+                    (e0 > s0).then_some((s0, e0))
+                })
+                .collect()
+        };
+        let apply_cuts = !ranges.is_empty();
+        let fade = (cfg.fade_ms as usize * sr as usize / 1000).max(2);
+        let block_frames = (sr as usize * 60).max(4096);
+        let total_kept_frames: usize = active_ranges.iter().map(|(a, b)| b - a).sum();
+        let mut writer = crate::separator::WavStreamWriter::create_stereo_f32(
+            &cut_wav,
+            sr,
+            Some(total_kept_frames),
+        )
+        .map_err(|e| e.to_string())?;
+        for (idx, &(a, b)) in active_ranges.iter().enumerate() {
+            let range_len = b - a;
+            let head = fade.min(range_len);
+            let apply_in = apply_cuts && idx > 0;
+            let apply_out = apply_cuts && idx + 1 < active_ranges.len();
+            let mut off = 0usize;
+            while off < range_len {
+                let count = block_frames.min(range_len - off);
+                let (mut l, mut r, _) = crate::separator::read_wav_range(full_wav, a + off, count)
+                    .map_err(|e| e.to_string())?;
+                crate::silence::apply_cut_fade(
+                    &mut l, &mut r, off, range_len, apply_in, apply_out, head,
+                );
+                writer.write_chunk(&l, &r).map_err(|e| e.to_string())?;
+                off += count;
+            }
+        }
+        writer.finalize().map_err(|e| e.to_string())?;
+        total_kept_frames as f64 / sr as f64
+    };
+
     let encoded = crate::media::extract_audio(&cut_wav, "mp3", dir).map_err(|e| e.to_string());
     let _ = std::fs::remove_file(&cut_wav);
     let mp3 = encoded?;
 
     let verified = crate::playermap::verified_map(kept, served_secs, full_secs);
     if verified.is_empty() {
-        // خريطة لا تصف المقصوص ⇒ **لا يُسلَّم ملف مقصوص بلا خريطة**: انزياح
-        // صامت قد يبلغ ثانيتين قبل أن ترفضه بوّابة المدة في الإضافة.
         let _ = std::fs::remove_file(&mp3);
         return Err("الخريطة لا تصف الملف المقصوص".into());
     }
@@ -1712,6 +2064,9 @@ fn handle_request(
     if watch {
         tracing::info!(target: "bridge", "watch-temp request: audio-only into {}", out_dir.display());
     }
+    // بداية أي مهمّة جديدة (مشاهدة أم حفظ): أفرغ بقايا page-audio فوراً قبل التنزيل
+    // حتى لا يرث الفيديو الجديد وحداتٍ أو وسائط من فيديو سابق أثناء التنزيل أو الحفظ.
+    reset_page_audio_for_job(&page_audio_dir(), &url_label, watch);
     let downloaded = if watch {
         crate::yt_dlp::download_audio(
             url,
@@ -1746,27 +2101,42 @@ fn handle_request(
             }));
             if watch {
                 // بداية مهمّة مشاهدة جديدة: وحدات المهمّة السابقة لا تصف
-                // صوتها (ثابت «الوحدات/الخريطة تصف الملف المُسلَّم») ⇒ تُفرَغ.
+                // صوتها (ثابت «الوحدات/الخريطة تصف الملف المُسلَّم») ⇒ تُفرَغ مع تثبيت المالك.
                 clear_page_units(&page_audio_dir());
+                write_page_units_owner(&page_audio_dir(), &url_label);
             }
-            // الخطوة ٤أ/٣: مصرف وحدات الخطوة — مسار مشاهدة **الأغنية** فقط:
-            // وحدات 4.4408 ث تُرمَّز إلى `page-audio/unit-XXXX.mp3` بمراسي
-            // مطلقة من الشبكة. وفشلُ وحدة يُنحدر داخلياً (لا `Err` يخرج
-            // أبداً): تتوقف الوحدات ويُسلَّم الملف الكامل كما كان — ولا
-            // يُسقط مهمّة المستخدم. ومسار **clip** بلا وحدات عمداً: وحدات
-            // الملف الكامل لا تصف المقصوص — عطب «خريطة لا تصف ملفها» م٦-ب.
-            let units_enabled = watch && matches!(mode, Mode::Song);
+            let pa_dir = page_audio_dir();
+            let units_enabled = watch;
             let mut unit_encoder = crate::unit_sink::ProductionUnitEncoder {
-                dir: page_audio_dir(),
+                dir: pa_dir.clone(),
                 sr: 44_100, // معدّل العمل الذي عُرِّفت عليه شبكة demix كلّها
             };
             let units =
                 crate::unit_sink::UnitSink::new(crate::segments::DEMIX_STEP, &mut unit_encoder);
             let units_reader = units.reader();
-            // قراءة طلب الأولوية الحيّ قبل كل مقطع (٤-ب): آخرُ طلبٍ في
-            // الحالة يُقدَّم إن كان ضمن المتبقّيّ. رخيصة: قراءة حالة صغيرة
-            // كل ~5 دقائق من معالجة، والغياب ⇒ الترتيب الطبيعيّ.
-            let priority_reader = || state_priority_request(&read_state());
+
+            let mut clip_encoder = crate::unit_sink::ProductionClipChunkEncoder {
+                dir: pa_dir.clone(),
+            };
+            let clip_chunks = crate::unit_sink::ClipChunkSink::new(
+                &mut clip_encoder,
+                Some(pa_dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST)),
+            );
+            let clip_reader = clip_chunks.reader();
+
+            let priority_dir = pa_dir.clone();
+            let priority_reader = move || {
+                read_priority_override(&priority_dir)
+                    .unwrap_or_else(|| state_priority_request(&read_state()))
+            };
+            let active_sink: Option<&dyn crate::separator::SegmentSink> = if units_enabled {
+                match mode {
+                    Mode::Song => Some(&units),
+                    Mode::Clip => Some(&clip_chunks),
+                }
+            } else {
+                None
+            };
             // م١: المدخل الواحد — الطلب القادم من المتصفح يأخذ فتحة جهاز.
             let res = slots::run_separation(
                 "bridge",
@@ -1775,7 +2145,11 @@ fn handle_request(
                 mode,
                 if watch {
                     OutKind::Audio {
-                        fmt: crate::pipeline::OutFormat::Mp3,
+                        fmt: if matches!(mode, Mode::Clip) {
+                            crate::pipeline::OutFormat::Wav
+                        } else {
+                            crate::pipeline::OutFormat::Mp3
+                        },
                     }
                 } else {
                     OutKind::Video { max_height: None }
@@ -1794,19 +2168,28 @@ fn handle_request(
                         "last": prev_last.clone()
                     }));
                 },
-                if units_enabled { Some(&units) } else { None },
+                active_sink,
                 if units_enabled {
                     Some(&priority_reader as &dyn Fn() -> usize)
                 } else {
                     None
                 },
             );
-            units.finish();
-            let units_degraded = units_reader
-                .lock()
-                .expect("قفل لقطة الوحدات")
-                .degraded
-                .clone();
+            if units_enabled {
+                match mode {
+                    Mode::Song => units.finish(),
+                    Mode::Clip => clip_chunks.mark_done(),
+                }
+            }
+            let units_degraded = if matches!(mode, Mode::Clip) {
+                clip_reader.lock().expect("قفل لقطة clip").degraded.clone()
+            } else {
+                units_reader
+                    .lock()
+                    .expect("قفل لقطة الوحدات")
+                    .degraded
+                    .clone()
+            };
             if let Some(reason) = &units_degraded {
                 // الانحدار مُعلَن لا مُقنَّع: توقّفت الوحدات وسُلِّم الملف الكامل.
                 tracing::warn!(
@@ -1903,6 +2286,9 @@ fn handle_request(
                 Err(e) => {
                     let cancelled = cancel_flag().load(Ordering::SeqCst);
                     tracing::warn!(target: "bridge", "فشل طلب المتصفح: {}: {e}", file_label);
+                    if watch {
+                        reset_page_audio_for_job(&page_audio_dir(), &url_label, false);
+                    }
                     // Audit: a failed job must be retryable in this session
                     forget_seen(url);
                     write_state(&serde_json::json!({
@@ -1927,6 +2313,9 @@ fn handle_request(
         Err(e) => {
             let cancelled = cancel_flag().load(Ordering::SeqCst);
             tracing::warn!(target: "bridge", "فشل تنزيل رابط المتصفح: {e}");
+            if watch {
+                reset_page_audio_for_job(&page_audio_dir(), &url_label, false);
+            }
             // Audit: a failed download must be retryable in this session
             forget_seen(url);
             write_state(&serde_json::json!({
@@ -4254,6 +4643,256 @@ mod m6b_spy_probe {
         println!(
             "M6B-SPY claim=precondition result=PASS source_inside_page_dir_deleted=true note=production-sources-live-outside"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweep_deletable_preserves_clip_chunks_and_manifest_until_clear() {
+        let dir = tmp_dir("clip_sweep");
+        let chunk0 = dir.join(crate::unit_sink::clip_chunk_file_name(0));
+        let manifest = dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST);
+        let prio = dir.join(PRIORITY_OVERRIDE_FILE);
+        let owner = dir.join(PAGE_UNITS_OWNER_FILE);
+        let tmp_wav = dir.join("clip-chunk-0000.tmp.wav");
+        let stale = dir.join("old_page.mp3");
+        std::fs::write(&chunk0, b"c").unwrap();
+        std::fs::write(&manifest, b"{}").unwrap();
+        std::fs::write(&prio, b"2").unwrap();
+        std::fs::write(&owner, b"https://youtu.be/abc").unwrap();
+        std::fs::write(&tmp_wav, b"w").unwrap();
+        std::fs::write(&stale, b"s").unwrap();
+
+        assert!(!sweep_deletable(&chunk0, &dir, None));
+        assert!(!sweep_deletable(&manifest, &dir, None));
+        assert!(!sweep_deletable(&prio, &dir, None));
+        assert!(!sweep_deletable(&owner, &dir, None));
+        assert!(sweep_deletable(&tmp_wav, &dir, None));
+        assert!(sweep_deletable(&stale, &dir, None));
+
+        clear_page_units(&dir);
+        assert!(!chunk0.exists());
+        assert!(!manifest.exists());
+        assert!(!prio.exists());
+        assert!(!owner.exists());
+        assert!(
+            stale.exists(),
+            "non-unit stale file swept by sweep_page_audio_dir only"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_slice_reads_arbitrary_offsets_without_full_load() {
+        let dir = tmp_dir("seek_slice");
+        let p = dir.join("sample.bin");
+        let payload: Vec<u8> = (0u8..=255).collect();
+        std::fs::write(&p, &payload).unwrap();
+
+        let (total, off, hex, at_end) = read_file_slice(&p, 100, 16).unwrap();
+        assert_eq!(total, 256);
+        assert_eq!(off, 100);
+        assert!(!at_end);
+        assert_eq!(hex, encode_hex_lut(&payload[100..116]));
+
+        let (total2, off2, hex2, at_end2) = read_file_slice(&p, 240, 64).unwrap();
+        assert_eq!(total2, 256);
+        assert_eq!(off2, 240);
+        assert!(at_end2);
+        assert_eq!(hex2, encode_hex_lut(&payload[240..256]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_priority_accepts_active_running_job_without_prior_last() {
+        let running = serde_json::json!({
+            "running": { "name": "live.mp4", "stage": "separate", "pct": 0.2 },
+            "last": null,
+        });
+        let (next, order) = apply_priority(&running, 3).unwrap();
+        assert!(order.is_empty());
+        assert_eq!(next["running"]["page_priority"], 3);
+        assert_eq!(state_priority_request(&next), 3);
+    }
+
+    #[test]
+    fn try_concat_clip_chunks_stitches_valid_mp3_chunks_and_verifies_map() {
+        if !tools_available() {
+            eprintln!("skipping concat test: bin/ffmpeg missing");
+            return;
+        }
+        let _serial = crate::paths::serial_guard();
+        let dir = tmp_dir("clip_concat");
+        let sr = 44100u32;
+        // Build 2 chunks with internal silences so verified_map keeps non-empty ranges.
+        let make_chunk = || {
+            let mut l: Vec<f32> = (0..(sr as usize * 12 / 10))
+                .map(|i| 0.5 * (i as f32 * 0.05).sin())
+                .collect();
+            l.extend(std::iter::repeat_n(0.0f32, sr as usize * 15 / 10));
+            l.extend((0..(sr as usize * 13 / 10)).map(|i| 0.5 * (i as f32 * 0.05).sin()));
+            [l.clone(), l]
+        };
+        let c0 = make_chunk();
+        let c1 = make_chunk();
+        let p0 = crate::segments::SegmentPlan {
+            index: 0,
+            emit_start: 0,
+            emit_end: c0[0].len(),
+            first_window: 0,
+            last_window: 0,
+        };
+        let p1 = crate::segments::SegmentPlan {
+            index: 1,
+            emit_start: c0[0].len(),
+            emit_end: c0[0].len() + c1[0].len(),
+            first_window: 0,
+            last_window: 0,
+        };
+        let mut enc = crate::unit_sink::ProductionClipChunkEncoder { dir: dir.clone() };
+        let sink = crate::unit_sink::ClipChunkSink::new(
+            &mut enc,
+            Some(dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST)),
+        );
+        use crate::separator::SegmentSink;
+        sink.chunk_vocals_ready(&p0, &c0, sr).unwrap();
+        sink.chunk_vocals_ready(&p1, &c1, sr).unwrap();
+        sink.mark_done();
+
+        let o = crate::pipeline::PipelineOutput {
+            vocals: Some(dir.join("sample_out.wav")),
+            instrumental: None,
+            video: None,
+            kept_ranges: Vec::new(),
+            page_kept: Vec::new(),
+            seconds: 1.0,
+        };
+        let stitched = try_concat_clip_chunks(&o, &dir).expect("stitched PageAudio must succeed");
+        assert!(stitched.path.is_file());
+        assert!(!stitched.kept.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_page_audio_without_outputs_ignores_stale_clip_chunks() {
+        if !tools_available() {
+            eprintln!("skipping stale clip chunks test: bin/ffmpeg missing");
+            return;
+        }
+        let _serial = crate::paths::serial_guard();
+        let dir = tmp_dir("no_outputs_with_stale_chunks");
+        let sr = 44100u32;
+        let (l, r) = tone_silence_tone(sr);
+        let plan = crate::segments::SegmentPlan {
+            index: 0,
+            emit_start: 0,
+            emit_end: l.len(),
+            first_window: 0,
+            last_window: 0,
+        };
+        let mut enc = crate::unit_sink::ProductionClipChunkEncoder { dir: dir.clone() };
+        let sink = crate::unit_sink::ClipChunkSink::new(
+            &mut enc,
+            Some(dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST)),
+        );
+        use crate::separator::SegmentSink;
+        sink.chunk_vocals_ready(&plan, &[l, r], sr).unwrap();
+        sink.mark_done();
+
+        let o = crate::pipeline::PipelineOutput {
+            vocals: None,
+            instrumental: None,
+            video: None,
+            kept_ranges: Vec::new(),
+            page_kept: Vec::new(),
+            seconds: 0.0,
+        };
+        assert!(ensure_page_audio(&o, &dir, Mode::Song).is_none());
+        assert!(ensure_page_audio(&o, &dir, Mode::Clip).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reset_page_audio_for_job_clears_units_chunks_owner_and_aborted_media() {
+        let dir = tmp_dir("reset_page_audio");
+        let unit = dir.join("unit-0001.mp3");
+        let chunk = dir.join(crate::unit_sink::clip_chunk_file_name(0));
+        let manifest = dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST);
+        let owner = dir.join(PAGE_UNITS_OWNER_FILE);
+        let aborted_media = dir.join("prev_video.webm");
+        std::fs::write(&unit, b"u").unwrap();
+        std::fs::write(&chunk, b"c").unwrap();
+        std::fs::write(&manifest, b"{}").unwrap();
+        std::fs::write(&owner, b"https://www.youtube.com/watch?v=old").unwrap();
+        std::fs::write(&aborted_media, b"m").unwrap();
+
+        reset_page_audio_for_job(&dir, "https://www.youtube.com/watch?v=new", true);
+        assert!(!unit.exists());
+        assert!(!chunk.exists());
+        assert!(!manifest.exists());
+        assert!(!aborted_media.exists());
+        assert_eq!(
+            read_page_units_owner(&dir).as_deref(),
+            Some("https://www.youtube.com/watch?v=new")
+        );
+
+        reset_page_audio_for_job(&dir, "https://www.youtube.com/watch?v=savejob", false);
+        assert!(read_page_units_owner(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn page_units_and_chunks_enforce_url_ownership_and_block_save_or_failed_runs() {
+        let dir = tmp_dir("url_ownership");
+        std::fs::write(dir.join("unit-0001.mp3"), b"u").unwrap();
+        write_page_units_owner(&dir, "https://www.youtube.com/watch?v=vidA");
+
+        // Active watch job for vidA serves units with vidA ownership.
+        let active_watch = serde_json::json!({
+            "running": {
+                "url": "https://www.youtube.com/watch?v=vidA",
+                "watch": true,
+                "mode": "song",
+            },
+            "last": null,
+        });
+        let r_ok = page_units_reply(&active_watch, &dir);
+        assert_eq!(r_ok["url"], "https://www.youtube.com/watch?v=vidA");
+        assert_eq!(r_ok["units"].as_array().unwrap().len(), 1);
+        assert_eq!(r_ok["runDone"], false);
+
+        // Save job running on vidB (watch:false) blocks serving vidA units or chunks.
+        let save_running = serde_json::json!({
+            "running": {
+                "url": "https://www.youtube.com/watch?v=vidB",
+                "watch": false,
+                "mode": "clip",
+            },
+            "last": null,
+        });
+        let r_save = page_units_reply(&save_running, &dir);
+        assert!(r_save["units"].as_array().unwrap().is_empty());
+        assert!(r_save["url"].is_null());
+        let c_save = page_clip_chunks_reply(&save_running, &dir);
+        assert!(c_save["chunks"].as_array().unwrap().is_empty());
+        assert!(c_save["url"].is_null());
+
+        // Cancelled or failed last job with no running job never exposes stale units.
+        let cancelled = serde_json::json!({
+            "running": null,
+            "last": { "ok": false, "code": "cancelled_by_user" },
+        });
+        let r_cancel = page_units_reply(&cancelled, &dir);
+        assert!(r_cancel["units"].as_array().unwrap().is_empty());
+        assert_eq!(r_cancel["runDone"], true);
+        assert!(r_cancel["url"].is_null());
+
+        // Orphan units on disk without owner file or matching state produce url=null (fail-closed).
+        let _ = std::fs::remove_file(dir.join(PAGE_UNITS_OWNER_FILE));
+        let empty_state = serde_json::json!({ "running": null, "last": null });
+        let r_orphan = page_units_reply(&empty_state, &dir);
+        assert!(r_orphan["url"].is_null());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -66,12 +66,14 @@ export async function ingestFiles(files: string[]): Promise<void> {
     await stopBatch();
     const info = await runProbe(files[0]);
     if (info) updateQualityOptions(info.has_video ? info.height ?? null : null);
-    // Add to batch queue to show history visually
+    // Add to batch queue to show history visually without persisting a single-file
+    // idle selection as an "interrupted batch" across restarts.
     session.setBatchQueue([files[0]]);
-    renderBatchList();
+    renderBatchList(false);
     return;
   }
   
+  restoreSeq++;
   session.setBatchQueue([...files]);
   renderBatchList();
   setBatchCounter(0, session.getBatchQueue().length);
@@ -106,6 +108,7 @@ export function updateQualityOptions(srcHeight: number | null): void {
 
 /* ── batch engine (F5): sequential, continue-on-fail ────────────────── */
 let batchAbort = false;
+let restoreSeq = 0;
 /** مسار الملف الذي **نداء فصله معلَّق الآن** في الواجهة (null حين لا تشغيل).
  *  ضروريّ لثلاثة أشياء: أن يعرف زرّ الإيقاف مهمّته، وأن يُمنع وسم صفٍّ «ميت»
  *  بين `markBatchItem('run')` وتسجيل المهمّة في الخلف (نافذة زمنية حقيقية)،
@@ -122,6 +125,7 @@ let runInFlightPath: string | null = null;
  *  كان يُدَّعى صار يُقاس. والعرض نفسه (كل المهامّ) مقصود: هذا مسار «أفرِغ
  *  الطابور قبل تشغيل جديد»، وهو ما كان العلم العامّ يفعله بالحرف. */
 export async function stopBatch(): Promise<void> {
+  restoreSeq++;
   batchAbort = true;
   session.setBatchQueue([]);
   batchStatus.clear();
@@ -194,7 +198,7 @@ function refreshWaitingPositions(except?: HTMLElement | null): void {
   });
 }
 
-function renderBatchList(): void {
+function renderBatchList(persist = true): void {
   const ul = document.getElementById('batch-list');
   if (!ul) return;
   ul.classList.remove('hidden');
@@ -208,7 +212,7 @@ function renderBatchList(): void {
   batchStatus.clear();
   for (const f of session.getBatchQueue()) setBatchItemState(f, 'pending');
   refreshWaitingPositions(); // م٣: كل صفٍّ منتظر يقول موضعه لا «في الانتظار» فقط
-  saveBatchState();
+  if (persist) saveBatchState();
 }
 
 /** صفوف الطابور — **المنشئ الوحيد** لصفوف `#batch-list`.
@@ -401,7 +405,49 @@ function saveBatchState(): void {
 function restorable(it: { f: string; s: BatchItemState }): boolean {
   return it.s !== 'ok' && it.s !== 'cancelled';
 }
+function finalizeRestoredBatch(files: readonly string[], skipped: number, seq: number): void {
+  if (!files.length) return;
+  const announce = (count: number): void => {
+    showToast(t('batch_restored', {
+      count,
+      skipped: skipped ? t('batch_restored_skipped', { skipped }) : '',
+    }));
+    invoke('push_log', { level: 'warn', message: `batch restored after restart: ${count} files (${skipped} done skipped)` });
+  };
+  void (async () => {
+    try {
+      const checks = await Promise.all(
+        files.map((path) => invoke<unknown>('path_exists', { path }).catch(() => null)),
+      );
+      if (seq !== restoreSeq) return;
+      const existing = files.filter((_, i) => checks[i] !== false);
+      if (!existing.length) {
+        await stopBatch();
+        return;
+      }
+      if (existing.length < files.length) {
+        const savedStates = new Map<string, BatchItemState>();
+        for (const f of existing) savedStates.set(f, itemStateOf(f));
+        for (let i = 0; i < files.length; i++) {
+          if (checks[i] === false) batchStatus.delete(files[i]);
+        }
+        session.setBatchQueue(existing);
+        renderBatchList();
+        for (const f of existing) {
+          const st = savedStates.get(f);
+          if (st === 'fail' || st === 'run' || st === 'cancelled') markBatchItem(f, st);
+        }
+        setBatchCounter(0, existing.length);
+      }
+      announce(existing.length);
+    } catch {
+      if (seq === restoreSeq) announce(files.length);
+    }
+  })();
+}
+
 export function restoreBatchState(): void {
+  const seq = ++restoreSeq;
   let items: { f: string; s: BatchItemState }[] = [];
   try {
     const raw = localStorage.getItem('hl.batch');
@@ -445,17 +491,13 @@ export function restoreBatchState(): void {
   // لا تقتل مهمّة Rust). فالاستطلاع يسأل السِجلّ ويصحّح العرض بدل أن تدّعي
   // الشاشة غير ما في الخلفية.
   startJobsPolling();
-  showToast(t('batch_restored', {
-    count: files.length,
-    skipped: skipped ? t('batch_restored_skipped', { skipped }) : '',
-  }));
-  invoke('push_log', { level: 'warn', message: `batch restored after restart: ${files.length} files (${skipped} done skipped)` });
+  finalizeRestoredBatch(files, skipped, seq);
 }
 
-function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled', resultPath?: string): void {
+function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled', resultPath?: string, persist = true): void {
   setBatchItemState(file, status);
   const item = document.querySelector<HTMLElement>(`#batch-list div[data-file="${CSS.escape(file)}"]`);
-  if (!item) { refreshWaitingPositions(); saveBatchState(); return; }
+  if (!item) { refreshWaitingPositions(); if (persist) saveBatchState(); return; }
   styleBatchItem(item); // className swaps below wipe classes — re-apply after each
   
   const statusSpan = item.querySelector('.status-text') as HTMLElement;
@@ -548,7 +590,7 @@ function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled'
   }
   styleBatchItem(item); // className swaps above wipe it — restore last
   refreshWaitingPositions(); // م٣: ترقية صفٍّ تُحرّك مواضع مَن بعده
-  saveBatchState();
+  if (persist) saveBatchState();
 }
 
 /* ── م٢: إلغاء مهمّة بعينها + شريط الإيقاف الثابت + مواءمة الطابور ─────────
@@ -963,12 +1005,19 @@ export function wireSeparate(): void {
 
     // single-file fast path
     if (session.getBatchQueue().length <= 1) {
-      if (!session.getLastProbeOk() || !session.getCurrentMediaPath()) {
-        setVerdict(probeEl(), t('sep_need_file'), true);
-        return;
+      let targetPath = session.getCurrentMediaPath();
+      if (!session.getLastProbeOk() || !targetPath) {
+        const queuedOnly = session.getBatchQueue()[0];
+        const info = queuedOnly ? await runProbe(queuedOnly) : null;
+        if (!info || !session.getLastProbeOk() || !session.getCurrentMediaPath()) {
+          setVerdict(probeEl(), t('sep_need_file'), true);
+          return;
+        }
+        updateQualityOptions(info.has_video ? info.height ?? null : null);
+        targetPath = session.getCurrentMediaPath();
       }
       lastSepOpts = { outKind, quality, advFmt };
-      await runOne(session.getCurrentMediaPath(), keepInst, { outKind, quality, advFmt }, result!);
+      await runOne(targetPath!, keepInst, { outKind, quality, advFmt }, result!);
       return;
     }
 
@@ -1077,7 +1126,8 @@ async function runOne(
   btn.disabled = false; // F-4: stays clickable — it is now the cancel button
   btn.textContent = t('toggle_cancel');
   result.classList.add('hidden');
-  markBatchItem(path, 'run');
+  const persistSingle = session.getBatchQueue().length > 1;
+  markBatchItem(path, 'run', undefined, persistSingle);
   runInFlightPath = path; // م٢: هويّة مهمّته — يقرؤها زرّ الإيقاف والمواءمة
   startJobsPolling();
   try {
@@ -1089,7 +1139,7 @@ async function runOne(
     result.textContent = lines.join('\n');
     result.classList.remove('hidden');
     const resultPath = res.video || res.vocals || res.instrumental || undefined;
-    markBatchItem(path, 'ok', resultPath);
+    markBatchItem(path, 'ok', resultPath, persistSingle);
     void notify(t('notify_done'), fileBaseName(path));
   } catch (e) {
     // الإلغاء ليس فشلاً: النصّ موجود أصلاً في هذا المسار (`sep_cancelled`)،
@@ -1097,13 +1147,14 @@ async function runOne(
     const cancelled = isCancellation(e);
     result.textContent = cancelled ? t('sep_cancelled') : `${t('sep_failed')} ${errText(e)}`;
     result.classList.remove('hidden');
-    markBatchItem(path, cancelled ? 'cancelled' : 'fail');
+    markBatchItem(path, cancelled ? 'cancelled' : 'fail', undefined, persistSingle);
     invoke('push_log', {
       level: cancelled ? 'info' : 'error',
       message: cancelled ? `separate cancelled by user: ${path}` : `separate failed: ${e}`,
     });
     if (!cancelled) void notify(t('notify_fail'), fileBaseName(path));
   } finally {
+    if (session.getBatchQueue().length <= 1) localStorage.removeItem('hl.batch');
     session.endRun('single');
     if (runInFlightPath === path) runInFlightPath = null;
     btn.disabled = false;

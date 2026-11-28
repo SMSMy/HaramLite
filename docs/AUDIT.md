@@ -4277,3 +4277,107 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
   - **مع غياب CUDA (`--provider cuda`)**: خروج `0` · السجل: `في مجلد بيانات CUDA: لم تُنزَّل أي من 16 ملفاتها بعد` وتراجع إلى `DirectML (GPU) ✓` مع **0** أخطاء `os error 5`.
   - **نظافة الحزمة**: `src-tauri\target\release\*.dll` يحوي `haramlite_rs_lib.dll` وحدها، و`bin\` خالٍ من أي DLL (`ffmpeg/ffprobe/yt-dlp` فقط)، و`wix\x64\main.wxs` بـ**0** إصابات لـORT/CUDA.
 - **البوّابات**: `pnpm cuda:guard` **exit 0** (`16`) · `pnpm atomic:guard` & `selfcheck` **exit 0** (`13` · `cuda_runtime.rs=1`) · `pnpm release:assets:cuda` **exit 0** (`16/16 HEAD 200` وبصمات SHA-256 مطابقة) · `pnpm bridge:codes` **44/0** · `pnpm notices:fidelity` **exit 0** · `pnpm matrix:check` **exit 0** (`20/20` افتراضياً) · `pnpm test:web` **445/445** · `pnpm release:verify` **exit 0** (`35.1 MiB`) · وحكم `verifier`: **PASS** (تنزيل `install()` الحي عبر HTTPS غير مُنفَّذ فعلياً داخل التطبيق بل مقيس بصيغة HEAD 200 + اختبارات الكتابة المحلّية).
+
+## 2026-11-28 — حزمة الإصلاحات الأربعة (مثبّت NSIS · القفز في يوتيوب بلا وميض · البثّ المتدفّق طويل المدّة O(1) لـ`clip` و`song` · نغمة إتمام أنعم وأحادية · وإصلاح `check-rust-mutants.cjs`)
+
+**المطالب المبلَّغ عنها**:
+1. فشل مثبّت NSIS (`HaramLite_0.2.9_x64-setup.exe`) برسالة `Unable to uninstall!` فوق تثبيت `0.2.9` MSI (`HKLM`) أو بقايا `0.2.8` NSIS (`HKCU`).
+2. وميض طبقة «المعالجة لم تصل إلى هنا بعد» (`haramlite-priority-overlay`) لنحو نصف ثانية عند القفز في يوتيوب إلى موضع معالَج مسبقاً.
+3. الانتظار الطويل واستهلاك الذاكرة المرتفع في المقاطع الطويلة: تعميم البثّ المتدفّق بمقاطع ~3 دقائق (`STREAM_CHUNK_STEPS = 41`) وذاكرة محدودة لكلٍّ من `clip` و`song`.
+4. نعومة نغمة الإتمام وضمان صدورها مرّة واحدة للمقطع.
+
+**الإصلاحات المنفَّذة**:
+1. **مثبّت NSIS (`src-tauri/hooks.nsh` · `src-tauri/installer.nsi` · `src-tauri/tauri.conf.json`)**: قالب NSIS مخصّص يفحص موقع التثبيت الفعلي لـMSI (`$R5` `InstallLocation`) ومعرّف المنتج (`$R8`) ويُعيد المحاولة بالرفع الإداري (`ExecShellWait "runas" "$SYSDIR\msiexec.exe" "/x $R8"`), وينظّف مدخلات `HKCU` اليتيمة ومُزيلاتها الميتة، مع ماكرو `HL_ISOLATE_AND_KILL` بحلقات LogicLib (`${Do}`/`${LoopWhile}` بلا تصادم أسماء ملصقات `makensis`) لعزل مضيفي Native Messaging وإيقاف العمليات قبل الإزالة وإعادة البناء بحزمتَي MSI وNSIS.
+2. **منع وميض القفز وبثّ `clip` في المتصفح (`browser-extension/content.js` · `scripts/check-extension-sync.cjs` · `scripts/check-incremental-watch.cjs`)**: إضافة `pumpClipChunks` (`MediaSource` بمقاطع `clip` المرتّبة والأولوية عند القفز ومزامنة `keptOut` عبر `setKeptTarget`) و`clipRouteReady`/`collectClipChunk` وتوسيع `gateOpen` إلى `'song' | 'clip'`، وإضافة `diskReadyAt()` و`markDone()` و`setOnSeekReady(machineTick)` و`rawAudioPos` لإزالة الطبقة فور جهوزية المقطع على القرص أو اكتمال المعالجة، مع الحفاظ على دقة `returnToFiltered` (`م13`)؛ وتحديث `qa/browser-rows/8.2.json` و`8.3.json`.
+3. **خطّ البثّ المتدفّق O(1) لـ`clip` و`song` في رست (`silence.rs` · `loudness.rs` · `dynamics.rs` · `effects.rs` · `segments.rs` · `separator.rs` · `media.rs` · `unit_sink.rs` · `pipeline.rs` · `bridge.rs`)**: `StreamingRms` و`StreamingLufs` و`Limiter.pos` و`enhance_song_streaming` ثلاثي التمرير؛ تخطيط مقاطع ~3د (`STREAM_CHUNK_STEPS = 41` و`STREAM_THRESHOLD_SAMPLES`) وتدفّق WAV/ONNX (`WavStreamInfo`/`WavStreamWriter`/`separate_streaming*`/`demix_segment_slice`)؛ `ClipChunkSink` (`encode_mp3_atomically` الموحّدة وبيان المقاطع و`concat_audio_files`) ومسارات `page_clip_chunks`/`page_clip_chunk` والأولوية العابرة للعمليات (`priority.txt`) في الجسر.
+4. **نغمة الإتمام وإغلاق انحدار حارس المُفسَدات (`src/assets/ding.ogg` · `src/util.ts` · `scripts/check-rust-mutants.cjs`)**: استبدال `src/assets/ding.ogg` بنغمة ناعمة C5→E5 (`14,605` بايت · `1.500s` · Vorbis 44.1kHz ستيريو · قياس `-23.8 LUFS` وذروة `-13.8 dBFS` وRMS `-27.46 dBFS`) مربوطة بحدث `bridge-done` الأحادي؛ وإضافة `COPY_ROOT_FILES` (`THIRD-PARTY-NOTICES*.md`) ومواءمة `proc-cancel-token` (`self.flag`) في `scripts/check-rust-mutants.cjs`.
+
+**القياس الحيّ على ثنائي الإصدار (`src-tauri\target\release\HaramLite.exe`)**:
+- معالجة ملف صوتي مصطنع بطول `265s` (> عتبة البث `STREAM_THRESHOLD_SAMPLES`):
+  - وضع `clip` (بثّ خريطة الصفحة `streamed page map has 3 kept ranges (235.6s)` مع `kept_ranges=0 · page_kept=3`): `EXIT=0` · الزمن `15.78s` · ذروة `WorkingSet64` **`500.32 MiB`** (`spans=2 · coverage=1.00`).
+  - وضع `song` (`enhance_song_streaming` + `loudness gain +15.58 dB → -14 LUFS` + `kept_ranges=3` بطول ناتج `236.1s`): `EXIT=0` · الزمن `16.45s` · ذروة `WorkingSet64` **`504.89 MiB`**.
+- `pnpm rust:mutants:selfcheck` **6/6** و`pnpm rust:mutants` **3/3 اصطياد · 0 ثقوب · 0 أخطاء**.
+
+## 2026-11-28 — تعميق إصلاح مثبّت NSIS (تسرّب علم `Errors` عبر `ExecWait` · `$WixMode` العالق · صمت `0.2.8` وسجلّ `installer.log`)
+
+**الأعطال المقيسة عند تجربة المالك (`02:35:24..02:35:39`) وبعدها**:
+1. **تسرّب علم `Errors` في NSIS عبر `ExecWait` (أُثبت بمسبار `errprobe.exe`: `ERRORS_FLAG=1 r0=0`)**: عند غياب قيمة `InstallLocation` أو القيمة الافتراضية لـ`MANUPRODUCTKEY` (`ReadRegStr` يضبط `Errors=1`), لا يمسح `ExecWait` علم `Errors` بعد نجاحه (`exit=0`)، فيقوم `${IfThen} ${Errors} ${|} StrCpy $0 2 ${|}` بقلب `0` إلى `2` وإطلاق رسالة `Unable to uninstall!` كذباً رغم إتمام إزالة MSI (`11724`/`1034` في سجلّ الأحداث `02:35:27`) ثم تشغيل مزيل `0.2.8` (`02:35:29`).
+2. **بقاء `$WixMode = 1` و`$R8` عالقَين بعد `Abort`**: عند فشل/إلغاء خطوة لاحقة والعودة إلى `PageReinstall`، كان النقر التالي على `Next` يعيد استدعاء `msiexec` على GUID مُزال مسبقاً (مقيس بسجلّ الأحداث `02:35:39`، معاملة PID `62020` لمدة 6 مللي بعد 12 ثانية من إزالة `{DE889DF9...}`).
+3. **غياب سجلّ تشخيص على القرص ونافذة `0.2.8` الثانية**: `HideWindow` كان يُخفي `DetailPrint` كلّياً، وتشغيل مزيل `0.2.8` بلا `/S` أثناء الترقية (`cmp=1`) يفتح نافذة تأكيد إضافية.
+
+**الإصلاح (`src-tauri/installer.nsi`)**:
+- استدعاء `ClearErrors` صراحةً قبل كل `ReadRegStr` حاسمة وقبل كل `ExecWait` و`ExecShellWait` مباشرةً (وقبل فحص بقايا سجلّ MSI في `HKLM\$R6`).
+- التحقّق من اختفاء `UninstallString` للـMSI من `HKLM` واختفاء `$R5\HaramLite.exe` ثم تصفير `$WixMode`/`$R8`/`$R6` وحفظ `MigratingFromWix = 1` في متغيّر مستقل للاختصارات، مع تمرير `/qb` عند `ExecShellWait "runas"`.
+- حفظ `$UpgradeSilent = 1` عند الترقية (`$R0 = 1`) قبل `HL_ISOLATE_AND_KILL` وتمرير `/S` لمزيل النسخة القديمة أثناء الترقية أو الترحيل من MSI (متحقق منها على `uninstall_028.exe /S _?=...` بخروج `0`).
+- إضافة دالّة التتبّع `hlLog` (`!macro HL_LOG`) لكتابة `$LOCALAPPDATA\com.harammute.haramlite\logs\installer.log` (تُمسح وتُهيّأ في `.onInit` فقط — خارج `un.*` — وتُسجّل الأوامر والأكواد وأعلام الخطأ).
+
+**القياس الحيّ على الحزمة المعاد بناؤها (`pnpm tauri build` `4m 46s` · `pnpm release:verify` exit 0)**:
+- اختبار ترقية حيّة عبر الواجهة الرسومية (`0.2.8 -> 0.2.9` مع حذف `MANUPRODUCTKEY` في `HKCU`): انتقل المثبّت مباشرة من `Already Installed` إلى `Choose Install Location` ثم `Installation Complete` ثم `Completing HaramLite Setup` بلا نافذة إزالة ثانوية وبلا `Unable to uninstall!` (`SETUP_EXIT=0`), وسجّل `installer.log`: `NSIS ExecWait cmd=[..."\uninstall.exe" /S _?=...]`, `NSIS ExecWait exit=0 errors=0`, `NSIS uninstall verified clean`, وأزال التنظيف اللاحق (`uninstall.exe /S _?=...`) التثبيت التجريبي بـ`EXIT=0`.
+
+## 2026-11-28 — إصلاح بطء تنزيل وضع المشغّل وتسرّب الصوت المفلتر بين الفيديوهات (`content.js` · `bridge.rs`)
+
+**الأعطال المقيسة في التشغيل الحيّ (`haramlite.log.2026-11-28`)**:
+1. **تنزيل فيديو 1080p كاملاً من شريط مشغّل يوتيوب (`1,787.12 MiB` / `534.2s`)**: `chooseMode()` في شريط المشغّل (`browser-extension/content.js`) كانت تستدعي `startFull('save')` ⇒ ترسل `{ type: 'link', url, mode }` بلا `watch: true` فتستدعي `yt_dlp::download_media` (`-f bv*+ba/b`) وتُعطّل `units_enabled` بدل المسار الصوتي السريع (`ba/b`).
+2. **تشغيل وحدات/مقاطع فيديو سابق مفلترةً على الفيديو التالي (حتى بعد الإلغاء)**:
+   - إلغاء/فشل مهمّة `watch` السابقة (`HcbY4AUT0Mk` عند `01:15:19`) لم يُفرغ `unit-0001..0152.mp3` ولا `.webm` من `page_audio_dir()`؛ و`clear_page_units` لم تكن تُستدعى عند بدء مهمّة جديدة قبل التنزيل ولا عند مهام `save` (`bQzt28OGvwk`).
+   - مسارا `"page_units"` و`"page_clip_chunks"` في `bridge.rs` لم يحملا هويّة الفيديو المالك (`url`)، و`state_run_done()` كانت تعيد `false` مع مهمّة `save` الجارية أو بعد `cancelled_by_user`، ففتح `startWatch()` على الفيديو الثاني مسار `units` بأثر الفيديو الأول (`01:28:31` و`01:36:09`).
+   - على الجانب المتصفّح، `unitsList`/`clipChunksList`/`unitsRouteReady`/`clipRouteReady` و`poll()` وتنقّل YouTube Music (`tryInject`) لم تتحقق من `url` المالك أو تغلق بوابة التراجع عند `watch:false` / `last.ok===false`.
+
+**الإصلاحات المنفَّذة**:
+1. **شريط المشغّل (`browser-extension/content.js`)**: توجيه `chooseMode` إلى `startFull('watch')` مع إبقاء «↻ معالجة كاملة» والنافذة لمسار `'save'`؛ وإضافة `foreignPageMedia` و`allowFallbackRoutes` والتحقّق منهما في `unitsList`/`clipChunksList`/`unitsRouteReady`/`clipRouteReady`/`startWatch`، وتقييد `poll()` بـ`SENT_URL || location.href`، وتصفير الجلسة عند تبدّل الفيديو في `tryInject` و`checkStatusForCurrentVideo`.
+2. **عزل `page-audio` وهوية المالك (`src-tauri/src/bridge.rs`)**: إضافة `PAGE_UNITS_OWNER_FILE` (`page-units-url.txt`) و`reset_page_audio_for_job` (تنظيف `unit-*`/`clip-chunk-*`/manifest/priority/owner والوسائط المؤقتة قبل بدء أي مهمّة جديدة وعند فشل/إلغاء مهام `watch`)، و`watch_media_disallowed` و`page_owner_url` و`page_units_reply`/`page_clip_chunks_reply` لإرجاع `"url"` ومنع كشف أي وحدات/مقاطع خلال مهام `save` أو بعد الإلغاء/الفشل (fail-closed عند غياب المالك).
+3. **الحوارس والمُفسَدات (`scripts/check-extension-i18n-jsdom.cjs` · `scripts/check-incremental-watch.cjs`)**: تحديث `contentModePick` والتحقّق من صلاحيّة `mode` على `reprocess` وإضافة المُفسَد `㉜`، وإضافة الاختبارَين `㉓`–`㉔` ومُفسَدَي `م17`–`م18`، مع اختبارَي Rust (`reset_page_audio_for_job_clears_units_chunks_owner_and_aborted_media` و`page_units_and_chunks_enforce_url_ownership_and_block_save_or_failed_runs`).
+
+**التحقّق**:
+- `cargo clippy --all-targets --offline` (صفر تحذيرات في `bridge.rs`) و`cargo test --lib --offline -- --test-threads=1` (**565/0/11**).
+- `pnpm pack:ext` (`323.4 KB`) · `pnpm pack:ext:firefox` (`323.4 KB`) · `pnpm test:web` · `pnpm ext:guard` · `pnpm ext:mutants` · `pnpm bridge:codes` (**44/0**) · `pnpm atomic:guard` · `pnpm browser:rows` (**49/0 عبر Chrome CDP**) · `pnpm matrix:check` · `pnpm release:parity` (**5/5**) · `pnpm versions:check` · `pnpm site:check` · `pnpm rust:mutants` (**3/3**).
+- إعادة البناء والتحقّق: `pnpm tauri build` و`pnpm release:verify` (`HaramLite.exe` **`36,999,168`** B · `MSI` **`234,893,312`** B · `NSIS` **`195,347,329`** B).
+
+## 2026-11-28 — البدء التلقائي بعد chunk 0 · تدقيق أوامر تلغرام وزر اللغة التفاعلي · حارس `ensure_page_audio`
+
+**المطالب المبلَّغ عنها**:
+1. عند فصل المقاطع عبر `clip` أو `song`، يجب أن تبدأ المشاهدة المفلترة تلقائياً فور جاهزية أول chunk/وحدة على القرص بدلاً من انتظار إتمام الفيديو كاملاً.
+2. تدقيق جميع أوامر بوت تلغرام والتحسينات اللازمة، وإصلاح `/lang` / زر اللغة كي يسأل عن اللغة المطلوبة ويعرض أزرار اختيار مباشرة.
+3. اكتشاف وعلاج سبب فشل `bridge::tests::page_audio_absent_without_outputs` على آلة فيها بقايا `clip-chunk-*.mp3` داخل `page-audio`.
+
+**الإصلاحات المنفَّذة**:
+1. **البدء التلقائي فور جاهزية chunk 0 (`browser-extension/content.js` · `scripts/check-incremental-watch.cjs`)**:
+   - استخراج الدالّة النقية `canProbeFirstChunkAutoWatch` وتشغيلها في `poll()` أثناء `st.running` (`watch: true`, `mode: 'clip' | 'song'`, `stage !== 'download'`) لاستدعاء `startWatch()` تلقائياً بمجرد جاهزية `clipRouteReady()` أو `unitsRouteReady()`، مع حارس `!inc` حول بوابة الطول وإحاطة `URL.revokeObjectURL` حتى لا يرفض البثّ المباشر طول chunk 0 الجزئي قبل بقية الفيديو.
+   - إضافة الاختبار الحيّ `㉕` والطفرة `م19` في `scripts/check-incremental-watch.cjs` (**56/0** · `--selfcheck` **19/19**).
+2. **تدقيق أوامر تلغرام ومُختار اللغة التفاعلي (`src-tauri/src/telegram.rs`)**:
+   - إضافة `LANG_CALLBACK_PREFIX` و`LANG_MENU_CALLBACK` و`parse_lang_action` و`lang_keyboard` (أزرار `✅ العربية` / `English`) و`help_keyboard` (`📊 إحصاءات` + `🌐 اللغة` في `/start` و`/help`) و`can_use_chat_control`.
+   - تحديث `lang_text(chat_id, None)` ليطلب اختيار اللغة المطلوبة صراحةً بالعربية والإنجليزية، ومعالجة استدعاءات `lang:ask` و`lang:ar`/`lang:en` مع فحص التفويض، وتحديث قائمة أوامر البوت (`register_commands`) فوراً بعد تبديل اللغة.
+   - إصلاح ترجمة `/status` في جدول `TEXTS` بإضافة أسطر `status_text` الأربعة مفردة، وإضافة حماية `command_for_bot` لوضع المجموعات `GroupMode::All` لمنع التقاط `/cmd@OtherBot`.
+   - إضافة اختبار الوحدة `all_commands_and_interactive_lang_picker_work_and_respect_auth`.
+3. **منع دمج بقايا `clip-chunk` بلا مخرجات (`src-tauri/src/bridge.rs`)**:
+   - تقديم حارس `if o.vocals.is_none() && o.video.is_none() { return None; }` في صدر `ensure_page_audio` قبل `try_concat_clip_chunks` حتى لا يجمع بقايا `page-audio` عندما لا تُنتج المهمّة أي مخرجات، مع اختبار `ensure_page_audio_without_outputs_ignores_stale_clip_chunks` في `m6b_spy_probe`.
+
+**التحقّق**:
+- `cargo fmt --check` و`cargo clippy --all-targets --offline` (صفر تحذيرات جديدة في `telegram.rs` و`bridge.rs`) و`cargo test --lib --offline -- --test-threads=1` (**567/0/11**).
+- `pnpm pack:ext` (`323.7 KB`) · `pnpm pack:ext:firefox` (`323.8 KB`) · `pnpm test:web` (**36 ملفاً · 445/445**) · `pnpm ext:guard` · `pnpm ext:mutants` · `pnpm bridge:codes` (**44/0**) · `pnpm atomic:guard` (**13/13**) · `pnpm browser:rows` (**49/0 عبر Chrome CDP**) · `pnpm matrix:check` · `pnpm release:parity` (**5/5**) · `pnpm versions:check` · `pnpm site:check` · `pnpm rust:mutants` (**3/3**).
+- إعادة البناء والتحقّق: `pnpm tauri build` و`pnpm release:verify` (`HaramLite.exe` **`37,007,872`** B · `MSI` **`234,897,408`** B · `NSIS` **`195,345,973`** B).
+
+## 2026-11-28 — منع تنبيه «دفعة منقطعة (1)» الوهمي عند التشغيل · إصلاح مسار المقاطع الطويلة (`ClipChunkDeck` خيار أ · أولوية متصلة · تخطّي ترميز WAV مع بديل MP3)
+
+**المطالب المبلَّغ عنها**:
+1. ظهور تنبيه `⏸ دفعة منقطعة (1) — اضغط فصل للاستئناف` عند كل تشغيل للبرنامج رغم معالجة ملف واحد.
+2. فشل التقديم إلى مواضع بعيدة في المقاطع الطويلة (~ساعتين): `SourceBuffer is full` وتكرار جلب المقاطع واستئناف كاذب وارتداد الأولوية إلى المقطع 1 ورفض الخريطة النهائية (+1.763ث من حشو LAME) وبطء قراءة الشرائح وتأخير ~119.5ث لإعادة ترميز WAV بعد انتهاء المقاطع، وتوضيح سبب حجم/مدة تنزيل يوتيوب.
+
+**الإصلاحات المنفَّذة**:
+1. **إلغاء الدفعة الوهمية للملف الفردي والملفات المفقودة (`src/queue.ts` · `src/__tests__/emptyQueue.test.ts`)**:
+   - معامل `persist = true` في `renderBatchList` و`markBatchItem` لمنع حفظ `hl.batch` عند إدخال ملف واحد في `ingestFiles` أو أثناء تشغيل `runOne` بملف فردي، وحذف `hl.batch` في كتلة `finally` أيضاً عند فشل ملف فردي لا نجاحه أو إلغائه فحسب.
+   - استبدال `pruneMissingRestoredFiles` بـ`finalizeRestoredBatch` (`restoreSeq` لمنع السباق) بحيث يتحقّق من `path_exists` **قبل** إظهار تنبيه `batch_restored` أو تسجيل التحذير، ويُفرغ الطابور إن فُقدت كل الملفات، ويُزيل الملف المفقود وحده عند بقاء ملفات أخرى في الدفعة؛ مع إرجاع `runProbe` عند بدء فصل دفعة مستعادة بعنصر واحد في `sepBtnEl`، وتغطيتها بـ5 اختبارات ارتدادية في `emptyQueue.test.ts`.
+2. **الأولوية المستمرة · `160 kbps` · القراءة المباشرة بالإزاحة · التسامح التناسبي · تخطي WAV وبديل MP3 (`src-tauri/src/separator.rs` · `unit_sink.rs` · `playermap.rs` · `bridge.rs`)**:
+   - `next_segment_by_priority` (`separator.rs`): المتابعة التصاعدية `remaining.range((request - 1)..).next()` قبل الالتفاف إلى `remaining.iter().next()`.
+   - `unit_sink.rs`: خفض بتّات التجزئة المؤقّتة إلى `PAGE_AUDIO_KBPS = 160` لتسريع الفصل وتقليص حجم المقاطع إلى النصف.
+   - `playermap.rs`: إضافة `verified_map_with_tolerance` وتمرير `MAP_TOLERANCE_SECS.max(chunks.len() * 0.06)` في `try_concat_clip_chunks` (`bridge.rs`).
+   - `bridge.rs`: استبدال `std::fs::read` بدالة `read_file_slice` (`File::seek` + `Read` + `encode_hex_lut`؛ وحصر `slice_bytes` في `#[cfg(test)]`)، وحماية `PAGE_UNITS_OWNER_FILE` في `sweep_deletable`، واستخدام `OutFormat::Wav` في مسار `watch && clip` لتفادي ~119.5ث من إعادة ترميز WAV→MP3 مع ضغط احتياطي إلى MP3 (`_page.mp3` عند `PAGE_AUDIO_KBPS`) في `ensure_page_audio` والرجوع للملف الأصلي إذا فشل الضغط (بينما يواصل `yt_dlp::download_audio` التنزيل بالصيغة الصوتية المضغوطة `ba/b` مباشرة لا WAV).
+3. **مشغّل `ClipChunkDeck` المزدوج بلا `MediaSource` (خيار أ) (`browser-extension/content.js` · `scripts/check-extension-sync.cjs` · `scripts/check-incremental-watch.cjs`)**:
+   - إضافة حارس إخلاء `appendWithQuotaGuard` (استدعاء `onEvict` من `pumpUnits`) مع إبقاء مسار `pumpUnits` و`full` سليمَين.
+   - استبدال مضخة `MediaSource` في `pumpClipChunks` بـ`createClipChunkDeck` بعنصرَي `<audio>` (`slotA`/`slotB`) وسقف LRU من 4 مقاطع (`CLIP_CACHE_MAX = 4` مع `URL.revokeObjectURL`) وتوحيد الطلبات الجارية `inFlight` وطلب أولوية تلقائي مؤجَّل (`AUTO_PRIO_DEBOUNCE_MS = 400`) وتغطية الفجوات غير المعالَجة عبر `clipDeckActiveKept` وإرجاع `NaN` للمقاطع غير الجاهزة في `clipChunkMapTime` وإرساء `sw-resume` عند الاستئناف؛ وتحديث اختبارات `㉑` و`㉕` والمفسدات `م20`–`م22` وحدود التزامن في `check-extension-sync.cjs`.
+
+**التحقّق**:
+- `npx tsc --noEmit` و`pnpm test:web` (**36 ملفاً · 450/450**).
+- `node scripts/check-extension-sync.cjs` (**580/580**) · `node scripts/check-extension-mutants.cjs` (**36/36**) · `node scripts/check-incremental-watch.cjs` (**56/0**) · `--selfcheck` (**22/22**) · `pnpm pack:ext` و`pnpm pack:ext:firefox` (`327.8 KB`: `335,619` B Chrome · `335,666` B Firefox) · `pnpm ext:guard` · `pnpm ext:mutants` (**53 مُسقَط / 10 ضابط / 0 ثقوب**) · `pnpm bridge:codes` (**44/0**) · `pnpm atomic:guard` (**13/13**).
+- `cargo fmt --check` · `cargo clippy --all-targets --offline` (صفر تحذيرات جديدة) · `cargo test --lib --offline -- --test-threads=1` (**570/0/11**) · `pnpm rust:mutants` (**3/3**).
+- إعادة البناء والتحقّق: `pnpm tauri build` و`pnpm release:verify` (`HaramLite.exe` **`37,017,600`** B · `MSI` **`234,885,120`** B · `NSIS` **`195,350,042`** B) · `pnpm browser:rows` (**49/0 عبر Chrome CDP**) · `pnpm matrix:check` · `pnpm release:parity` (**5/5**) · `pnpm versions:check` · `pnpm site:check`.

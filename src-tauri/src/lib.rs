@@ -2071,7 +2071,10 @@ mod p2_tests {
             &exe_exists
         ));
         // ميت بلا اقتباس وبوسائط، وبلا اقتباس وبلا وسائط.
-        assert!(uninstall_entry_dead(r"C:\gone\uninstall.exe /NS", &exe_exists));
+        assert!(uninstall_entry_dead(
+            r"C:\gone\uninstall.exe /NS",
+            &exe_exists
+        ));
         assert!(uninstall_entry_dead(r"C:\gone\uninstall.exe", &exe_exists));
         // صامت: سطر فارغ أو مسار فارغ داخل اقتباس — لا حكم بلا معرفة.
         assert!(!uninstall_entry_dead("", &exe_exists));

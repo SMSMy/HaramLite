@@ -150,7 +150,7 @@
   "surface": [
     {
       "path": "browser-extension/content.js",
-      "sha256": "877b55e3f4652df0e6eb77eb8dc815cfae372e7bdc05ddedae747c649c997884"
+      "sha256": "9a0796cec9937e2111cfe4372a4e0f40a72f218af2be1fa6788509e351e13237"
     },
     {
       "path": "scripts/check-browser-rows.mjs",

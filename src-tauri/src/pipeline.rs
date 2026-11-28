@@ -899,62 +899,172 @@ pub fn process_file(
     // hand that same analysis to `separate` (a dense clip takes full MDX there)
     // instead of letting it scan the entire mix a second time for the log.
     let mut clip_analysis: Option<separator::MixAnalysis> = None;
-    // أ١-أ/أ١-ج: عينات مسار clip تبقى حيّة بعد المسح — الكثيف **يُسلِّمها**
-    // إلى `separate_with_samples` (لا قراءة ثانية للقرص ولا نسخة ثانية من
-    // المزيج)، والهابط يكتبها ثم يحسب خريطة الصفحة **منها في الذاكرة** —
-    // فلا قراءة ثانية للجذع المكتوب في المسارين.
     let mut clip_samples: Option<ClipSamples> = None;
+    let mut streamed_page_kept: Option<Vec<(f64, f64)>> = None;
     if matches!(mode, Mode::Clip) {
-        let (dl, dr, dsr) = separator::read_wav_stereo(&normalized).map_err(|e| {
+        let wav_info = separator::wav_stream_info(&normalized).map_err(|e| {
             let _ = std::fs::remove_dir_all(&work_dir);
             sep_err(e)
         })?;
-        let analysis = separator::analyze_mix(&dl, &dr, dsr);
-        tracing::info!(
-            target: "pipe",
-            "clip density gate: dense={} suspect_spans={} scored_windows={}",
-            analysis.dense,
-            analysis.suspect.len(),
-            analysis.scored_windows
-        );
-        if !analysis.dense {
-            tracing::info!(target: "pipe", "sparse clip — detect-then-mute, MDX skipped");
-            let rep =
-                v1proto::build_position_map(&dl, &dr, dsr, 60.0, &decide::DecideConfig::default());
-            let mut mute: Vec<(f64, f64)> = Vec::new();
-            let mut duck: Vec<(f64, f64)> = Vec::new();
-            for c in &rep.chunks {
-                mute.extend(c.muted_ranges_sec.iter().copied());
-                duck.extend(c.ducked_ranges_sec.iter().copied());
-            }
-            let mut ml = dl;
-            let mut mr = dr;
-            silence::apply_mute_duck(&mut ml, &mut mr, dsr, &mute, &duck, 50);
-            let stem_name = normalized
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "audio".into());
-            let direct_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
-            scratch.track(&direct_path);
-            separator::write_wav_stereo_f32_pub(&direct_path, &ml, &mr, dsr).map_err(|e| {
+        let use_streaming =
+            wav_info.total_frames > crate::segments::STREAM_THRESHOLD_SAMPLES || sink.is_some();
+        if !use_streaming {
+            let (dl, dr, dsr) = separator::read_wav_stereo(&normalized).map_err(|e| {
                 let _ = std::fs::remove_dir_all(&work_dir);
                 sep_err(e)
             })?;
-            stage("separate", 1.0);
-            checkpoint(0.90)?;
-            clip_direct_vocals = Some(direct_path);
-            // أ١-ج: ما كُتب للتو هو ما في `ml`/`mr` — الخريطة تُحسب منها
-            // أدناه في الذاكرة، لا بقراءة الجذع المكتوب من القرص.
-            clip_samples = Some(([ml, mr], dsr));
+            let analysis = separator::analyze_mix(&dl, &dr, dsr);
+            tracing::info!(
+                target: "pipe",
+                "clip density gate: dense={} suspect_spans={} scored_windows={}",
+                analysis.dense,
+                analysis.suspect.len(),
+                analysis.scored_windows
+            );
+            if !analysis.dense {
+                tracing::info!(target: "pipe", "sparse clip — detect-then-mute, MDX skipped");
+                let rep = v1proto::build_position_map(
+                    &dl,
+                    &dr,
+                    dsr,
+                    60.0,
+                    &decide::DecideConfig::default(),
+                );
+                let mut mute: Vec<(f64, f64)> = Vec::new();
+                let mut duck: Vec<(f64, f64)> = Vec::new();
+                for c in &rep.chunks {
+                    mute.extend(c.muted_ranges_sec.iter().copied());
+                    duck.extend(c.ducked_ranges_sec.iter().copied());
+                }
+                let mut ml = dl;
+                let mut mr = dr;
+                silence::apply_mute_duck(&mut ml, &mut mr, dsr, &mute, &duck, 50);
+                let stem_name = normalized
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "audio".into());
+                let direct_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
+                scratch.track(&direct_path);
+                separator::write_wav_stereo_f32_pub(&direct_path, &ml, &mr, dsr).map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    sep_err(e)
+                })?;
+                stage("separate", 1.0);
+                checkpoint(0.90)?;
+                clip_direct_vocals = Some(direct_path);
+                clip_samples = Some(([ml, mr], dsr));
+            } else {
+                clip_samples = Some(([dl, dr], dsr));
+            }
+            clip_analysis = Some(analysis);
         } else {
-            // أ١-أ: المزيج الكثيف يبقى في الذاكرة — يُسلَّم إلى
-            // `separate_with_samples` (مسار MDX) بدل إسقاطه وإعادة قراءته.
-            clip_samples = Some(([dl, dr], dsr));
+            let (_info, _peak, analysis) =
+                separator::scan_wav_streaming(&normalized).map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    sep_err(e)
+                })?;
+            tracing::info!(
+                target: "pipe",
+                "clip density gate: dense={} suspect_spans={} scored_windows={}",
+                analysis.dense,
+                analysis.suspect.len(),
+                analysis.scored_windows
+            );
+            if !analysis.dense {
+                tracing::info!(target: "pipe", "sparse clip (streaming) — detect-then-mute, MDX skipped");
+                let stem_name = normalized
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "audio".into());
+                let direct_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
+                scratch.track(&direct_path);
+                let mut direct_writer = separator::WavStreamWriter::create_stereo_f32(
+                    &direct_path,
+                    wav_info.sample_rate,
+                    Some(wav_info.total_frames),
+                )
+                .map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    sep_err(e)
+                })?;
+                let chunk_plan =
+                    crate::segments::plan_stream_chunks(wav_info.total_frames, 261_120);
+                let win = (wav_info.sample_rate as usize / 20).max(64);
+                let mut rms = silence::StreamingRms::new(win);
+                let total_chunks = chunk_plan.len().max(1);
+                for (ci, seg) in chunk_plan.iter().enumerate() {
+                    if !progress(0.05 + (ci as f32 / total_chunks as f32) * 0.85)
+                        || cancel.is_cancelled()
+                    {
+                        drop(direct_writer);
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        return Err(cancel_err(CancelSite::Checkpoint, CANCELLED_BY_USER));
+                    }
+                    let (mut cl, mut cr, dsr) = separator::read_wav_range(
+                        &normalized,
+                        seg.emit_start,
+                        seg.emit_end - seg.emit_start,
+                    )
+                    .map_err(|e| {
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        sep_err(e)
+                    })?;
+                    let rep = v1proto::build_position_map(
+                        &cl,
+                        &cr,
+                        dsr,
+                        60.0,
+                        &decide::DecideConfig::default(),
+                    );
+                    let mut mute: Vec<(f64, f64)> = Vec::new();
+                    let mut duck: Vec<(f64, f64)> = Vec::new();
+                    for c in &rep.chunks {
+                        mute.extend(c.muted_ranges_sec.iter().copied());
+                        duck.extend(c.ducked_ranges_sec.iter().copied());
+                    }
+                    silence::apply_mute_duck(&mut cl, &mut cr, dsr, &mute, &duck, 50);
+                    rms.push(&cl, &cr);
+                    direct_writer.write_chunk(&cl, &cr).map_err(|e| {
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        sep_err(e)
+                    })?;
+                    if let Some(s) = sink {
+                        s.chunk_vocals_ready(seg, &[cl, cr], dsr).map_err(|e| {
+                            let _ = std::fs::remove_dir_all(&work_dir);
+                            sep_err(e)
+                        })?;
+                    }
+                }
+                direct_writer.finalize().map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    sep_err(e)
+                })?;
+                let rms_vec = rms.finish();
+                let sr_f = wav_info.sample_rate as f64;
+                let kept_samples = silence::kept_ranges_from_rms(
+                    &rms_vec,
+                    wav_info.total_frames,
+                    wav_info.sample_rate,
+                    &silence::SilenceConfig::default(),
+                );
+                streamed_page_kept = Some(
+                    kept_samples
+                        .into_iter()
+                        .map(|(a, b)| (a as f64 / sr_f, b as f64 / sr_f))
+                        .collect(),
+                );
+                stage("separate", 1.0);
+                checkpoint(0.90)?;
+                clip_direct_vocals = Some(direct_path);
+            } else if wav_info.total_frames <= crate::segments::STREAM_THRESHOLD_SAMPLES {
+                let (dl, dr, dsr) = separator::read_wav_stereo(&normalized).map_err(|e| {
+                    let _ = std::fs::remove_dir_all(&work_dir);
+                    sep_err(e)
+                })?;
+                clip_samples = Some(([dl, dr], dsr));
+            }
+            clip_analysis = Some(analysis);
         }
-        // Audit 2026-09-15 (٤.ب.٧): keep the scan for the MDX call below. Only
-        // a DENSE clip reaches it (a sparse one is detect-then-mute, no MDX at
-        // all), and re-scanning the whole mix there bought nothing but the log.
-        clip_analysis = Some(analysis);
     }
     let sep_progress = |p: f32| {
         stage("separate", p);
@@ -1078,11 +1188,15 @@ pub fn process_file(
     // (`compute_kept_ranges` — نوافذ 50ms)، **ولا نداء محرّك ثانياً**.
     // (زمنها **لم يُقَس**: قياسه يقتضي تشغيل هذا المسار كاملاً بمحرّك ونموذج.)
     let page_kept: Vec<(f64, f64)> = if matches!(mode, Mode::Clip) {
-        // أ١-ج: الخريطة تُحسب من الجذع **في الذاكرة** — ما أعاده الفصل هو
-        // المخازن نفسها التي كُتب منها الملف (والفرع الهابط كذلك ما كتبه
-        // للتو)، فلا قراءة ثانية للجذع المكتوب. وعقد المطابقة «الذاكرة ==
-        // الملف المكتوب» مثبَّت اختباراً نقياً في الاختبارات أدناه.
-        if let Some(([clip_l, clip_r], clip_sr)) = page_samples {
+        if let Some(map) = streamed_page_kept {
+            tracing::info!(
+                target: "pipe",
+                "clip: streamed sparse page map has {} kept ranges ({}s)",
+                map.len(),
+                map.iter().map(|(a, b)| b - a).sum::<f64>(),
+            );
+            map
+        } else if let Some(([clip_l, clip_r], clip_sr)) = page_samples {
             let map = silence::kept_ranges_sec(
                 &clip_l,
                 &clip_r,
@@ -1095,6 +1209,15 @@ pub fn process_file(
                 map.len(),
                 map.iter().map(|(a, b)| b - a).sum::<f64>(),
                 if clip_sr > 0 { clip_l.len() as f64 / clip_sr as f64 } else { 0.0 }
+            );
+            map
+        } else if vocals_path.is_file() {
+            let map = streaming_kept_ranges_sec(&vocals_path);
+            tracing::info!(
+                target: "pipe",
+                "clip: streamed page map has {} kept ranges ({}s)",
+                map.len(),
+                map.iter().map(|(a, b)| b - a).sum::<f64>(),
             );
             map
         } else {
@@ -1254,6 +1377,40 @@ pub fn process_file(
     tracing::info!(target: "pipe", "pipeline done in {seconds:.1}s (kept_ranges={} · page_kept={})", out.kept_ranges.len(), out.page_kept.len());
 
     Ok(out)
+}
+
+/// حساب خريطة `page_kept` على WAV طويل في كتل 60ث دون تحميل الملف كاملاً في الذاكرة.
+fn streaming_kept_ranges_sec(wav_path: &Path) -> Vec<(f64, f64)> {
+    let Ok(info) = separator::wav_stream_info(wav_path) else {
+        return Vec::new();
+    };
+    if info.sample_rate == 0 || info.total_frames == 0 {
+        return Vec::new();
+    }
+    let sr = info.sample_rate;
+    let win = (sr as usize / 20).max(64);
+    let block = (sr as usize * 60).max(win);
+    let mut rms = silence::StreamingRms::new(win);
+    let mut pos = 0usize;
+    while pos < info.total_frames {
+        let take = block.min(info.total_frames - pos);
+        let Ok((l, r, _)) = separator::read_wav_range(wav_path, pos, take) else {
+            return Vec::new();
+        };
+        rms.push(&l, &r);
+        pos += take;
+    }
+    let rms_vec = rms.finish();
+    let sr_f = sr as f64;
+    silence::kept_ranges_from_rms(
+        &rms_vec,
+        info.total_frames,
+        sr,
+        &silence::SilenceConfig::default(),
+    )
+    .into_iter()
+    .map(|(a, b)| (a as f64 / sr_f, b as f64 / sr_f))
+    .collect()
 }
 
 /// Quick health check used by `--check` (CLI) and startup diagnostics (GUI).

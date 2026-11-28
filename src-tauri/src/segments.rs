@@ -23,6 +23,18 @@ pub const DEMIX_STEP: usize = 195_840;
 /// الطول الفعلي = `67 × 195840 = 13,121,280` عيّنة ≈ **297.53 ث** @44.1kHz.
 pub const SEGMENT_STEPS: usize = 67;
 
+/// طول مقطع البثّ التدريجي بالخطوات — **41** (`41 × 195840 = 8,029,440` ≈ **182.07 ث** ≈ 3 دقائق).
+/// مُحاذاة تامّة لشبكة demix العالمية + سياق `m = 1` فتنتفي فجوات الطور عند الحدود.
+pub const STREAM_CHUNK_STEPS: usize = 41;
+
+/// أصغر ذيل مقبول كمقطع أخير مستقل بالخطوات — **14** (`≈ 62.17 ث` @44.1kHz).
+/// الذيل الأقصر من ~60 ثانية يُمتصّ داخل المقطع السابق له (أقصى مقطع ≈ 244 ث).
+pub const MIN_FINAL_CHUNK_STEPS: usize = 14;
+
+/// حدّ التحوّل إلى المسار المتدفّق بالعيّنات (`(41 + 14) × DEMIX_STEP` ≈ 244.2 ث @44.1kHz).
+pub const STREAM_THRESHOLD_SAMPLES: usize =
+    (STREAM_CHUNK_STEPS + MIN_FINAL_CHUNK_STEPS) * DEMIX_STEP;
+
 /// `TRIM` من `separator.rs` (‏`N_FFT/2 = 3840`) — إزاحة العيّنة الأصلية داخل
 /// المزيج المُحشّى. تُستعمل لحساب أي نافذة تُنهي أي عيّنة؛ **لا تُغيَّر**.
 pub const DEMIX_TRIM: usize = 3_840;
@@ -118,6 +130,59 @@ pub fn plan_segments_with(
         let p_end = DEMIX_TRIM + emit_end - 1; // آخر عيّنة في النطاق
         let first_cover = first_window_covering(p_start, chunk_len);
         let first_window = first_cover.saturating_sub(1); // m = 1 warmup
+        let last_window = last_window_covering(p_end);
+        out.push(SegmentPlan {
+            index,
+            emit_start,
+            emit_end,
+            first_window,
+            last_window,
+        });
+        emit_start = emit_end;
+        index += 1;
+    }
+    out
+}
+
+/// تخطيط مقاطع البثّ المتدفّق (~3 دقائق = [`STREAM_CHUNK_STEPS`] خطوة) على الشبكة
+/// العالمية، مع امتصاص الذيل الأقصر من [`MIN_FINAL_CHUNK_STEPS`] داخل المقطع
+/// السابق له.
+pub fn plan_stream_chunks(total_samples: usize, chunk_len: usize) -> Vec<SegmentPlan> {
+    plan_stream_chunks_with(
+        total_samples,
+        chunk_len,
+        STREAM_CHUNK_STEPS,
+        MIN_FINAL_CHUNK_STEPS,
+    )
+}
+
+/// كما [`plan_stream_chunks`] لكن بمعاملات صريحة للقياس بلا عتاد.
+pub fn plan_stream_chunks_with(
+    total_samples: usize,
+    chunk_len: usize,
+    chunk_steps: usize,
+    min_tail_steps: usize,
+) -> Vec<SegmentPlan> {
+    if total_samples == 0 || chunk_len == 0 || DEMIX_STEP == 0 || chunk_steps == 0 {
+        return Vec::new();
+    }
+    let seg_len = chunk_steps * DEMIX_STEP;
+    let min_tail = min_tail_steps * DEMIX_STEP;
+    let mut out = Vec::new();
+    let mut emit_start = 0usize;
+    let mut index = 0usize;
+    while emit_start < total_samples {
+        let candidate_end = (emit_start + seg_len).min(total_samples);
+        let remaining = total_samples.saturating_sub(candidate_end);
+        let emit_end = if remaining > 0 && remaining < min_tail {
+            total_samples
+        } else {
+            candidate_end
+        };
+        let p_start = DEMIX_TRIM + emit_start;
+        let p_end = DEMIX_TRIM + emit_end - 1;
+        let first_cover = first_window_covering(p_start, chunk_len);
+        let first_window = first_cover.saturating_sub(1);
         let last_window = last_window_covering(p_end);
         out.push(SegmentPlan {
             index,
@@ -351,5 +416,35 @@ mod tests {
                 seg.emit_end
             );
         }
+    }
+
+    #[test]
+    fn stream_chunks_keep_grid_alignment_and_absorb_short_tail() {
+        let len_239s = (239.0 * SR as f64) as usize;
+        let plan_239 = plan_stream_chunks(len_239s, CHUNK_LEN);
+        assert_eq!(plan_239.len(), 1, "239s (<55 steps) stays 1 chunk");
+        assert!(plan_239[0].is_identity(len_239s));
+
+        let len_245s = (245.0 * SR as f64) as usize;
+        let plan_245 = plan_stream_chunks(len_245s, CHUNK_LEN);
+        assert_eq!(plan_245.len(), 2, "245s (>55 steps) splits into 2 chunks");
+        assert_eq!(plan_245[0].emit_start, 0);
+        assert_eq!(plan_245[0].emit_end, STREAM_CHUNK_STEPS * DEMIX_STEP);
+        assert_eq!(plan_245[1].emit_start, plan_245[0].emit_end);
+        assert_eq!(plan_245[1].emit_end, len_245s);
+
+        let len_829s = (828.9 * SR as f64) as usize;
+        let plan_829 = plan_stream_chunks(len_829s, CHUNK_LEN);
+        assert_eq!(plan_829.len(), 5, "828.9s splits into 5 ~182s chunks");
+        let mut cursor = 0usize;
+        for seg in &plan_829 {
+            assert_eq!(seg.emit_start % DEMIX_STEP, 0);
+            if seg.emit_end < len_829s {
+                assert_eq!(seg.emit_end % DEMIX_STEP, 0);
+            }
+            assert_eq!(seg.emit_start, cursor);
+            cursor = seg.emit_end;
+        }
+        assert_eq!(cursor, len_829s);
     }
 }

@@ -103,17 +103,30 @@ fn well_formed(kept: &[(f64, f64)]) -> bool {
 /// الفحص الثالث (مجموعها أصغر من طول الملف المُسلَّم) ⇒ لا تُنشر، فلا يصير
 /// «الثابت المؤسِّس» كاذباً.
 pub fn verified_map(kept: &[(f64, f64)], served_secs: f64, full_secs: f64) -> Vec<(f64, f64)> {
+    verified_map_with_tolerance(kept, served_secs, full_secs, MAP_TOLERANCE_SECS)
+}
+
+/// بوابة النشر بتسامح صريح (مثل دمج N مقاطع MP3 حيث يتراكم حشو LAME الإطاري).
+pub fn verified_map_with_tolerance(
+    kept: &[(f64, f64)],
+    served_secs: f64,
+    full_secs: f64,
+    tolerance: f64,
+) -> Vec<(f64, f64)> {
     if kept.is_empty() {
         return Vec::new();
     }
+    let tol = tolerance.max(MAP_TOLERANCE_SECS);
     let last_end = kept.last().map(|r| r.1).unwrap_or(0.0);
     let total = kept_sum(kept);
     let formula_consumes_the_file = (map_full_to_cut(last_end, kept) - total).abs() <= 1e-9;
-    let describes_the_file = served_secs > 0.0 && (total - served_secs).abs() <= MAP_TOLERANCE_SECS;
+    let describes_the_file = served_secs > 0.0 && (total - served_secs).abs() <= tol;
+    let is_real_cut = full_secs > 0.0 && (full_secs - total).abs() > tol;
     if well_formed(kept)
         && formula_consumes_the_file
         && describes_the_file
         && !is_identity(kept, full_secs)
+        && is_real_cut
     {
         return kept.to_vec();
     }
@@ -229,5 +242,20 @@ mod tests {
                 "خريطة شاذّة نُشرت: {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn forty_four_chunks_with_lame_padding_still_publish_with_proportional_tolerance() {
+        let kept = vec![(0.0f64, 6827.282)];
+        let full_secs = 7923.482;
+        let served_secs = 6829.045; // +1.763s LAME frame padding across 44 chunks
+        assert!(verified_map(&kept, served_secs, full_secs).is_empty());
+        let tol = 44.0 * 0.06;
+        assert_eq!(
+            verified_map_with_tolerance(&kept, served_secs, full_secs, tol),
+            kept
+        );
+        // Full-length un-cut file is still rejected even under proportional tolerance.
+        assert!(verified_map_with_tolerance(&kept, full_secs, full_secs, tol).is_empty());
     }
 }

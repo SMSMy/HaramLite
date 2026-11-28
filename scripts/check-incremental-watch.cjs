@@ -441,6 +441,127 @@ const MUTANTS_B = [
         try { await hl(wm).awaitMeta(fakeAudio, neverReady, 25); return false; } catch (e) { return /decode|فك|Audio/i.test(String(e)); }
       } finally { wm.close(); }
     }],
+  ['م17: foreignPageMedia يقبل وحدات فيديو آخر ⇒ الصوت المفلتر يُجلب من فيديو سابق',
+    (s2) => MUST_CHANGE(s2,
+      "  function foreignPageMedia(reply, pageUrl) {\n    return !!reply && ('url' in reply) && (!reply.url || !sameVideo(pageUrl, reply.url));\n  }",
+      "  function foreignPageMedia() { return false; }"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'page_units') return { ok: true, url: 'https://www.youtube.com/watch?v=OTHER_VID', units: [{ k: 1, done: true }], runDone: false };
+          return { ok: true };
+        },
+        src: mutatedSrc,
+      });
+      try {
+        return await hl(wm).unitsRouteReady() === true;
+      } finally { wm.close(); }
+    }],
+  ['م18: allowFallbackRoutes يسمح بالرجوع إلى وحدات القرص أثناء save أو بعد إلغاء',
+    (s2) => MUST_CHANGE(s2,
+      '    if (run && (!runMatchesVideo(run, pageUrl) || run.watch === false)) return false;\n',
+      '    // مُفسَد: يُبقي fallback متاحاً أثناء مهمة حفظ\n'),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({ responder: async () => ({ ok: true }), src: mutatedSrc });
+      try {
+        return hl(wm).allowFallbackRoutes({ running: { url: 'https://www.youtube.com/watch?v=abc', watch: false, mode: 'clip' }, last: null }, 'https://www.youtube.com/watch?v=abc') === true;
+      } finally { wm.close(); }
+    }],
+  ['م19: إزالة التشغيل التلقائي عند انتهاء chunk الأول في poll ⇒ ينتظر الفيديو كاملاً',
+    (s2) => MUST_CHANGE(s2,
+      "      && run.stage !== 'download'\n",
+      "      && false\n"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({ responder: async () => ({ ok: true }), src: mutatedSrc });
+      try {
+        return hl(wm).canProbeFirstChunkAutoWatch({ url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'clip', stage: 'separate' }, 'https://www.youtube.com/watch?v=abc', false, false, false) === false;
+      } finally { wm.close(); }
+    }],
+  ['م20: إزالة إرجاع NaN في clipChunkMapTime ⇒ استئناف كاذب عند التقديم لمقطع غير جاهز',
+    (s2) => MUST_CHANGE(s2,
+      "  function clipChunkMapTime(entries, tFull) {\n    if (!entries || typeof tFull !== 'number' || !isFinite(tFull)) return NaN;\n    for (const c of entries) {\n      if (!c) continue;\n      if (tFull >= c.fullStart - 0.05 && tFull <= c.fullEnd + 0.05) {\n        return c.fullStart + mapFullToCut(tFull, c.chunkKept);\n      }\n    }\n    return NaN;\n  }",
+      "  function clipChunkMapTime(entries, tFull) {\n    if (!entries || typeof tFull !== 'number' || !isFinite(tFull)) return NaN;\n    for (const c of entries) {\n      if (!c) continue;\n      if (tFull >= c.fullStart - 0.05 && tFull <= c.fullEnd + 0.05) {\n        return c.fullStart + mapFullToCut(tFull, c.chunkKept);\n      }\n    }\n    return mapFullToCut(tFull, []);\n  }"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({ responder: async () => ({ ok: true }), src: mutatedSrc });
+      try {
+        return !Number.isNaN(hl(wm).clipChunkMapTime([{ fullStart: 0, fullEnd: 180, chunkKept: [[0, 100]] }], 250));
+      } finally { wm.close(); }
+    }],
+  ['م21: تعطيل توحيد inFlight في ClipChunkDeck ⇒ جلب مكرر للمقطع نفسه عند التقديم أثناء التحميل المسبق',
+    (s2) => MUST_CHANGE(s2,
+      "      if (inFlight.has(k)) return inFlight.get(k);\n",
+      "      if (false && inFlight.has(k)) return inFlight.get(k);\n"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      let chunk1Fetches = 0;
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'page_clip_chunks') {
+            return {
+              ok: true,
+              runDone: true,
+              kept: [[0, 360]],
+              chunks: [
+                { k: 0, total: 2, fullStart: 0, fullEnd: 180, cutStart: 0, cutEnd: 180, cutDur: 180, contiguous: true, chunkKept: [[0, 180]] },
+                { k: 1, total: 2, fullStart: 180, fullEnd: 360, cutStart: 180, cutEnd: 360, cutDur: 180, contiguous: true, chunkKept: [[180, 360]] },
+              ],
+            };
+          }
+          if (m.type === 'page_clip_chunk') {
+            if (m.k === 1) { chunk1Fetches++; await sleep(80); }
+            else await sleep(10);
+            return { ok: true, chunk: { k: m.k, total: 2, offset: 0, data: hex([0xC0 + m.k, 0x01]), done: true } };
+          }
+          return { ok: true };
+        },
+        src: mutatedSrc,
+      });
+      try {
+        hl(wm).FETCH_LIMITS.ms = 10;
+        const vid = wm.document.querySelector('video');
+        vid.currentTime = 0;
+        const pc = await hl(wm).pumpClipChunks(vid, null, () => 0, () => 360, []);
+        await pc.ready;
+        await sleep(15);
+        await pc.seekServe(200);
+        pc.abort();
+        await pc.pump.catch(() => {});
+        return chunk1Fetches > 1;
+      } finally { wm.close(); }
+    }],
+  ['م22: تعطيل إخلاء LRU في ClipChunkDeck ⇒ نمو غير محدود للمقاطع المخزنة',
+    (s2) => MUST_CHANGE(s2,
+      "      const drop = evictChunkCacheKeys(lruOrder, keep, CLIP_CACHE_MAX);\n",
+      "      const drop = [];\n"),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({
+        responder: async (m) => {
+          if (m.type === 'page_clip_chunks') {
+            const chunks = [0, 1, 2, 3, 4, 5].map((k) => ({
+              k, total: 6, fullStart: k * 180, fullEnd: (k + 1) * 180,
+              cutStart: k * 180, cutEnd: k * 180 + 120, cutDur: 120,
+              contiguous: true, chunkKept: [[k * 180, k * 180 + 120]],
+            }));
+            return { ok: true, runDone: true, kept: [[0, 960]], chunks };
+          }
+          if (m.type === 'page_clip_chunk') {
+            return { ok: true, chunk: { k: m.k, total: 6, offset: 0, data: hex([0xC0 + m.k, 0x01]), done: true } };
+          }
+          return { ok: true };
+        },
+        src: mutatedSrc,
+      });
+      try {
+        hl(wm).FETCH_LIMITS.ms = 10;
+        const vid = wm.document.querySelector('video');
+        vid.currentTime = 0;
+        const pc = await hl(wm).pumpClipChunks(vid, null, () => 0, () => 1080, []);
+        await pc.ready;
+        for (const tSec of [10, 380, 560, 740, 920]) await pc.seekServe(tSec);
+        const len = pc.audioDeck.buffered.length;
+        pc.abort();
+        return len > 4;
+      } finally { wm.close(); }
+    }],
 ];
 
 async function selfcheck() {
@@ -792,8 +913,10 @@ async function main() {
     report('⑬ مهمّة مشاهدة-أغنية لنفس الفيديو ⇒ الباب مفتوح',
       G(run({}), 'https://www.youtube.com/watch?v=abc&list=x') === true,
       JSON.stringify(G(run({}), 'https://www.youtube.com/watch?v=abc&list=x')));
-    report('⑬ مهمّة clip ⇒ مغلق (بلا وحدات عمداً — م٦-ب)',
-      G(run({ mode: 'clip' }), 'https://www.youtube.com/watch?v=abc') === false);
+    report('⑬ مهمّة مشاهدة-clip لنفس الفيديو ⇒ الباب مفتوح أيضاً',
+      G(run({ mode: 'clip' }), 'https://www.youtube.com/watch?v=abc') === true);
+    report('⑬ مهمّة وضع مجهول ⇒ مغلق',
+      G(run({ mode: 'other' }), 'https://www.youtube.com/watch?v=abc') === false);
     report('⑬ مهمّة حفظ (watch:false) ⇒ مغلق',
       G(run({ watch: false }), 'https://www.youtube.com/watch?v=abc') === false);
     report('⑬ فيديو آخر ⇒ مغلق (sameVideo حارس)',
@@ -1112,6 +1235,324 @@ async function main() {
       !pumpErr && polls === pollsAtAbort && slices <= slicesAtAbort + 1,
       JSON.stringify({ pumpErr: pumpErr && pumpErr.message, polls, pollsAtAbort, slices, slicesAtAbort }));
     w.close();
+  }
+
+  /* ㉑ مضخّة clip بمشغّل ClipChunkDeck (خيار أ): مقاطع غير متّصلة + NaN للمفقود + منع تكرار inFlight + LRU 4 + أولوية + تبديل سلس. */
+  {
+    let includeAll = false;
+    let done = false;
+    const chunkFetchCount = new Map();
+    const made = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'page_clip_chunks') {
+          const two = [
+            { k: 0, total: 6, fullStart: 0, fullEnd: 180, cutStart: 0, cutEnd: 100, cutDur: 100, contiguous: true, chunkKept: [[0, 100]] },
+            { k: 2, total: 6, fullStart: 360, fullEnd: 540, cutStart: 360, cutEnd: 420, cutDur: 60, contiguous: false, chunkKept: [[360, 420]] },
+          ];
+          const six = [0, 1, 2, 3, 4, 5].map((k) => ({
+            k, total: 6, fullStart: k * 180, fullEnd: (k + 1) * 180,
+            cutStart: k * 180, cutEnd: k * 180 + (k === 0 ? 100 : 120), cutDur: k === 0 ? 100 : 120,
+            contiguous: true, chunkKept: [[k * 180, k * 180 + (k === 0 ? 100 : 120)]],
+          }));
+          return { ok: true, runDone: done, kept: [[0, 100]], chunks: includeAll ? six : two };
+        }
+        if (m.type === 'page_clip_chunk') {
+          chunkFetchCount.set(m.k, (chunkFetchCount.get(m.k) || 0) + 1);
+          await sleep(25);
+          return { ok: true, chunk: { k: m.k, total: 6, offset: 0, data: hex([0xC0 + m.k, 0x01]), done: true } };
+        }
+        return { ok: true };
+      },
+    });
+    const { w, sent } = made;
+    const audios = made.audios || [];
+    const revoked = [];
+    if (w.URL && typeof w.URL.revokeObjectURL === 'function') {
+      const origRevoke = w.URL.revokeObjectURL.bind(w.URL);
+      w.URL.revokeObjectURL = (u) => { revoked.push(u); return origRevoke(u); };
+    } else {
+      if (!w.URL) w.URL = {};
+      w.URL.revokeObjectURL = (u) => { revoked.push(u); };
+    }
+    hl(w).FETCH_LIMITS.ms = 120;
+    hl(w).FETCH_LIMITS.polls = 200;
+    const vid = w.document.querySelector('video');
+    vid.currentTime = 0;
+    const keptArr = [];
+    const pc = await hl(w).pumpClipChunks(vid, null, () => 0, () => 1080, keptArr);
+    await pc.ready;
+
+    // 1) k=0 جاهز، k=1 مفقود => mapTime(250) يجب أن يعيد NaN لا استئنافاً كاذباً، وkept يغطي الفجوة [180, 360].
+    const mapped0 = pc.mapTime(50);
+    const mappedMissing = pc.mapTime(250);
+    const coveredMissing = hl(w).bufferedCovers(pc.audioDeck.buffered, mappedMissing);
+    const hasBridgeKept = keptArr.some(([a, b]) => Math.abs(a - 180) < 0.01 && Math.abs(b - 360) < 0.01);
+
+    // 2) التقديم المتزامن إلى k=2 لا يرسل طلب page_clip_chunk أكثر من مرة (inFlight dedup).
+    await Promise.all([pc.seekServe(380), pc.seekServe(380)]);
+    const dedupFetch2 = chunkFetchCount.get(2) || 0;
+    const mappedOop = pc.mapTime(380);
+    const readyAt400 = pc.diskReadyAt(400);
+
+    // 3) التقديم بعيداً إلى 3600 (مقطع غير جاهز وrunDone=false) يرسل أولوية تلقائية للمقطع.
+    await pc.seekServe(3600);
+    await sleep(480);
+    const expectedSeg = hl(w).chunkPrioritySegment(3600);
+    const autoPrioSent = sent.some((m) => m && m.message && m.message.type === 'prioritize_page_audio' && m.message.segment === expectedSeg);
+
+    // 4) تفعيل المقاطع 0..5: فحص التبديل السلس k=0 -> k=1 ثم حد LRU <= 4 مع revokeObjectURL.
+    includeAll = true;
+    await pc.seekServe(10);
+    for (let i = 0; i < 15 && audios.filter((a) => !!a.src).length < 2; i++) await sleep(20);
+    let handoffOk = true;
+    const slot0 = audios.find((a) => !!a.src);
+    if (slot0) {
+      slot0.dispatchEvent(new w.Event('ended'));
+      await sleep(30);
+      handoffOk = pc.audioDeck.currentTime >= 180 && pc.audioDeck.currentTime < 360;
+    }
+    for (const tSec of [550, 730, 910]) await pc.seekServe(tSec);
+    const lruLen = pc.audioDeck.buffered.length;
+    done = true;
+    pc.abort();
+    await pc.pump.catch(() => {});
+
+    report('㉑ ClipChunkDeck: يغطي المفقود بـNaN، يوحّد inFlight، يحد LRU بـ4 مع revokeObjectURL، ويرسل أولوية تلقائية',
+      Math.abs(mapped0 - 50) < 1e-6 &&
+      Number.isNaN(mappedMissing) &&
+      coveredMissing === false &&
+      hasBridgeKept &&
+      dedupFetch2 === 1 &&
+      Math.abs(mappedOop - 380) < 1e-6 &&
+      readyAt400 === true &&
+      autoPrioSent &&
+      handoffOk &&
+      lruLen <= 4 &&
+      revoked.length >= 1,
+      JSON.stringify({ mapped0, mappedMissing, coveredMissing, hasBridgeKept, dedupFetch2, mappedOop, readyAt400, expectedSeg, autoPrioSent, handoffOk, lruLen, revokedCount: revoked.length }));
+    w.close();
+  }
+
+  /* ㉒ البحث بعد اكتمال المعالجة (أو فوق مقاطع جاهزة على القرص) لا يُومض «المعالجة لم تصل هنا بعد». */
+  {
+    let runFinished = false;
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'status') {
+          return {
+            ok: true,
+            state: {
+              last: null,
+              running: { name: 'T', url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'song', pct: 0.4 },
+            },
+          };
+        }
+        if (m.type === 'page_units') {
+          return runFinished
+            ? { ok: true, units: [{ k: 1, total: 2, done: true }, { k: 136, total: 2, done: true }], runDone: true }
+            : { ok: true, units: [], runDone: false };
+        }
+        if (m.type === 'page_unit') {
+          return { ok: true, unit: { k: m.k, total: 2, offset: 0, data: hex([0xA1, 0xB2]), done: true } };
+        }
+        return { ok: true };
+      },
+      withMSE: true,
+    });
+    hl(w).FETCH_LIMITS.ms = 5;
+    hl(w).FETCH_LIMITS.polls = 500;
+    const RealAudio = w.Audio;
+    const audios = [];
+    w.Audio = class extends RealAudio { constructor(...a) { super(...a); audios.push(this); } };
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(150); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (!btn) {
+      report('㉒ غاب الزرّ في اختبار عدم الوميض', false, 'no btn');
+      w.close();
+    } else {
+      btn.click();
+      await sleep(50);
+      if (MS_LOG[0]) MS_LOG[0]._fire('sourceopen');
+      await sleep(30);
+      if (audios[0]) audios[0].dispatchEvent(new w.Event('loadedmetadata'));
+      await sleep(400);
+      const ovBefore = !!w.document.getElementById('haramlite-priority-overlay');
+      // الآن يكتمل الإنتاج وتكون الوحدة على القرص (لم تُلحَق في buffered بعد): القفز إلى 10:00 (600ث) لا يُومض الطبقة.
+      runFinished = true;
+      if (audios[0]) {
+        Object.defineProperty(audios[0], 'buffered', { configurable: true, value: { length: 0, start: () => 0, end: () => 0 } });
+      }
+      await sleep(60);
+      const vid = w.document.querySelector('video');
+      if (vid) vid.currentTime = 600;
+      if (vid) vid.dispatchEvent(new w.Event('seeking'));
+      await sleep(400);
+      const ovAfter = !!w.document.getElementById('haramlite-priority-overlay');
+      report('㉒ الموضع غير المُنتج يُظهر الطبقة، أمّا الموضع الجاهز على القرص فلا يُومض الطبقة أثناءseek',
+        ovBefore === true && ovAfter === false,
+        JSON.stringify({ ovBefore, ovAfter }));
+      w.close();
+    }
+  }
+
+  /* ㉓ حارس ملكيّة الفيديو: unitsRouteReady/clipRouteReady وstartWatch ترفض وحدات/مقاطع
+     فيديو آخر أو url:null أو حالات save/cancelled. */
+  {
+    let hostUnitsResp = { ok: true, url: 'https://www.youtube.com/watch?v=PREV_VID', units: [{ k: 1, done: true }], runDone: false };
+    let hostChunksResp = { ok: true, url: null, chunks: [{ k: 0, total: 1, fullStart: 0, fullEnd: 10, cutStart: 0, cutEnd: 10, cutDur: 10, contiguous: true, chunkKept: [[0, 10]] }], kept: [], runDone: false };
+    let hostStatus = { ok: true, state: { running: { url: 'https://www.youtube.com/watch?v=abc', watch: false, mode: 'clip' }, last: null } };
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'page_units') return hostUnitsResp;
+        if (m.type === 'page_clip_chunks') return hostChunksResp;
+        if (m.type === 'status') return hostStatus;
+        return { ok: true };
+      },
+    });
+    const prevRejected = await hl(w).unitsRouteReady();
+    const nullRejected = await hl(w).clipRouteReady();
+    hostUnitsResp = { ok: true, url: 'https://www.youtube.com/watch?v=abc&list=PL1', units: [{ k: 1, done: true }], runDone: false };
+    hostChunksResp = { ok: true, url: 'https://youtu.be/abc', chunks: hostChunksResp.chunks, kept: [], runDone: false };
+    const sameUnitsOk = await hl(w).unitsRouteReady();
+    const sameChunksOk = await hl(w).clipRouteReady();
+    const saveBlocked = hl(w).allowFallbackRoutes(hostStatus.state, 'https://www.youtube.com/watch?v=abc');
+    const cancelledBlocked = hl(w).allowFallbackRoutes({ running: null, last: { ok: false, code: 'cancelled_by_user' } }, 'https://www.youtube.com/watch?v=abc');
+    const sameWatchAllowed = hl(w).allowFallbackRoutes({ running: { url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'song' }, last: null }, 'https://www.youtube.com/watch?v=abc');
+
+    // حتى لو سرّب المضيف وحدات بلا حقل url أثناء مهمة حفظ (watch:false)، الزرّ يرفض بدء المشاهدة.
+    hostUnitsResp = { ok: true, units: [{ k: 1, done: true }], runDone: false };
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(100); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (btn) btn.click();
+    await sleep(80);
+    const lwSave = (() => { try { return hl(w).liveWatch ? hl(w).liveWatch() : null; } catch { return null; } })();
+    report('㉓ وحدات/مقاطع فيديو سابق أو ملغى أو save تُرفض، وتُقبل لنفس الفيديو',
+      prevRejected === false && nullRejected === false && sameUnitsOk === true && sameChunksOk === true &&
+      saveBlocked === false && cancelledBlocked === false && sameWatchAllowed === true && !lwSave,
+      JSON.stringify({ prevRejected, nullRejected, sameUnitsOk, sameChunksOk, saveBlocked, cancelledBlocked, sameWatchAllowed, lwSave }));
+    w.close();
+  }
+
+  /* ㉔ تبدّل مالك الوحدات/المقاطع أثناء البث يوقف المضخّة فوراً بلا إلحاق بايتات الفيديو الآخر. */
+  {
+    let polls = 0;
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'page_units') {
+          polls++;
+          return {
+            ok: true,
+            url: polls > 1 ? 'https://www.youtube.com/watch?v=NEW_OTHER' : 'https://www.youtube.com/watch?v=abc',
+            units: [{ k: 1, done: true }],
+            runDone: false,
+          };
+        }
+        return { ok: true };
+      },
+      withMSE: true,
+    });
+    hl(w).FETCH_LIMITS.ms = 5;
+    const vid = w.document.querySelector('video');
+    if (vid) vid.currentTime = 0;
+    const pu = await hl(w).pumpUnits(vid, null, () => 0, () => 30);
+    // حرّك الاستطلاع الثاني إلى المالك الآخر قبل قراءة أو إلحاق الوحدة من الجديد:
+    polls = 2;
+    MS_LOG[0]._fire('sourceopen');
+    await pu.pump;
+    const appendedCount = MS_LOG[0].sourceBuffer ? MS_LOG[0].sourceBuffer.appended.length : 0;
+    report('㉔ تبدّل url أثناء pumpUnits ينهي القناة بلا إلحاق أي بايت أجنبي',
+      appendedCount === 0 && MS_LOG[0].ended === true,
+      JSON.stringify({ appendedCount, ended: MS_LOG[0].ended }));
+    w.close();
+  }
+
+  /* ㉕ انتهاء chunk 0 (clip-chunk-0000) أثناء التشغيل يبدأ المشاهدة تلقائياً بلا انتظار st.last.ok. */
+  {
+    let jobStage = null;
+    let chunk0Ready = false;
+    let clipPollsDuringRun = 0;
+    const { w } = await makeWindow({
+      responder: async (m) => {
+        if (m.type === 'link') {
+          jobStage = 'download';
+          return { ok: true };
+        }
+        if (m.type === 'status') {
+          return {
+            ok: true,
+            state: jobStage
+              ? {
+                  last: null,
+                  running: { name: 'T', url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'clip', stage: jobStage, pct: 0.15 },
+                }
+              : { last: null, running: null },
+          };
+        }
+        if (m.type === 'page_clip_chunks') {
+          clipPollsDuringRun++;
+          return chunk0Ready
+            ? {
+                ok: true,
+                url: 'https://www.youtube.com/watch?v=abc',
+                runDone: false,
+                kept: [[0, 120]],
+                chunks: [{ k: 0, total: 10, fullStart: 0, fullEnd: 180, cutStart: 0, cutEnd: 120, cutDur: 120, contiguous: true, chunkKept: [[0, 120]] }],
+              }
+            : { ok: true, url: 'https://www.youtube.com/watch?v=abc', runDone: false, kept: [], chunks: [] };
+        }
+        if (m.type === 'page_clip_chunk') {
+          return { ok: true, chunk: { k: 0, total: 1, offset: 0, data: hex([0xAA, 0xBB]), done: true } };
+        }
+        return { ok: true };
+      },
+      withMSE: true,
+    });
+    hl(w).FETCH_LIMITS.ms = 5;
+    hl(w).FETCH_LIMITS.polls = 100;
+    const RealAudio = w.Audio;
+    const audios = [];
+    w.Audio = class extends RealAudio {
+      constructor(...a) {
+        super(...a);
+        Object.defineProperty(this, 'duration', { configurable: true, value: 120 });
+        audios.push(this);
+      }
+    };
+    const vid = w.document.querySelector('video');
+    if (vid) Object.defineProperty(vid, 'duration', { configurable: true, value: 7200 });
+    const pureDownloadBlocked = hl(w).canProbeFirstChunkAutoWatch(
+      { url: 'https://www.youtube.com/watch?v=abc', watch: true, mode: 'clip', stage: 'download' },
+      'https://www.youtube.com/watch?v=abc', false, false, false
+    ) === false;
+    let procBtn = null;
+    for (let i = 0; i < 25 && !procBtn; i++) { await sleep(100); procBtn = w.document.querySelector('#haramlite-yt-proc'); }
+    if (!procBtn) {
+      report('㉕ البدء التلقائي بعد chunk 0', false, 'procBtn missing');
+      w.close();
+    } else {
+      procBtn.click();
+      // خلال التنزيل (stage=download): لا يُفحص page_clip_chunks ولا تبدأ المشاهدة.
+      for (let i = 0; i < 20 && jobStage !== 'download'; i++) await sleep(20);
+      await sleep(1650);
+      const pollsDuringDownload = clipPollsDuringRun;
+      const watchDuringDownload = (() => { try { return hl(w).liveWatch ? hl(w).liveWatch() : null; } catch { return null; } })();
+      // الآن يدخل stage=separate وقبل جهوز chunk 0 يفحص مرّة ويبقى منتظراً:
+      jobStage = 'separate';
+      for (let i = 0; i < 30 && clipPollsDuringRun === 0; i++) await sleep(100);
+      const beforeReadyWatch = (() => { try { return hl(w).liveWatch ? hl(w).liveWatch() : null; } catch { return null; } })();
+      // الآن يجهز chunk 0 على القرص وتدقّ النبضة التالية:
+      chunk0Ready = true;
+      for (let i = 0; i < 35 && !audios.some((a) => a && !!a.src); i++) await sleep(100);
+      for (const a of audios) {
+        if (a && a.src) a.dispatchEvent(new w.Event('loadedmetadata'));
+      }
+      for (let i = 0; i < 20 && !(hl(w).liveWatch && hl(w).liveWatch()); i++) await sleep(30);
+      const afterReadyWatch = (() => { try { return hl(w).liveWatch ? hl(w).liveWatch() : null; } catch { return null; } })();
+      report('㉕ انتهاء chunk 0 يبدأ المشاهدة المفلترة تلقائياً قبل اكتمال الفيديو',
+        pureDownloadBlocked && pollsDuringDownload === 0 && !watchDuringDownload && clipPollsDuringRun >= 2 && !beforeReadyWatch && !!afterReadyWatch,
+        JSON.stringify({ pureDownloadBlocked, pollsDuringDownload, watchDuringDownload: !!watchDuringDownload, clipPollsDuringRun, beforeReadyWatch: !!beforeReadyWatch, afterReadyWatch: !!afterReadyWatch }));
+      w.close();
+    }
   }
 
   console.log('');

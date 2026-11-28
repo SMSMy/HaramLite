@@ -39,48 +39,96 @@ struct Range {
 }
 
 fn window_rms(l: &[f32], r: &[f32], win: usize) -> Vec<f32> {
-    let n = l.len().min(r.len());
-    let count = n / win.max(1);
-    (0..count)
-        .map(|w| {
-            let s = w * win;
-            // Audit 2026-09-03: a single NaN/Inf sample (rogue model output
-            // or float-WAV oddity) must never poison the whole measurement —
-            // treat non-finite as loud (+inf) so it is never cut, never NaN.
-            let sum: f32 = l[s..s + win]
-                .iter()
-                .chain(r[s..s + win].iter())
-                .map(|v| if v.is_finite() { v * v } else { f32::INFINITY })
-                .sum();
-            if sum.is_finite() {
-                (sum / (win * 2) as f32).sqrt()
-            } else {
-                f32::INFINITY
-            }
-        })
-        .collect()
+    let mut s = StreamingRms::new(win);
+    s.push(l, r);
+    s.finish()
 }
 
-/// Returns kept ranges [start,end) of samples after cutting silences.
-pub fn compute_kept_ranges(
-    l: &[f32],
-    r: &[f32],
+/// تراكمي نوافذ RMS بمخزن ثابت صغير للملفات الطويلة — مطابق بايتاً لـ[`window_rms`].
+pub(crate) struct StreamingRms {
+    win: usize,
+    rem_l: Vec<f32>,
+    rem_r: Vec<f32>,
+    windows: Vec<f32>,
+}
+
+impl StreamingRms {
+    pub(crate) fn new(win: usize) -> Self {
+        let w = win.max(1);
+        Self {
+            win: w,
+            rem_l: Vec::with_capacity(w),
+            rem_r: Vec::with_capacity(w),
+            windows: Vec::new(),
+        }
+    }
+
+    fn push_window(windows: &mut Vec<f32>, l: &[f32], r: &[f32]) {
+        let w = l.len();
+        let sum: f32 = l
+            .iter()
+            .chain(r.iter())
+            .map(|v| if v.is_finite() { v * v } else { f32::INFINITY })
+            .sum();
+        if sum.is_finite() {
+            windows.push((sum / (w * 2) as f32).sqrt());
+        } else {
+            windows.push(f32::INFINITY);
+        }
+    }
+
+    pub(crate) fn push(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(r.len());
+        let mut idx = 0usize;
+        if !self.rem_l.is_empty() && n > 0 {
+            let need = self.win - self.rem_l.len();
+            let take = need.min(n);
+            self.rem_l.extend_from_slice(&l[..take]);
+            self.rem_r.extend_from_slice(&r[..take]);
+            idx += take;
+            if self.rem_l.len() == self.win {
+                Self::push_window(&mut self.windows, &self.rem_l, &self.rem_r);
+                self.rem_l.clear();
+                self.rem_r.clear();
+            }
+        }
+        while idx + self.win <= n {
+            Self::push_window(
+                &mut self.windows,
+                &l[idx..idx + self.win],
+                &r[idx..idx + self.win],
+            );
+            idx += self.win;
+        }
+        if idx < n {
+            self.rem_l.extend_from_slice(&l[idx..n]);
+            self.rem_r.extend_from_slice(&r[idx..n]);
+        }
+    }
+
+    pub(crate) fn finish(self) -> Vec<f32> {
+        self.windows
+    }
+}
+
+/// اشتقاق نطاقات الإبقاء من نوافذ RMS محسوبة مسبقاً (مشترك بين المسار المباشر والمتدفق).
+pub(crate) fn kept_ranges_from_rms(
+    rms: &[f32],
+    total_samples: usize,
     sr: u32,
     cfg: &SilenceConfig,
 ) -> Vec<(usize, usize)> {
-    let n = l.len().min(r.len());
+    let n = total_samples;
+    if sr == 0 || n == 0 || rms.is_empty() {
+        return Vec::new();
+    }
     let win = (sr as usize / 20).max(64); // 50 ms windows
-    let rms = window_rms(l, r, win);
 
     // adaptive threshold: 90th percentile × factor, clamped by absolute floor.
     // Audit 2026-09-03: total_cmp can never panic (the old partial_cmp unwrap
     // died on one NaN and took the whole bridge/watch thread with it).
     // Audit 2026-09-15 (٤.ب.٨): non-finite windows are deliberately LOUD (see
-    // window_rms) and must not vote in the percentile. They used to: ~10% of
-    // them pushed p90 to +inf, the threshold became +inf, and every *finite*
-    // window then counted as silence — the real audio was cut to slivers while
-    // the rogue region was kept. With no finite window there is nothing to
-    // measure, so nothing is cut (empty ⇒ "no cuts", see cut_silence_with_ranges).
+    // window_rms) and must not vote in the percentile.
     let mut sorted: Vec<f32> = rms.iter().copied().filter(|v| v.is_finite()).collect();
     if sorted.is_empty() {
         return Vec::new();
@@ -144,6 +192,19 @@ pub fn compute_kept_ranges(
     }
     kept.retain(|r| r.end - r.start > sr as usize / 10); // drop slivers <100ms
     kept.into_iter().map(|rg| (rg.start, rg.end)).collect()
+}
+
+/// Returns kept ranges [start,end) of samples after cutting silences.
+pub fn compute_kept_ranges(
+    l: &[f32],
+    r: &[f32],
+    sr: u32,
+    cfg: &SilenceConfig,
+) -> Vec<(usize, usize)> {
+    let n = l.len().min(r.len());
+    let win = (sr as usize / 20).max(64); // 50 ms windows
+    let rms = window_rms(l, r, win);
+    kept_ranges_from_rms(&rms, n, sr, cfg)
 }
 
 /// نفس المقاطع على **الخط الزمني بالثواني** — وهو الخط الذي يخاطبه مشغّل
@@ -250,6 +311,35 @@ pub fn cut_silence_with_ranges(
     *l = nl;
     *r = nr;
     removed.clamp(0.0, 1.0)
+}
+
+/// تدرّج قصّ الصمت على شريحة من نطاق مُبقى (`effects.rs` و`bridge.rs` في المسار المتدفق).
+pub(crate) fn apply_cut_fade(
+    l: &mut [f32],
+    r: &mut [f32],
+    chunk_offset_in_range: usize,
+    range_len: usize,
+    apply_in: bool,
+    apply_out: bool,
+    head: usize,
+) {
+    if head == 0 || range_len == 0 {
+        return;
+    }
+    for i in 0..l.len().min(r.len()) {
+        let k = chunk_offset_in_range + i;
+        if apply_in && k < head {
+            let g = (k + 1) as f32 / head as f32;
+            l[i] *= g;
+            r[i] *= g;
+        }
+        if apply_out && k >= range_len.saturating_sub(head) {
+            let rev = range_len - 1 - k;
+            let g = (rev + 1) as f32 / head as f32;
+            l[i] *= g;
+            r[i] *= g;
+        }
+    }
 }
 
 /// Expert D2أ: render detect-then-mute directly on stereo buffers (no MDX):
@@ -562,5 +652,36 @@ mod tests {
         assert!(ranges_from_secs(&[(0.0, f64::INFINITY)], sr).is_empty());
         assert!(ranges_from_secs(&[(0.0, 1.0)], 0).is_empty(), "معدّل صفري");
         assert_eq!(ranges_from_secs(&[(0.0, 1.0)], sr), vec![(0, sr as usize)]);
+    }
+
+    #[test]
+    fn streaming_rms_matches_window_rms_across_arbitrary_splits() {
+        let sr = 44100u32;
+        let win = (sr as usize / 20).max(64);
+        let mut l = vec![0.4f32; sr as usize * 2];
+        l.extend(std::iter::repeat_n(0.0f32, sr as usize * 2));
+        l.extend(std::iter::repeat_n(0.35f32, sr as usize + 777));
+        let r: Vec<f32> = l.iter().map(|v| v * 0.8).collect();
+
+        let direct = window_rms(&l, &r, win);
+        let mut s = StreamingRms::new(win);
+        let splits = [10usize, 2205, 5000, 17, 13000];
+        let mut pos = 0usize;
+        let mut si = 0usize;
+        while pos < l.len() {
+            let take = splits[si % splits.len()].min(l.len() - pos);
+            s.push(&l[pos..pos + take], &r[pos..pos + take]);
+            pos += take;
+            si += 1;
+        }
+        let streamed = s.finish();
+        assert_eq!(
+            streamed, direct,
+            "StreamingRms must match window_rms bit-for-bit"
+        );
+        assert_eq!(
+            kept_ranges_from_rms(&streamed, l.len(), sr, &SilenceConfig::default()),
+            compute_kept_ranges(&l, &r, sr, &SilenceConfig::default())
+        );
     }
 }

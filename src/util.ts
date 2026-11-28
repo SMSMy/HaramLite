@@ -6,8 +6,8 @@
  * الوحيد المضاف: `export` وبيانات الاستيراد أعلاه.
  */
 import { invoke } from '@tauri-apps/api/core';
-// و4/م٣: ding.wav (345,970 بايت PCM) ⇒ ding.ogg (32,743 بايت vorbis q5 —
-// −90.5% بنفس المدة 1.96ث، مُحوَّل بffmpeg المشحون نفسه وتُفحَص بffprobe).
+// و4/م٣ + إ4: ding.ogg نغمة انتهاء ناعمة (14,605 بايت vorbis q5، 1.50ث، −23.8 LUFS /
+// ذروة −13.8 dBFS — بدلاً من −1.88 dBFS الحادّة سابقاً، وتُطلَق مرة واحدة per job).
 import dingUrl from './assets/ding.ogg';
 
 /* ── modal focus containment (WCAG 2.4.3 / 2.1.2) ──────────────────────

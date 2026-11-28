@@ -79,8 +79,8 @@ const MUTANTS = [
     id: 'proc-cancel-token',
     file: 'src-tauri/src/proc.rs',
     why: 'رمز الإلغاء نفسه: «لا إلغاء أبداً» — وهو العطل الأصلي في م١ (رمز يُضبط ولا يراه القارئ)',
-    from: '    pub fn is_cancelled(&self) -> bool {\n        self.0.load(Ordering::SeqCst)\n    }',
-    to: '    pub fn is_cancelled(&self) -> bool {\n        let _ = self.0.load(Ordering::SeqCst);\n        false\n    }',
+    from: '    pub fn is_cancelled(&self) -> bool {\n        self.flag.load(Ordering::SeqCst)\n    }',
+    to: '    pub fn is_cancelled(&self) -> bool {\n        let _ = self.flag.load(Ordering::SeqCst);\n        false\n    }',
     test: 'cloned_tokens_share_one_flag',
     hits: 'الاختبار يضبط الرمز ثم يشترط أن النسخ تراه؛ ومع `false` دائماً يسقط على أول تأكيد',
   },
@@ -143,7 +143,7 @@ function gitStatus() {
 
 /* ── البيئة المؤقّتة: نسخة من المصادر، لا شجرة العمل ──────────────────────── */
 const TMP_BASE = process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Temp') : os.tmpdir();
-const COPY_TOP = ['Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json', 'hooks.nsh', 'test-comctl32.manifest'];
+const COPY_TOP = ['Cargo.toml', 'Cargo.lock', 'build.rs', 'tauri.conf.json', 'hooks.nsh', 'installer.nsi', 'test-comctl32.manifest'];
 const COPY_DIRS = ['src', '.cargo', 'capabilities', 'icons'];
 /** **موارد تُقرأ وقت التصريف** — وكلٌّ منها قِيس بفشل تصريف فعلي حين غاب:
  *   · `licenses/` — يتحقّق منها `tauri_build` من `bundle.resources`
@@ -152,6 +152,9 @@ const COPY_DIRS = ['src', '.cargo', 'capabilities', 'icons'];
  *     (`could not compile … due to 1 previous error`).
  *  وكلاهما صغير. **والدرس**: «نسخة المصادر» تعني كل ما يقرؤه التصريف، لا `src/` وحدها. */
 const COPY_RESOURCE_DIRS = ['licenses', 'IMG'];
+/* ملفّات الجذر المصرَّح بها في `bundle.resources` (`../THIRD-PARTY-NOTICES*.md`)
+ * منذ ز11؛ غيابها في البيئة المؤقّتة يُسقط `tauri_build` قبل تصريف أي اختبار. */
+const COPY_ROOT_FILES = ['THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-NOTICES.en.md'];
 
 function linkOrCopy(srcAbs, dstAbs) {
   fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
@@ -240,6 +243,10 @@ function buildSandbox(dst, targetDir) {
   for (const d of COPY_RESOURCE_DIRS) {
     const src = path.join(ROOT, d);
     if (fs.existsSync(src)) mirrorSrcDir(src, path.join(dst, d));
+  }
+  for (const f of COPY_ROOT_FILES) {
+    const src = path.join(ROOT, f);
+    if (fs.existsSync(src)) copyFileInto(src, path.join(dst, f));
   }
   for (const d of ['bin', 'models']) {
     const src = path.join(ROOT, d);

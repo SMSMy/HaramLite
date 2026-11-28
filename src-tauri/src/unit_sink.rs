@@ -226,11 +226,39 @@ impl SegmentSink for UnitSink<'_> {
     }
 }
 
+/// بت-ريت مقاطع صوت الصفحة المؤقّتة (160 kbps يكفي للغناء المفلتر ويقلّص حجم النقل عبر الجسر للنصف).
+pub const PAGE_AUDIO_KBPS: u32 = 160;
+
+/// المُرمِّز المشترك للوحدات ومقاطع clip: يكتب WAV مؤقّتاً → يرمّز MP3 (`PAGE_AUDIO_KBPS`)
+/// إلى ملف وسيط `.enc.mp3` → يُعيد تسميته ذرّياً إلى الوجهة (الموضع الوحيد لـ`fs::rename` هنا).
+fn encode_mp3_atomically(
+    samples: &[Vec<f32>; 2],
+    sr: u32,
+    wav: &std::path::Path,
+    part: &std::path::Path,
+    done_path: &std::path::Path,
+    label: &str,
+) -> Result<usize, String> {
+    if let Some(parent) = done_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("إنشاء مجلد {label}: {e}"))?;
+    }
+    crate::separator::write_wav_stereo_f32_pub(wav, &samples[0], &samples[1], sr)
+        .map_err(|e| format!("كتابة wav لـ{label}: {e}"))?;
+    let encoded = crate::media::compress_audio(wav, part, PAGE_AUDIO_KBPS);
+    let _ = std::fs::remove_file(wav); // المؤقّت يُزال في الحالين
+    encoded.map_err(|e| format!("ترميز {label}: {e}"))?;
+    std::fs::rename(part, done_path).map_err(|e| {
+        let _ = std::fs::remove_file(part);
+        format!("إتمام {label}: {e}")
+    })?;
+    std::fs::metadata(done_path)
+        .map(|m| m.len() as usize)
+        .map_err(|e| format!("قياس {label}: {e}"))
+}
+
 /// المُرمِّز الإنتاجيّ: wav مؤقّت → ffmpeg `libmp3lame` 320k → ملف وسيط
 /// `unit-XXXX.enc.mp3` → إعادة تسمية ذرّية إلى الاسم النهائي ⇒ لا تُخدَم
-/// وحدة نصف مكتملة أبداً. **ولاحقة الوسيط `.mp3` مقصودة**: ffmpeg يستنتج
-/// الصيغة من اللاحقة (قياس حيّ: `.part` يُسقطه بـ«Invalid argument»)،
-/// والاسم لا يطابق نمط الوحدة النهائيّ فلا يُخدَم ولا يُعَد وحدة.
+/// وحدة نصف مكتملة أبداً.
 pub struct ProductionUnitEncoder {
     pub dir: PathBuf,
     pub sr: u32,
@@ -242,19 +270,276 @@ impl UnitEncode for ProductionUnitEncoder {
         let wav = self.dir.join(format!("unit-{k:04}.tmp.wav"));
         let part = self.dir.join(format!("unit-{k:04}.enc.mp3"));
         let done_path = self.dir.join(&name);
-        crate::separator::write_wav_stereo_f32_pub(&wav, &samples[0], &samples[1], self.sr)
-            .map_err(|e| format!("كتابة wav للوحدة {k}: {e}"))?;
-        let encoded = crate::media::compress_audio(&wav, &part, 320);
-        let _ = std::fs::remove_file(&wav); // المؤقّت يُزال في الحالين
-        encoded.map_err(|e| format!("ترميز الوحدة {k}: {e}"))?;
-        std::fs::rename(&part, &done_path).map_err(|e| {
-            let _ = std::fs::remove_file(&part);
-            format!("إتمام الوحدة {k}: {e}")
-        })?;
-        std::fs::metadata(&done_path)
-            .map(|m| m.len() as usize)
-            .map_err(|e| format!("قياس الوحدة {k}: {e}"))
+        encode_mp3_atomically(
+            samples,
+            self.sr,
+            &wav,
+            &part,
+            &done_path,
+            &format!("الوحدة {k}"),
+        )
     }
+}
+
+pub const CLIP_CHUNKS_MANIFEST: &str = "clip-chunks.json";
+
+pub fn clip_chunk_file_name(k: usize) -> String {
+    format!("clip-chunk-{k:04}.mp3")
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipChunkInfo {
+    pub k: usize,
+    pub total: usize,
+    pub full_start: f64,
+    pub full_end: f64,
+    pub cut_start: f64,
+    pub cut_end: f64,
+    pub cut_dur: f64,
+    pub contiguous: bool,
+    pub chunk_kept: Vec<(f64, f64)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipChunksSnapshot {
+    pub done: bool,
+    pub chunks: Vec<ClipChunkInfo>,
+    pub kept: Vec<(f64, f64)>,
+    pub degraded: Option<String>,
+}
+
+pub trait ClipChunkEncode: Send {
+    fn encode_clip_chunk(
+        &mut self,
+        k: usize,
+        samples: &[Vec<f32>; 2],
+        sr: u32,
+    ) -> Result<usize, String>;
+}
+
+pub struct ProductionClipChunkEncoder {
+    pub dir: PathBuf,
+}
+
+impl ClipChunkEncode for ProductionClipChunkEncoder {
+    fn encode_clip_chunk(
+        &mut self,
+        k: usize,
+        samples: &[Vec<f32>; 2],
+        sr: u32,
+    ) -> Result<usize, String> {
+        let name = clip_chunk_file_name(k);
+        let wav = self.dir.join(format!("clip-chunk-{k:04}.tmp.wav"));
+        let part = self.dir.join(format!("clip-chunk-{k:04}.enc.mp3"));
+        let done_path = self.dir.join(&name);
+        encode_mp3_atomically(
+            samples,
+            sr,
+            &wav,
+            &part,
+            &done_path,
+            &format!("مقطع clip {k}"),
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StoredClipChunk {
+    total: usize,
+    full_start: f64,
+    full_end: f64,
+    cut_dur: f64,
+    chunk_kept: Vec<(f64, f64)>,
+}
+
+struct ClipChunkCore<'e> {
+    ready: BTreeMap<usize, StoredClipChunk>,
+    encoder: &'e mut dyn ClipChunkEncode,
+    done: bool,
+    degraded: Option<String>,
+    manifest_path: Option<PathBuf>,
+}
+
+impl<'e> ClipChunkCore<'e> {
+    fn snapshot(&self) -> ClipChunksSnapshot {
+        let mut chunks = Vec::with_capacity(self.ready.len());
+        let mut kept = Vec::new();
+        let mut cut_cursor = 0.0f64;
+        let mut contiguous_broken = false;
+        let mut expected_k = 0usize;
+        for (&k, c) in &self.ready {
+            if k != expected_k {
+                contiguous_broken = true;
+            }
+            let contiguous = !contiguous_broken;
+            let cut_start = if contiguous {
+                let s = cut_cursor;
+                cut_cursor += c.cut_dur;
+                kept.extend(c.chunk_kept.iter().copied());
+                s
+            } else {
+                // مقطع بالأولوية وصل قبل ملء الفجوة السابقة: يُموضع عند full_start
+                // فلا يتصادم أبداً مع `cut_cursor <= full_start`.
+                c.full_start
+            };
+            chunks.push(ClipChunkInfo {
+                k,
+                total: c.total,
+                full_start: c.full_start,
+                full_end: c.full_end,
+                cut_start,
+                cut_end: cut_start + c.cut_dur,
+                cut_dur: c.cut_dur,
+                contiguous,
+                chunk_kept: c.chunk_kept.clone(),
+            });
+            expected_k = k + 1;
+        }
+        ClipChunksSnapshot {
+            done: self.done,
+            chunks,
+            kept,
+            degraded: self.degraded.clone(),
+        }
+    }
+
+    fn persist_manifest(&self, snap: &ClipChunksSnapshot) {
+        let Some(path) = &self.manifest_path else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(bytes) = serde_json::to_vec(snap) {
+            let _ = crate::atomic::write_atomic(path, &bytes, "tmp");
+        }
+    }
+}
+
+/// مصرف مقاطع `clip` التدريجيّ: يتسلّم كل مقطع ~182ث فور انتهاء فصله، يقصّ صمته
+/// محليّاً، يرمّزه إلى `clip-chunk-XXXX.mp3`، ويحدّث `clip-chunks.json` ذرّياً.
+pub struct ClipChunkSink<'e> {
+    core: Mutex<ClipChunkCore<'e>>,
+    shared: Arc<Mutex<ClipChunksSnapshot>>,
+}
+
+impl<'e> ClipChunkSink<'e> {
+    pub fn new(encoder: &'e mut dyn ClipChunkEncode, manifest_path: Option<PathBuf>) -> Self {
+        Self {
+            core: Mutex::new(ClipChunkCore {
+                ready: BTreeMap::new(),
+                encoder,
+                done: false,
+                degraded: None,
+                manifest_path,
+            }),
+            shared: Arc::default(),
+        }
+    }
+
+    pub fn reader(&self) -> Arc<Mutex<ClipChunksSnapshot>> {
+        Arc::clone(&self.shared)
+    }
+
+    pub fn mark_done(&self) {
+        let snap = {
+            let mut core = self.core.lock().expect("قفل مصرف clip");
+            core.done = true;
+            let s = core.snapshot();
+            core.persist_manifest(&s);
+            s
+        };
+        if let Ok(mut sh) = self.shared.lock() {
+            *sh = snap;
+        }
+    }
+
+    fn push_chunk(&self, plan: &SegmentPlan, vocals: &[Vec<f32>; 2], sr: u32) {
+        let mut core = self.core.lock().expect("قفل مصرف clip");
+        if core.degraded.is_some() || sr == 0 || vocals[0].is_empty() {
+            return;
+        }
+        let n = vocals[0].len().min(vocals[1].len());
+        let cfg = crate::silence::SilenceConfig::default();
+        let raw_ranges =
+            crate::silence::compute_kept_ranges(&vocals[0][..n], &vocals[1][..n], sr, &cfg);
+        let mut l = vocals[0][..n].to_vec();
+        let mut r = vocals[1][..n].to_vec();
+        crate::silence::cut_silence_with_ranges(&mut l, &mut r, sr, &cfg, &raw_ranges);
+
+        let full_start = plan.emit_start as f64 / sr as f64;
+        let full_end = plan.emit_end as f64 / sr as f64;
+        let cut_dur = l.len() as f64 / sr as f64;
+        let mut chunk_kept: Vec<(f64, f64)> = if raw_ranges.is_empty() {
+            vec![(full_start, full_end)]
+        } else {
+            raw_ranges
+                .iter()
+                .map(|&(a, b)| {
+                    (
+                        full_start + a as f64 / sr as f64,
+                        (full_start + b as f64 / sr as f64).min(full_end),
+                    )
+                })
+                .filter(|(a, b)| b > a)
+                .collect()
+        };
+        if chunk_kept.is_empty() && full_end > full_start {
+            chunk_kept.push((full_start, full_end));
+        }
+
+        match core.encoder.encode_clip_chunk(plan.index, &[l, r], sr) {
+            Ok(total) => {
+                core.ready.insert(
+                    plan.index,
+                    StoredClipChunk {
+                        total,
+                        full_start,
+                        full_end,
+                        cut_dur,
+                        chunk_kept,
+                    },
+                );
+            }
+            Err(reason) => {
+                core.degraded = Some(reason);
+            }
+        }
+        let snap = core.snapshot();
+        core.persist_manifest(&snap);
+        if let Ok(mut sh) = self.shared.lock() {
+            *sh = snap;
+        }
+    }
+}
+
+impl SegmentSink for ClipChunkSink<'_> {
+    fn samples_ready(
+        &self,
+        _plan: &SegmentPlan,
+        _emit_offset: usize,
+        _part: &[Vec<f32>; 2],
+    ) -> Result<(), SepError> {
+        Ok(())
+    }
+
+    fn chunk_vocals_ready(
+        &self,
+        plan: &SegmentPlan,
+        vocals: &[Vec<f32>; 2],
+        sr: u32,
+    ) -> Result<(), SepError> {
+        self.push_chunk(plan, vocals, sr);
+        Ok(())
+    }
+}
+
+/// قراءة ملف `clip-chunks.json` من مجلد صوت الصفحة (إن وُجد وسَلِم).
+pub fn read_clip_chunks_manifest(dir: &std::path::Path) -> Option<ClipChunksSnapshot> {
+    let bytes = std::fs::read(dir.join(CLIP_CHUNKS_MANIFEST)).ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 #[cfg(test)]
@@ -489,5 +774,122 @@ mod tests {
             "لا وسيط باقٍ بعد الإتمام"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct FakeClipEncoder {
+        calls: Vec<(usize, usize)>,
+        fail_on: Option<usize>,
+    }
+
+    impl ClipChunkEncode for FakeClipEncoder {
+        fn encode_clip_chunk(
+            &mut self,
+            k: usize,
+            samples: &[Vec<f32>; 2],
+            _sr: u32,
+        ) -> Result<usize, String> {
+            if self.fail_on == Some(k) {
+                return Err(format!("فشل ترميز مقطع {k}"));
+            }
+            let len = samples[0].len();
+            self.calls.push((k, len));
+            Ok(len * 2)
+        }
+    }
+
+    #[test]
+    fn clip_chunk_sink_cuts_silence_handles_out_of_order_and_persists_manifest() {
+        let dir = std::env::temp_dir().join(format!("hl_clip_sink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join(CLIP_CHUNKS_MANIFEST);
+
+        let sr = 44_100u32;
+        // Chunk 0 (4.0s): 1.2s tone + 1.5s zero + 1.3s tone -> cuts middle silence -> 2 kept sub-spans
+        let mut c0_l: Vec<f32> = (0..(sr as usize * 12 / 10))
+            .map(|i| 0.5 * (i as f32 * 0.05).sin())
+            .collect();
+        c0_l.extend(std::iter::repeat_n(0.0f32, sr as usize * 15 / 10));
+        c0_l.extend((0..(sr as usize * 13 / 10)).map(|i| 0.5 * (i as f32 * 0.05).sin()));
+        let c0 = [c0_l.clone(), c0_l];
+
+        // Chunk 1 (3.0s): continuous tone -> no cuts -> fallback kept [(4.0, 7.0)]
+        let c1_l: Vec<f32> = (0..(sr as usize * 3))
+            .map(|i| 0.5 * (i as f32 * 0.04).sin())
+            .collect();
+        let c1 = [c1_l.clone(), c1_l];
+
+        let mut enc = FakeClipEncoder {
+            calls: Vec::new(),
+            fail_on: None,
+        };
+        let sink = ClipChunkSink::new(&mut enc, Some(manifest.clone()));
+        let p0 = SegmentPlan {
+            index: 0,
+            emit_start: 0,
+            emit_end: c0[0].len(),
+            first_window: 0,
+            last_window: 0,
+        };
+        let p1 = SegmentPlan {
+            index: 1,
+            emit_start: c0[0].len(),
+            emit_end: c0[0].len() + c1[0].len(),
+            first_window: 0,
+            last_window: 0,
+        };
+
+        // Priority order: chunk 1 arrives before chunk 0
+        sink.chunk_vocals_ready(&p1, &c1, sr).unwrap();
+        let snap1 = sink.reader().lock().unwrap().clone();
+        assert_eq!(snap1.chunks.len(), 1);
+        assert_eq!(snap1.chunks[0].k, 1);
+        assert!(!snap1.chunks[0].contiguous);
+        assert!((snap1.chunks[0].cut_start - 4.0).abs() < 1e-6);
+        assert!(
+            snap1.kept.is_empty(),
+            "non-contiguous prefix must not pollute contiguous kept"
+        );
+
+        // Chunk 0 arrives -> contiguous chain heals 0 -> 1
+        sink.chunk_vocals_ready(&p0, &c0, sr).unwrap();
+        sink.mark_done();
+        let snap2 = read_clip_chunks_manifest(&dir).unwrap();
+        assert!(snap2.done);
+        assert_eq!(snap2.chunks.len(), 2);
+        assert!(snap2.chunks.iter().all(|c| c.contiguous));
+        assert_eq!(snap2.chunks[0].chunk_kept.len(), 2);
+        assert_eq!(snap2.chunks[1].chunk_kept.len(), 1);
+        assert_eq!(snap2.kept.len(), 3);
+        assert!((snap2.chunks[1].cut_start - snap2.chunks[0].cut_dur).abs() < 1e-6);
+        for w in snap2.kept.windows(2) {
+            assert!(
+                w[0].1 <= w[1].0,
+                "kept ranges must be non-overlapping and monotonic"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_chunk_sink_degrades_gracefully_on_encoder_failure() {
+        let mut enc = FakeClipEncoder {
+            calls: Vec::new(),
+            fail_on: Some(0),
+        };
+        let sink = ClipChunkSink::new(&mut enc, None);
+        let p0 = SegmentPlan {
+            index: 0,
+            emit_start: 0,
+            emit_end: 44100,
+            first_window: 0,
+            last_window: 0,
+        };
+        let v = [vec![0.4f32; 44100], vec![0.4f32; 44100]];
+        sink.chunk_vocals_ready(&p0, &v, 44100)
+            .expect("encoder failure must degrade, never fail separation");
+        let snap = sink.reader().lock().unwrap().clone();
+        assert!(snap.degraded.as_deref() == Some("فشل ترميز مقطع 0"));
+        assert!(snap.chunks.is_empty());
     }
 }

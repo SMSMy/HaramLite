@@ -93,7 +93,7 @@
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "877b55e3f4652df0e6eb77eb8dc815cfae372e7bdc05ddedae747c649c997884"
+      "sha256": "9a0796cec9937e2111cfe4372a4e0f40a72f218af2be1fa6788509e351e13237"
     },
     {
       "path": "browser-extension/popup.js",
@@ -109,11 +109,11 @@
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "36fa56f3bd3f958f0df8fda40b9cc9fe5c116e7d4b77affbaf44d403202e9939"
+      "sha256": "3d575db1caa37b8bb93915cd459383a4eafcaf8e468bcf9278f46c87bbcdbb68"
     },
     {
       "path": "src-tauri/src/pipeline.rs",
-      "sha256": "c0d83e89b86aa521aed1968223a7b5a141c41c87a0178ef3b07a808da14723dc"
+      "sha256": "5e371b93e45bb9726dfcf099290b04368494a13916ae91a3d4d51b3a36089f46"
     },
     {
       "path": "src-tauri/src/m6b_clip_guard.rs",

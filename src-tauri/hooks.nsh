@@ -33,7 +33,10 @@
 ; نفسه: **عزل الإضافة أولاً** (حذف مانيفست المضيف ومفاتيحه الأربعة فلا
 ; يستطيع أي متصفح إشعال المضيف جديد) ثم قتلٌ بثلاث جولات بفواصل تكسر
 ; أي إشعال متبقٍّ — والانقطاع هنا مقصود (المستخدم يزيل التطبيق).
-!macro NSIS_HOOK_PREUNINSTALL
+; عزل الإضافة وقتل النسخ العاملة — مشترك بين إزالة نسخة سابقة أثناء التثبيت (reinst_uninstall)
+; ومقطع الإزالة نفسه (NSIS_HOOK_PREUNINSTALL) حتى تنجح ترقية النسخ السابقة (0.2.8 وما قبلها)
+; التي لم تحمل بعد هذا الخطاف داخل مزيلها القديم.
+!macro HL_ISOLATE_AND_KILL
   DetailPrint "HaramLite: عزل الإضافة قبل الإزالة (لا إشعال جديد للمضيف)..."
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.harammute.haramlite"
   DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\com.harammute.haramlite"
@@ -42,16 +45,19 @@
   Delete "$LOCALAPPDATA\com.harammute.haramlite\native-host\com.harammute.haramlite.json"
   DetailPrint "HaramLite: إغلاق النسخ العاملة (ثلاث جولات ضد إعادة الإشعال)..."
   StrCpy $R9 0
-hl_uninstall_kill_round:
-  nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
-  Pop $R0
-  ${If} $R0 = 0
+  ${Do}
+    nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+    Pop $R0
+    ${If} $R0 <> 0
+      ${ExitDo}
+    ${EndIf}
     nsis_tauri_utils::KillProcessCurrentUser "${MAINBINARYNAME}.exe"
     Pop $R0
     Sleep 1500
     IntOp $R9 $R9 + 1
-    ${If} $R9 < 3
-      Goto hl_uninstall_kill_round
-    ${EndIf}
-  ${EndIf}
+  ${LoopWhile} $R9 < 3
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro HL_ISOLATE_AND_KILL
 !macroend

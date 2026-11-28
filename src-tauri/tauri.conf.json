@@ -60,6 +60,7 @@
     },
     "windows": {
       "nsis": {
+        "template": "installer.nsi",
         "installerHooks": "hooks.nsh",
         "installerIcon": "icons/icon.ico"
       }

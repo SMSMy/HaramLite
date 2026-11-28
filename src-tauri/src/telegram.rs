@@ -1983,6 +1983,18 @@ const TEXTS: &[(&str, &str)] = &[
         "🛑 ط\u{64f}لب الإلغاء — المهم\u{651}ة في مرحلة المعالجة: إم\u{651}ا تنتظر فتحة جهاز (حتى {slot_mins} دقيقة)، وإم\u{651}ا داخل نداء محر\u{651}ك لا ي\u{64f}قطع داخل العملية (لا نقطة إلغاء فيه). أطول ما قيس {mins:.1} دقيقة ({secs} ث)، والغالب أقل\u{651} بكثير.",
         "🛑 Cancellation requested — the job is in the processing phase: either it is waiting for a device slot (up to {slot_mins} minutes), or it is inside an engine call that cannot be interrupted in-process (it has no cancellation point). The longest measured is {mins:.1} minutes ({secs}s), and the usual case is far less.",
     ),
+    ("⏳ في قائمة الانتظار: {queued}", "⏳ Queued: {queued}"),
+    (
+        "📎 ملفات تنتظر اختيار الوضع: {pendings}",
+        "📎 files waiting for a mode: {pendings}",
+    ),
+    ("⏳ أسئلة ضغط مفتوحة: {oversize}", "⏳ open compression questions: {oversize}"),
+    ("👤 المحادثة: {chat_id}", "👤 chat: {chat_id}"),
+    ("🌐 اللغة", "🌐 Language"),
+    (
+        "🌐 لغة رسائل البوت: {}\nاختر اللغة المطلوبة:\nالمتاح: {list}",
+        "🌐 Bot message language: {}\nChoose the requested language:\nAvailable: {list}",
+    ),
     (
         "🌐 لغة رسائل البوت: {}\nالمتاح: {list}",
         "🌐 Bot message language: {}\nAvailable: {list}",
@@ -4145,7 +4157,10 @@ fn lang_text(chat_id: i64, arg: Option<&str>) -> (String, bool) {
         .lang_for(chat_id);
     let Some(arg) = arg else {
         return (
-            format!("🌐 لغة رسائل البوت: {}\nالمتاح: {list}", current.endonym()),
+            format!(
+                "🌐 لغة رسائل البوت: {}\nاختر اللغة المطلوبة:\nالمتاح: {list}",
+                current.endonym()
+            ),
             false,
         );
     };
@@ -4176,6 +4191,49 @@ fn lang_text(chat_id: i64, arg: Option<&str>) -> (String, bool) {
     (text, changed)
 }
 
+const LANG_CALLBACK_PREFIX: &str = "lang:";
+const LANG_MENU_CALLBACK: &str = "lang:ask";
+
+fn parse_lang_action(data: &str) -> Option<Lang> {
+    let code = data.strip_prefix(LANG_CALLBACK_PREFIX)?;
+    match code {
+        "ar" => Some(Lang::Ar),
+        "en" => Some(Lang::En),
+        _ => None,
+    }
+}
+
+fn lang_keyboard(current: Lang) -> Value {
+    let buttons: Vec<Value> = Lang::ALL
+        .iter()
+        .map(|&l| {
+            let label = if l == current {
+                format!("✅ {}", l.endonym())
+            } else {
+                l.endonym().to_string()
+            };
+            json!({
+                "text": label,
+                "callback_data": format!("{LANG_CALLBACK_PREFIX}{}", l.code())
+            })
+        })
+        .collect();
+    json!({ "inline_keyboard": [buttons] })
+}
+
+fn can_use_chat_control(
+    cfg: &TgConfig,
+    poll: &PollState,
+    chat_id: i64,
+    from_id: i64,
+    msg: Option<&Value>,
+) -> bool {
+    match chat_kind_of(chat_id, msg.unwrap_or(&Value::Null)) {
+        ChatKind::Private => cfg.allows(from_id),
+        ChatKind::Group => poll.access.allows(chat_id, from_id, cfg.owner_id),
+    }
+}
+
 // ── م٥: الإحصاءات (من الملف وحده) ───────────────────────────────────────────
 
 /// زرّ **«📊 إحصاءات»**. وضغطةٌ عليه ⇒ **رسالة واحدة** لا تعديلٌ لرسالة قائمة:
@@ -4186,6 +4244,15 @@ const STATS_CALLBACK: &str = "stats";
 
 fn stats_keyboard() -> Value {
     json!({ "inline_keyboard": [[{ "text": "📊 إحصاءات", "callback_data": STATS_CALLBACK }]] })
+}
+
+fn help_keyboard() -> Value {
+    json!({
+        "inline_keyboard": [[
+            { "text": "📊 إحصاءات", "callback_data": STATS_CALLBACK },
+            { "text": "🌐 اللغة", "callback_data": LANG_MENU_CALLBACK }
+        ]]
+    })
 }
 
 /// نصّ الإحصاءات لصاحبها — **من ملفه وحده**: لا عدّ مهامّ ولا طابور ولا
@@ -5441,6 +5508,40 @@ fn handle_update(
             }
             return;
         }
+        if data == LANG_MENU_CALLBACK {
+            if !can_use_chat_control(cfg, poll, chat_id, from_id, cb.get("message")) {
+                answer_callback(cfg, cb_id, "هذا الزرّ ليس لك");
+                return;
+            }
+            answer_callback(cfg, cb_id, "🌐");
+            let current = body_lang_of_chat(chat_id);
+            let (text, _) = lang_text(chat_id, None);
+            let _ = send_message(
+                cfg,
+                chat_id,
+                &text,
+                Some(lang_keyboard(current)),
+                if msg_id != 0 { Some(msg_id) } else { None },
+            );
+            return;
+        }
+        if let Some(want) = parse_lang_action(data) {
+            if !can_use_chat_control(cfg, poll, chat_id, from_id, cb.get("message")) {
+                answer_callback(cfg, cb_id, "هذا الزرّ ليس لك");
+                return;
+            }
+            let (text, changed) = lang_text(chat_id, Some(want.code()));
+            answer_callback(cfg, cb_id, want.endonym());
+            if msg_id != 0 {
+                let _ = edit_message_kb(cfg, chat_id, msg_id, &text, Some(lang_keyboard(want)));
+            } else {
+                let _ = send_message(cfg, chat_id, &text, Some(lang_keyboard(want)), None);
+            }
+            if changed && Some(chat_id) == cfg.owner_id && !is_group_chat(chat_id) {
+                register_commands(cfg);
+            }
+            return;
+        }
         let Some((token, mode)) = parse_mode_action(data) else {
             answer_callback(cfg, cb_id, "");
             return;
@@ -5708,6 +5809,13 @@ fn handle_update(
             offer_mode_question(cfg, poll, chat_id, from_id, source, src_msg_id, &user, file);
         }
         Incoming::Smalltalk(t) => {
+            // في المجموعات (حتى مع GroupMode::All)، لا نردّ على أوامر موجَّهة لبوت آخر.
+            if kind == ChatKind::Group
+                && t.trim_start().starts_with('/')
+                && !command_for_bot(&t, &poll.identity)
+            {
+                return;
+            }
             // رسالة المستخدم الأصلية: كل ردٍّ في هذا الفرع ردٌّ عليها (م٣).
             let src_msg_id = msg.get("message_id").and_then(Value::as_i64).unwrap_or(0);
             let cmd = parse_command(&t);
@@ -5801,10 +5909,16 @@ fn handle_update(
                         }
                     }
                 }
-                // ── `/lang`: يقول اللغات المتاحة بصدق ولا يدّعي تبديلاً ──
+                // ── `/lang`: بلا وسيط يسأل عن اللغة المطلوبة بأزرار اختيار؛ وبوسيط يبدّل ──
                 "lang" => {
-                    let (text, _changed) = lang_text(chat_id, arg);
-                    let _ = send_message(cfg, chat_id, &text, None, Some(src_msg_id));
+                    let (text, changed) = lang_text(chat_id, arg);
+                    let show_kb =
+                        arg.is_none() || (!changed && arg.and_then(Lang::from_code).is_none());
+                    let kb = show_kb.then(|| lang_keyboard(body_lang_of_chat(chat_id)));
+                    let _ = send_message(cfg, chat_id, &text, kb, Some(src_msg_id));
+                    if changed && Some(chat_id) == cfg.owner_id && !is_group_chat(chat_id) {
+                        register_commands(cfg);
+                    }
                 }
                 // ── `/stats` (م٥): إحصاءات **صاحب الأمر** من ملفه وحده ──
                 //    (وملفٌّ لكل مستخدم مفتاحه الـID، فتغيّر الاسم لا يُنشئ
@@ -5823,9 +5937,7 @@ fn handle_update(
                         cfg,
                         chat_id,
                         &help_text_for(body_lang_of_chat(chat_id), is_owner),
-                        // م٥: زرّ الإحصاءات يُرسَل مع القائمة — فما يظهر يعمل،
-                        // وضغطته رسالةٌ واحدة.
-                        Some(stats_keyboard()),
+                        Some(help_keyboard()),
                         Some(src_msg_id),
                     );
                 }
@@ -13414,6 +13526,14 @@ mod tests {
             ("oversize_guide_text", oversize_guide_text()),
             ("download_status_text", download_status_text(62.0)),
             ("process_status_text", process_status_text(62.0)),
+            (
+                "status_text(idle)",
+                status_text(7, &[], 1, 2, 0, "", 10_000),
+            ),
+            (
+                "status_text(err)",
+                status_text(7, &[], 0, 0, 0, "تعذر الاتصال بتيليجرام: x", 10_000),
+            ),
         ]
     }
 
@@ -14221,5 +14341,133 @@ mod tests {
         );
         // والعربية لا تُمسّ (لا ترجمة على لغة المصدر).
         assert_eq!(localize_body(Lang::Ar, "sendMessage", &body), body);
+    }
+
+    #[test]
+    fn all_commands_and_interactive_lang_picker_work_and_respect_auth() {
+        let _serial = crate::paths::serial_guard();
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let _g = state_lock();
+        reset_counters();
+        reset_lang_store();
+        let base = temp_dir("tg_lang_ui_cmds");
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        load_lang_store(&base);
+
+        let bot = FakeBot::start();
+        let cfg = bot.cfg_group(7, GroupMode::All);
+        let mut poll = PollState {
+            identity: BotIdentity {
+                id: 1,
+                username: "HaramLiteBot".into(),
+            },
+            ..Default::default()
+        };
+        let ov = new_oversize_store();
+        let (tx, _rx) = chan();
+
+        // ① /start و/help يعرضان الأوامر + زرّي الإحصاءات واللغة
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 10, "/start"), &tx);
+        let sent = sent_to(&bot, 7);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["text"].as_str().unwrap_or("").contains("/lang"));
+        assert_eq!(
+            sent[0].pointer("/reply_markup/inline_keyboard/0/1/callback_data"),
+            Some(&json!(LANG_MENU_CALLBACK))
+        );
+
+        // ② النقر على زرّ اللغة (lang:ask) أو إرسال /lang بلا وسيط يسأل عن اللغة المطلوبة بأزرار اختيار
+        bot.clear();
+        let ask_cb = json!({
+            "callback_query": {
+                "id": "cb-ask-lang",
+                "from": { "id": 7 },
+                "data": LANG_MENU_CALLBACK,
+                "message": { "message_id": 10, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &ask_cb, &tx);
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 11, "/lang"), &tx);
+        let asked = sent_to(&bot, 7);
+        assert_eq!(asked.len(), 2);
+        for msg in &asked {
+            let txt = msg["text"].as_str().unwrap_or("");
+            assert!(
+                txt.contains("اختر اللغة المطلوبة"),
+                "زرّ اللغة لم يسأل عن اللغة المطلوبة: {txt}"
+            );
+            assert_eq!(
+                msg.pointer("/reply_markup/inline_keyboard/0/0/callback_data"),
+                Some(&json!("lang:ar"))
+            );
+            assert_eq!(
+                msg.pointer("/reply_markup/inline_keyboard/0/1/callback_data"),
+                Some(&json!("lang:en"))
+            );
+        }
+
+        // ③ غريب في الخاص لا يملك استدعاء أزرار اللغة
+        bot.clear();
+        let stranger_cb = json!({
+            "callback_query": {
+                "id": "cb-stranger",
+                "from": { "id": 999 },
+                "data": "lang:en",
+                "message": { "message_id": 11, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &stranger_cb, &tx);
+        assert_eq!(body_lang_of_chat(7), Lang::Ar);
+        assert!(bot.bodies("answerCallbackQuery")[0].contains("ليس لك"));
+
+        // ④ المالك يضغط زرّ English (lang:en) ⇒ تبدّل اللغة + تعديل الرسالة بالإنجليزية + تحديث قائمة الأوامر
+        bot.clear();
+        let pick_en = json!({
+            "callback_query": {
+                "id": "cb-pick-en",
+                "from": { "id": 7 },
+                "data": "lang:en",
+                "message": { "message_id": 11, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &pick_en, &tx);
+        assert_eq!(body_lang_of_chat(7), Lang::En);
+        assert_eq!(bot.count("setMyCommands"), 1);
+        let edits = bot.edited_messages();
+        assert_eq!(edits.len(), 1);
+        let ed_txt = edits[0]["text"].as_str().unwrap_or("");
+        assert!(ed_txt.contains("Bot message language: English"), "{ed_txt}");
+        assert_eq!(
+            edits[0].pointer("/reply_markup/inline_keyboard/0/1/text"),
+            Some(&json!("✅ English"))
+        );
+
+        // ⑤ /status بعد التبديل إلى الإنجليزية بلا أيّ نصّ عربي غير مترجَم
+        bot.clear();
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 12, "/status"), &tx);
+        let st_msg = sent_to(&bot, 7)[0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(st_msg.contains("Status now"), "{st_msg}");
+        assert!(st_msg.contains("Queued: 0"), "{st_msg}");
+        assert!(
+            !st_msg.chars().any(is_arabic),
+            "عربي في /status بالإنجليزية: {st_msg}"
+        );
+
+        // ⑥ أمر موجَّه لبوت آخر في مجموعة GroupMode::All يُتجاهَل
+        bot.clear();
+        handle_update(
+            &cfg,
+            &mut poll,
+            &ov,
+            &group_msg(7, -505, 13, "/status@OtherBot"),
+            &tx,
+        );
+        assert_eq!(bot.calls().len(), 0, "أجاب على أمر موجّه لبوت آخر");
+
+        reset_lang_store();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

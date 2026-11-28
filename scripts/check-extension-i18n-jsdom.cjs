@@ -954,10 +954,10 @@ async function measureX1(src, report) {
       for (const entry of ['song', 'clip']) {
         const r = await contentModePick(contentJs, ['en-US', 'ar'], which, entry);
         const p = (r.payloads || [])[0];
-        if (!p) { report(`[save/${which}/${entry}] صفر مدخل: طلب وضع أُرسل`, false, r.why || 'لا طلب'); continue; }
-        report(`[save/${which}/${entry}] يرسل \`mode:"${entry}"\``, p.mode === entry, 'الحمولة=' + JSON.stringify(p));
-        report(`[save/${which}/${entry}] و**بلا علم مشاهدة** ⇒ مسار الحفظ الكامل في مجلد المستخدم`,
-          !('watch' in p), 'الحمولة=' + JSON.stringify(p));
+        if (!p) { report(`[watch-pick/${which}/${entry}] صفر مدخل: طلب وضع أُرسل`, false, r.why || 'لا طلب'); continue; }
+        report(`[watch-pick/${which}/${entry}] يرسل \`mode:"${entry}"\``, p.mode === entry, 'الحمولة=' + JSON.stringify(p));
+        report(`[watch-pick/${which}/${entry}] ويرسل \`watch:true\` (قائمة المشغّل سريعة بالصوت فقط، لا تنزيل 1080p كاملاً)`,
+          p.watch === true, 'الحمولة=' + JSON.stringify(p));
       }
     }
     /* **السيناريو الثاني للمالك**: اختار الوضع في مقطع/تبويب سابق، ثم بدأ في تبويب
@@ -983,8 +983,8 @@ async function measureX1(src, report) {
     if (!rp.payload) {
       report('[save/reprocess] صفر مدخل: «معالجة كاملة» أرسلت طلباً', false, rp.why || 'لا طلب');
     } else {
-      report('[save/reprocess] «معالجة كاملة» ⇒ `mode` بلا علم مشاهدة (مسار الحفظ)',
-        typeof rp.payload.mode === 'string' && !('watch' in rp.payload), 'الحمولة=' + JSON.stringify(rp.payload));
+      report('[save/reprocess] «معالجة كاملة» ⇒ `mode` صالح (`song`|`clip`) بلا علم مشاهدة (مسار الحفظ)',
+        (rp.payload.mode === 'song' || rp.payload.mode === 'clip') && !('watch' in rp.payload), 'الحمولة=' + JSON.stringify(rp.payload));
     }
   }
 
@@ -1238,9 +1238,12 @@ async function main() {
     ['㉕ زرّ المشاهدة فقد علمه ⇒ يعود مسار الحفظ وتتراكم ملفات في مجلد المستخدم',
       { content: sub(CONTENT.js, /: \{ type: 'link', url: location\.href, watch: true, mode: MODE \};/,
         ": { type: 'link', url: location.href, mode: MODE };") }, 'fall'],
-    ['㉖ مسار الحفظ اكتسب علم مشاهدة ⇒ ناتج الوضع لا يُحفظ',
+    ['㉖ مسار الحفظ اكتسب علم مشاهدة ⇒ ناتج «معالجة كاملة» لا يُحفظ',
       { content: sub(CONTENT.js, /\? \{ type: 'link', url: location\.href, mode: MODE \}/,
         "? { type: 'link', url: location.href, mode: MODE, watch: true }") }, 'fall'],
+    ['㉜ اختيار الوضع في شريط المشغّل يعود إلى save ⇒ تنزيل فيديو 1080p كامل بدل الصوت فقط',
+      { content: sub(CONTENT.js, /if \(!BUSY\) void startFull\('watch'\);/,
+        "if (!BUSY) void startFull('save');") }, 'fall'],
     /* ㉗/㉘ عطل المالك الميداني: الوضع يُقرأ **من الحدث لا من الحالة**. */
     ['㉗ (عطل المالك) زرّ المشاهدة يرسل العلم بلا `mode` ⇒ التطبيق يقع على `s.watch_mode` (افتراضيّه `song`) والمعروض `clip`',
       { content: sub(CONTENT.js, /: \{ type: 'link', url: location\.href, watch: true, mode: MODE \};/,
