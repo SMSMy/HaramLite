@@ -1527,7 +1527,7 @@ dependencies = [
 
 [[package]]
 name = "haramlite-rs"
-version = "0.2.9"
+version = "0.3.0"
 dependencies = [
  "dirs 5.0.1",
  "getrandom 0.3.4",
