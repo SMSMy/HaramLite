@@ -198,6 +198,7 @@ pnpm site:css              ← ينتج docs/assets/site.css
 | الرخصة | `https://haramlite.com/LICENSE.txt` |
 | سياسة الخصوصية | `https://haramlite.com/PRIVACY.html` |
 | إضافة كروم | `https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg` |
+| إضافة فايرفوكس | `https://addons.mozilla.org/firefox/addon/haramlite-bridge/` |
 
 ---
 
