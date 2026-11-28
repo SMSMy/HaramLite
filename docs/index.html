@@ -51,7 +51,7 @@
       "applicationCategory": "MultimediaApplication",
       "applicationSubCategory": "Audio separation",
       "operatingSystem": "Windows 10, Windows 11",
-      "softwareVersion": "0.2.9",
+      "softwareVersion": "0.3.0",
       "inLanguage": [
         "ar",
         "en"
@@ -109,8 +109,8 @@
     lang: 'ar',
     /* رقم الإصدار يُقرأ من نشرة GitHub، والنسخة الاحتياطية هنا للعمل بلا شبكة.
        {v} في data-i18n-ar/en و data-i18n-alt-v يُستبدلان بهذا الرقم. */
-    version: '0.2.9',
-    releases: { tag: 'v0.2.9', exeUrl: 'https://github.com/SMSMy/HaramLite/releases/download/v0.2.9/HaramLite_0.2.9_x64-setup.exe', msiUrl: 'https://github.com/SMSMy/HaramLite/releases/download/v0.2.9/HaramLite_0.2.9_x64_en-US.msi' },
+    version: '0.3.0',
+    releases: { tag: 'v0.3.0', exeUrl: 'https://github.com/SMSMy/HaramLite/releases/download/v0.3.0/HaramLite_0.3.0_x64-setup.exe', msiUrl: 'https://github.com/SMSMy/HaramLite/releases/download/v0.3.0/HaramLite_0.3.0_x64_en-US.msi' },
     /* في وضع en نضع English في data و data-i18n-ar في alt ليصير زرّ اللغة
        بالعربية. والعكس صحيح. */
     applyLang(lang) {
@@ -160,7 +160,7 @@
         var exeAsset = (data.assets || []).find(function (a) { return a.name.endsWith('-setup.exe'); });
         var msiAsset = (data.assets || []).find(function (a) { return a.name.endsWith('.msi'); });
         /* الرقم من النشرة نفسها: شارة الهيرو وأسماء الملفات ونصوص الأزرار كلها
-           تُبنى منه، فلا يبقى «0.2.9» مكتوباً في مكان يخالف النشرة. */
+           تُبنى منه، فلا يبقى «0.3.0» مكتوباً في مكان يخالف النشرة. */
         var tag = data.tag_name;
         /* حماية مقيسة (2026-09-17): نشرة أخرى في المستودع — قناة أصول الإصلاح
            `assets-v1` — صارت «Latest» نحو دقيقة، فعُرض وسمها إصداراً للتطبيق
@@ -247,8 +247,7 @@
     try { saved = localStorage.getItem('hl.lang'); } catch (e) {}
     var prefersAr = ((navigator.language || 'ar') + '').toLowerCase().startsWith('ar');
     S.applyLang(saved === 'en' || saved === 'ar' ? saved : (prefersAr ? 'ar' : 'en'));
-    var btn = document.getElementById('lang-btn');
-    if (btn) btn.addEventListener('click', function () { S.applyLang(S.lang === 'ar' ? 'en' : 'ar'); });
+    /* #lang-btn تتولّاه assets/lang.js لتفادي المستمعين المزدوجين (نقر مزدوج يردّ اللغة) */
     S.fetchLatestRelease();
   });
   </script>
@@ -263,7 +262,7 @@
 <div class="inline-flex flex-wrap items-center justify-center gap-stack-sm px-stack-md py-unit rounded-full bg-surface-container-high text-on-surface-variant mb-6 shadow-sm">
 <span class="w-2 h-2 rounded-full bg-clay-accent animate-pulse"></span>
 <span class="font-mono-code text-mono-code tracking-wide">
-<span class="text-clay-accent font-bold js-release-tag">v0.2.9</span> • 
+<span class="text-clay-accent font-bold js-release-tag">v0.3.0</span> • 
             <span data-i18n-ar="ويندوز 10/11 (x64)" data-i18n-en="Windows 10/11 (x64)">ويندوز 10/11 (x64)</span> • 
             <span data-i18n-ar="معالجة محلية 100%" data-i18n-en="100% On-Device AI">معالجة محلية 100%</span>
 </span>
@@ -286,12 +285,12 @@
 <div class="flex flex-wrap items-center justify-center gap-stack-md w-full mb-8">
 <a class="js-exe-link inline-flex items-center gap-stack-sm px-stack-lg py-stack-md rounded bg-clay-accent text-coal-surface font-label-md text-label-md font-bold shadow-md hover:bg-primary transition-all duration-150 transform hover:-translate-y-0.5" href="https://github.com/SMSMy/HaramLite/releases/latest" rel="noreferrer">
 <span class="material-symbols-outlined text-[20px]">download</span>
-<span class="js-exe-text" data-i18n-ar="تحميل المثبّت الذكي ({v})" data-i18n-en="Download Setup ({v})">تحميل المثبّت الذكي (0.2.9)</span>
-<span class="inline-block font-mono-code text-mono-code opacity-75 js-exe-size" dir="ltr">187.8 MB</span>
+<span class="js-exe-text" data-i18n-ar="تحميل المثبّت الذكي ({v})" data-i18n-en="Download Setup ({v})">تحميل المثبّت الذكي (0.3.0)</span>
+<span class="inline-block font-mono-code text-mono-code opacity-75 js-exe-size" dir="ltr">186.2 MB</span>
 </a>
 <a class="inline-flex items-center gap-stack-sm px-stack-lg py-stack-md rounded bg-surface-container text-cream-text font-label-md text-label-md hover:bg-surface-container-high transition-colors shadow-sm" href="bridge.html" rel="noreferrer" target="_blank">
 <span class="material-symbols-outlined text-clay-accent text-[20px]">extension</span>
-<span data-i18n-ar="إضافة المتصفح (Chrome/Edge)" data-i18n-en="Browser Extension">إضافة المتصفح (Chrome/Edge)</span>
+<span data-i18n-ar="إضافة المتصفح (Chrome / Firefox / Edge)" data-i18n-en="Browser Extension">إضافة المتصفح (Chrome / Firefox / Edge)</span>
 </a>
 <a class="inline-flex items-center gap-unit px-stack-md py-stack-md rounded bg-surface-container-low text-on-surface-variant font-label-md text-label-md hover:text-cream-text transition-colors" href="#start">
 <span data-i18n-ar="طريقة الاستخدام" data-i18n-en="How to use">طريقة الاستخدام</span>
@@ -378,11 +377,11 @@
 <span class="w-3 h-3 rounded-full bg-warn-yellow inline-block"></span>
 <span class="w-3 h-3 rounded-full bg-tertiary inline-block"></span>
 </div>
-<span class="font-mono-code text-mono-code text-on-surface-variant mx-stack-sm">HaramLite Desktop v<span class="js-version-text">0.2.9</span> • [Tauri v2 + ONNX DirectML/CUDA]</span>
+<span class="font-mono-code text-mono-code text-on-surface-variant mx-stack-sm">HaramLite Desktop v<span class="js-version-text">0.3.0</span> • [Tauri v2 + ONNX DirectML/CUDA]</span>
 </div>
 <div class="flex items-center gap-stack-sm text-on-surface-variant font-mono-code text-mono-code">
 <span class="material-symbols-outlined text-[16px] text-clay-accent">memory</span>
-<span>كرت الرسوميات: مُفعَّل</span>
+<span data-i18n-ar="كرت الرسوميات: مُفعَّل" data-i18n-en="GPU acceleration: ready">كرت الرسوميات: مُفعَّل</span>
 </div>
 </div>
 <!-- Inside App UI Grid -->
@@ -428,7 +427,7 @@
 <!-- Active Waveform / Processing Progress Display -->
 <div class="bg-surface-container-high rounded p-stack-md flex flex-col gap-stack-sm">
 <div class="flex items-center justify-between font-mono-code text-mono-code">
-<span class="text-cream-text">قيد المعالجة: episode_42_interview.mp4</span>
+<span class="text-cream-text" data-i18n-ar="قيد المعالجة: episode_42_interview.mp4" data-i18n-en="Processing: episode_42_interview.mp4">قيد المعالجة: episode_42_interview.mp4</span>
 <span class="text-clay-accent font-bold">78%</span>
 </div>
 <!-- Custom Audio Wave Simulation SVG -->
@@ -463,19 +462,19 @@
 <div class="flex items-center justify-between pb-stack-sm mb-stack-sm text-on-surface-variant font-label-sm text-label-sm">
 <span class="flex items-center gap-1">
 <span class="material-symbols-outlined text-[16px]">terminal</span>
-<span>سجل المعالجة</span>
+<span data-i18n-ar="سجل المعالجة" data-i18n-en="Processing log">سجل المعالجة</span>
 </span>
 <span class="text-tertiary">ONNX Model: UVR-MDX-NET-Voc_FT</span>
 </div>
 <div class="flex-1 flex flex-col gap-1 text-on-surface-variant overflow-y-auto leading-relaxed">
-<div class="text-on-surface-variant/60">[00:00:01] تهيئة المحرك بـRust (Tauri v2)...</div>
-<div class="text-on-surface-variant/60">[00:00:02] تحميل مشغّل DirectML للتسريع.</div>
-<div class="text-cream-text">[00:00:03] فصل المسار الصوتي عبر FFmpeg المدمج.</div>
-<div class="text-clay-accent">[00:00:07] استنتاج قناع الصوت البشري: 44.1kHz ستيريو.</div>
-<div class="text-cream-text">[00:00:12] طرح مسار الموسيقى (مرشّح بلا تسريب).</div>
+<div class="text-on-surface-variant/60" data-i18n-ar="[00:00:01] تهيئة المحرك بـRust (Tauri v2)..." data-i18n-en="[00:00:01] Initializing Rust engine (Tauri v2)...">[00:00:01] تهيئة المحرك بـRust (Tauri v2)...</div>
+<div class="text-on-surface-variant/60" data-i18n-ar="[00:00:02] تحميل مشغّل DirectML للتسريع." data-i18n-en="[00:00:02] Loading DirectML runtime for acceleration.">[00:00:02] تحميل مشغّل DirectML للتسريع.</div>
+<div class="text-cream-text" data-i18n-ar="[00:00:03] فصل المسار الصوتي عبر FFmpeg المدمج." data-i18n-en="[00:00:03] Demuxing audio stream with bundled FFmpeg.">[00:00:03] فصل المسار الصوتي عبر FFmpeg المدمج.</div>
+<div class="text-clay-accent" data-i18n-ar="[00:00:07] استنتاج قناع الصوت البشري: 44.1kHz ستيريو." data-i18n-en="[00:00:07] Inferring vocal mask: 44.1kHz stereo.">[00:00:07] استنتاج قناع الصوت البشري: 44.1kHz ستيريو.</div>
+<div class="text-cream-text" data-i18n-ar="[00:00:12] طرح مسار الموسيقى (مرشّح بلا تسريب)." data-i18n-en="[00:00:12] Subtracting music stem (clean vocal isolation).">[00:00:12] طرح مسار الموسيقى (مرشّح بلا تسريب).</div>
 <div class="text-tertiary flex items-center gap-1">
 <span class="material-symbols-outlined text-[14px]">check_circle</span>
-<span>[00:00:15] أُعيد بناء المسار الصوتي. الدمج في MP4...</span>
+<span data-i18n-ar="[00:00:15] أُعيد بناء المسار الصوتي. الدمج في MP4..." data-i18n-en="[00:00:15] Rebuilt audio track. Muxing to MP4..."> [00:00:15] أُعيد بناء المسار الصوتي. الدمج في MP4...</span>
 </div>
 </div>
 <!-- Output Status Tag -->
@@ -519,7 +518,7 @@
 <span class="material-symbols-outlined text-[24px]">info</span>
 </div>
 <div class="flex-1">
-<span class="font-label-md text-label-md text-warn-yellow font-bold block mb-0.5" data-i18n-ar="تنبيه شفاف بخصوص التحديث في الإصدار {v}" data-i18n-en="Transparent Notice Regarding v{v} Auto-Updates">تنبيه شفاف بخصوص التحديث في الإصدار 0.2.9</span>
+<span class="font-label-md text-label-md text-warn-yellow font-bold block mb-0.5" data-i18n-ar="تنبيه شفاف بخصوص التحديث في الإصدار {v}" data-i18n-en="Transparent Notice Regarding v{v} Auto-Updates">تنبيه شفاف بخصوص التحديث في الإصدار 0.3.0</span>
 <p class="font-body-md text-body-md text-cream-text/90" data-i18n-ar="التحديث الذاتي التلقائي موقوف حالياً في هذا الإصدار لأن مفتاح توقيع الإصدارات الرقمي غير مضبوط في مسار البناء الآلي بعد. يتم الترقية مستقبلاً بتنزيل المثبّت الجديد مباشرة من صفحة الإصدارات." data-i18n-en="Automatic in-app updates are currently disabled in this build as release signing keys are not yet configured in CI. Future upgrades are performed by running the new installer directly from GitHub Releases.">التحديث الذاتي التلقائي موقوف حالياً في هذا الإصدار لأن مفتاح توقيع الإصدارات الرقمي غير مضبوط في مسار البناء الآلي بعد. يتم الترقية مستقبلاً بتنزيل المثبّت الجديد مباشرة من صفحة الإصدارات.</p>
 </div>
 </div>
@@ -533,18 +532,18 @@
 <div>
 <div class="flex items-center gap-stack-sm mb-4">
 <span class="material-symbols-outlined text-clay-accent text-[28px]">terminal</span>
-<h3 class="font-headline-lg text-headline-lg text-cream-text">مثبّت NSIS ‏(.exe)</h3>
+<h3 class="font-headline-lg text-headline-lg text-cream-text" data-i18n-ar="مثبّت NSIS ‏(.exe)" data-i18n-en="NSIS Installer (.exe)">مثبّت NSIS ‏(.exe)</h3>
 </div>
 <p class="font-body-md text-body-md text-on-surface-variant mb-4" data-i18n-ar="مثبّت متكامل يجهّز بيئة العمل تلقائياً: يثبت VC++ Redistributable، ومسارات FFmpeg، ونموذج الذكاء الاصطناعي مع اختصارات سطح المكتب." data-i18n-en="All-in-one setup wizard: installs required VC++ redistributable, FFmpeg binaries, and AI models with desktop shortcuts.">مثبّت متكامل يجهّز بيئة العمل تلقائياً: يثبت VC++ Redistributable، ومسارات FFmpeg، ونموذج الذكاء الاصطناعي مع اختصارات سطح المكتب.</p>
 <div class="font-mono-code text-mono-code text-on-surface-variant/80 bg-surface-container-lowest p-stack-sm rounded mb-6" dir="ltr">
-              HaramLite_<span class="js-version-text">0.2.9</span>_x64-setup.exe
+              HaramLite_<span class="js-version-text">0.3.0</span>_x64-setup.exe
               <!-- المقاس أدناه (وكذلك .js-msi-size) يُستبدل عند التحميل من واجهة GitHub؛
-                   والمكتوب هنا مقاس الأصل المنشور فعلاً في 0.2.9 لا تقدير
-                   (مقيس 2026-09-25: 196,944,377 و230,002,688 بايت). -->
-              <span class="js-exe-size block text-clay-accent font-mono-code text-mono-code">187.8 MB</span>
+                   والمكتوب هنا مقاس الأصل المنشور فعلاً في 0.3.0 لا تقدير
+                   (مقيس 2026-11-28: 195,280,272 و234,893,312 بايت). -->
+              <span class="js-exe-size block text-clay-accent font-mono-code text-mono-code">186.2 MB</span>
             </div>
 </div>
-<a class="js-exe-link w-full py-stack-md rounded bg-clay-accent text-coal-surface font-label-md text-label-md font-bold text-center hover:bg-primary transition-colors flex items-center justify-center gap-stack-sm shadow" href="https://github.com/SMSMy/HaramLite/releases/download/v0.2.9/HaramLite_0.2.9_x64-setup.exe">
+<a class="js-exe-link w-full py-stack-md rounded bg-clay-accent text-coal-surface font-label-md text-label-md font-bold text-center hover:bg-primary transition-colors flex items-center justify-center gap-stack-sm shadow" href="https://github.com/SMSMy/HaramLite/releases/download/v0.3.0/HaramLite_0.3.0_x64-setup.exe">
 <span class="material-symbols-outlined text-[20px]">download</span>
 <span data-i18n-ar="تحميل المثبّت (.exe)" data-i18n-en="Download Setup (.exe)">تحميل المثبّت (.exe)</span>
 </a>
@@ -554,15 +553,15 @@
 <div>
 <div class="flex items-center gap-stack-sm mb-4">
 <span class="material-symbols-outlined text-on-surface-variant text-[28px]">domain</span>
-<h3 class="font-headline-lg text-headline-lg text-cream-text">حزمة MSI للمؤسسات</h3>
+<h3 class="font-headline-lg text-headline-lg text-cream-text" data-i18n-ar="حزمة MSI للمؤسسات" data-i18n-en="Enterprise MSI Package">حزمة MSI للمؤسسات</h3>
 </div>
 <p class="font-body-md text-body-md text-on-surface-variant mb-4" data-i18n-ar="حزمة MSI القياسية المخصصة لمسؤولي الأنظمة وبيئات النطاقات (Domain Admins)، تدعم التثبيت الصامت عبر سياسات المجموعات (GPO / Intune)." data-i18n-en="Standard MSI package tailored for system admins, supporting silent deployment, GPO automation, and MDM policies.">حزمة MSI القياسية المخصصة لمسؤولي الأنظمة وبيئات النطاقات (Domain Admins)، تدعم التثبيت الصامت عبر سياسات المجموعات (GPO / Intune).</p>
 <div class="font-mono-code text-mono-code text-on-surface-variant/80 bg-surface-container-lowest p-stack-sm rounded mb-6" dir="ltr">
-              HaramLite_<span class="js-version-text">0.2.9</span>_x64_en-US.msi
-              <span class="js-msi-size block text-clay-accent font-mono-code text-mono-code">219.3 MB</span>
+              HaramLite_<span class="js-version-text">0.3.0</span>_x64_en-US.msi
+              <span class="js-msi-size block text-clay-accent font-mono-code text-mono-code">224.0 MB</span>
             </div>
 </div>
-<a class="js-msi-link w-full py-stack-md rounded bg-surface-container-high text-cream-text font-label-md text-label-md font-bold text-center hover:bg-surface-bright transition-colors flex items-center justify-center gap-stack-sm" href="https://github.com/SMSMy/HaramLite/releases/download/v0.2.9/HaramLite_0.2.9_x64_en-US.msi">
+<a class="js-msi-link w-full py-stack-md rounded bg-surface-container-high text-cream-text font-label-md text-label-md font-bold text-center hover:bg-surface-bright transition-colors flex items-center justify-center gap-stack-sm" href="https://github.com/SMSMy/HaramLite/releases/download/v0.3.0/HaramLite_0.3.0_x64_en-US.msi">
 <span class="material-symbols-outlined text-[20px]">folder_zip</span>
 <span data-i18n-ar="تحميل حزمة MSI" data-i18n-en="Download MSI Package">تحميل حزمة MSI</span>
 </a>
@@ -572,18 +571,18 @@
 <div>
 <div class="flex items-center gap-stack-sm mb-4">
 <span class="material-symbols-outlined text-on-surface-variant text-[28px]">package_2</span>
-<h3 class="font-headline-lg text-headline-lg text-on-surface-variant">النسخة المحمولة</h3>
+<h3 class="font-headline-lg text-headline-lg text-on-surface-variant" data-i18n-ar="النسخة المحمولة" data-i18n-en="Portable Archive">النسخة المحمولة</h3>
 </div>
-<p class="font-body-md text-body-md text-on-surface-variant mb-4" data-i18n-ar="تنويه: النسخة المحمولة (Portable) لا تُشحن في الإصدار 0.2.9 نظراً لضرورة وجود مجلدات bin و models وحجمها المقدر بـ ~515MB. يتم شحنها في إصدار لاحق بعد ضغط النماذج." data-i18n-en="Notice: the standalone portable archive is not shipped in 0.2.9 due to the required bin/ and models/ payload (~515MB). It returns in a later release once the models are pruned.">تنويه: النسخة المحمولة (Portable) لا تُشحن في الإصدار 0.2.9 نظراً لضرورة وجود مجلدات bin و models وحجمها المقدر بـ ~515MB. يتم شحنها في إصدار لاحق بعد ضغط النماذج.</p>
+<p class="font-body-md text-body-md text-on-surface-variant mb-4" data-i18n-ar="تنويه: النسخة المحمولة (Portable) لا تُشحن في الإصدار 0.3.0 نظراً لضرورة وجود مجلدات bin و models وحجمها المقدر بـ ~515MB. يتم شحنها في إصدار لاحق بعد ضغط النماذج." data-i18n-en="Notice: the standalone portable archive is not shipped in 0.3.0 due to the required bin/ and models/ payload (~515MB). It returns in a later release once the models are pruned.">تنويه: النسخة المحمولة (Portable) لا تُشحن في الإصدار 0.3.0 نظراً لضرورة وجود مجلدات bin و models وحجمها المقدر بـ ~515MB. يتم شحنها في إصدار لاحق بعد ضغط النماذج.</p>
 </div>
-<div class="p-stack-sm bg-surface-container-lowest rounded text-center font-mono-code text-mono-code text-on-surface-variant">
-            الحالة: مؤجّلة إلى 0.3
+<div class="p-stack-sm bg-surface-container-lowest rounded text-center font-mono-code text-mono-code text-on-surface-variant" data-i18n-ar="الحالة: مؤجّلة لما بعد {v}" data-i18n-en="Status: Deferred after {v}">
+            الحالة: مؤجّلة لما بعد 0.3.0
           </div>
 </div>
 </div>
 <!-- Installer Integrity Panel: البصمة تُملأ من واجهة GitHub (asset.digest) عند فتح الصفحة.
-     والمكتوب هنا هو بصمة الأصل المنشور فعلاً في 0.2.9 لا تقدير — مقروءة من SHA256SUMS.txt
-     المرفق بالإصدار ومطابقة لـ digest في واجهة GitHub (تحقّق 2026-09-25: بصمة كل ملف
+     والمكتوب هنا هو بصمة الأصل المنشور فعلاً في 0.3.0 لا تقدير — مقروءة من SHA256SUMS.txt
+     المرفق بالإصدار ومطابقة لـ digest في واجهة GitHub (تحقّق 2026-11-28: بصمة كل ملف
      حُسبت محلياً بعد تنزيله فطابقت الملفَّين)؛ يُحدَّث مع كل إصدار. -->
 <div class="bg-surface-container-low rounded-xl p-stack-lg mb-8 shadow-sm">
 <div class="flex items-start gap-stack-md">
@@ -593,15 +592,15 @@
 <p class="font-body-md text-body-md text-on-surface-variant mb-3" data-i18n-ar="التوقيع الرقمي غير متوفّر بعد (يحتاج شهادة توقيع كود)، فالبصمة هي وسيلة التحقّق المتاحة: قارن بصمة ملفك المنزَّل بهذه القيمة، وهي منشورة كذلك في ملف SHA256SUMS.txt المرفق بالإصدار." data-i18n-en="Code signing is not available yet (it requires a code-signing certificate), so the fingerprint is the available means of verification: compare the hash of the file you downloaded with the value below. It is also published in the SHA256SUMS.txt attached to each release.">التوقيع الرقمي غير متوفّر بعد (يحتاج شهادة توقيع كود)، فالبصمة هي وسيلة التحقّق المتاحة: قارن بصمة ملفك المنزَّل بهذه القيمة، وهي منشورة كذلك في ملف SHA256SUMS.txt المرفق بالإصدار.</p>
 <div class="flex flex-col gap-1 font-mono-code text-mono-code bg-surface-container-lowest p-stack-sm rounded" dir="ltr">
 <div class="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
-<span class="text-on-surface-variant/70 js-exe-name">HaramLite_0.2.9_x64-setup.exe</span>
-<span class="text-clay-accent break-all js-exe-sha">122c98caf45b57361a64a749f2d247fdbfda4e7e7d8a26a33e5db671cf47267a</span>
+<span class="text-on-surface-variant/70 js-exe-name">HaramLite_0.3.0_x64-setup.exe</span>
+<span class="text-clay-accent break-all js-exe-sha">d1ec2849f073f8eef9369f9ab3896b7cf19f592c2533ab981511a7d59cb72b85</span>
 </div>
 <div class="flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-2">
-<span class="text-on-surface-variant/70 js-msi-name">HaramLite_0.2.9_x64_en-US.msi</span>
-<span class="text-clay-accent break-all js-msi-sha">10bd4b7d8a053447013639f4f3f4a573cb233bcfa3c7eb64eba701dbdd15c1d6</span>
+<span class="text-on-surface-variant/70 js-msi-name">HaramLite_0.3.0_x64_en-US.msi</span>
+<span class="text-clay-accent break-all js-msi-sha">ae5683a52e4166676bb22343a196955ba0dd8689d24d996b20da381d0255008b</span>
 </div>
 </div>
-<a class="js-sums-link inline-flex items-center gap-1 mt-3 font-label-sm text-label-sm text-clay-accent hover:text-primary transition-colors" href="https://github.com/SMSMy/HaramLite/releases/download/v0.2.9/SHA256SUMS.txt" rel="noreferrer">
+<a class="js-sums-link inline-flex items-center gap-1 mt-3 font-label-sm text-label-sm text-clay-accent hover:text-primary transition-colors" href="https://github.com/SMSMy/HaramLite/releases/download/v0.3.0/SHA256SUMS.txt" rel="noreferrer">
 <span class="material-symbols-outlined text-[16px]">description</span>
 <span data-i18n-ar="تنزيل ملف البصمات SHA256SUMS.txt" data-i18n-en="Download SHA256SUMS.txt">تنزيل ملف البصمات SHA256SUMS.txt</span>
 </a>
@@ -621,20 +620,20 @@
 <div class="flex flex-col justify-center gap-stack-sm font-mono-code text-mono-code bg-surface-container-lowest p-stack-md rounded-lg">
 <div class="text-cream-text font-bold mb-1" data-i18n-ar="متطلبات النظام الدنيا:" data-i18n-en="Minimum Requirements:">متطلبات النظام الدنيا:</div>
 <div class="flex justify-between text-on-surface-variant">
-<span>النظام:</span>
+<span data-i18n-ar="النظام:" data-i18n-en="OS:">النظام:</span>
 <span class="text-cream-text">Windows 10 / 11 64-bit</span>
 </div>
 <div class="flex justify-between text-on-surface-variant">
-<span>الذاكرة:</span>
+<span data-i18n-ar="الذاكرة:" data-i18n-en="Memory:">الذاكرة:</span>
 <span class="text-cream-text">4 GB (Recommended 8 GB)</span>
 </div>
 <div class="flex justify-between text-on-surface-variant">
-<span>التسريع:</span>
+<span data-i18n-ar="التسريع:" data-i18n-en="Acceleration:">التسريع:</span>
 <span class="text-clay-accent">DirectML (Any GPU) / AVX2 CPU</span>
 </div>
 <div class="flex justify-between text-on-surface-variant">
-<span>سلامة الملفات:</span>
-<span class="text-tertiary">تحقّق تلقائي ببصمة SHA-256</span>
+<span data-i18n-ar="سلامة الملفات:" data-i18n-en="File integrity:">سلامة الملفات:</span>
+<span class="text-tertiary" data-i18n-ar="تحقّق تلقائي ببصمة SHA-256" data-i18n-en="Automatic SHA-256 verification">تحقّق تلقائي ببصمة SHA-256</span>
 </div>
 </div>
 </div>
@@ -705,7 +704,7 @@
 </div>
 <div class="mt-6 font-mono-code text-mono-code text-tertiary flex items-center gap-2">
 <span class="w-2 h-2 rounded-full bg-tertiary"></span>
-<span>تشغيل متزامن داخل الصفحة</span>
+<span data-i18n-ar="تشغيل متزامن داخل الصفحة" data-i18n-en="Synchronized in-page playback">تشغيل متزامن داخل الصفحة</span>
 </div>
 </div>
 <!-- Feature 3: Watch Folders & Batch Queue (4 cols) -->
@@ -718,7 +717,7 @@
 <h3 class="font-headline-lg text-headline-lg text-cream-text mb-3" data-i18n-ar="مجلد المراقبة والمعالجة بالدفعات" data-i18n-en="Watch folders and batch runs">مجلد المراقبة والمعالجة بالدفعات</h3>
 <p class="font-body-md text-body-md text-on-surface-variant" data-i18n-ar="حدد مجلداً معيناً في حاسوبك؛ وبمجرد حفظ أي ملف فيه يبدأ HaramLite بمعالجته فوراً. وتستطيع إفلات عدة ملفات دفعة واحدة، مع إمكانية إيقاف المعالجة في أي لحظة، واختيار الناتج MP3 أو MP4." data-i18n-en="Point it at any folder and anything saved there is processed at once. Drop several files as a batch, stop a run whenever you want, and choose MP3 or MP4 output.">حدد مجلداً معيناً في حاسوبك؛ وبمجرد حفظ أي ملف فيه يبدأ HaramLite بمعالجته فوراً. وتستطيع إفلات عدة ملفات دفعة واحدة، مع إمكانية إيقاف المعالجة في أي لحظة، واختيار الناتج MP3 أو MP4.</p>
 </div>
-<div class="mt-6 font-mono-code text-mono-code text-on-surface-variant">
+<div class="mt-6 font-mono-code text-mono-code text-on-surface-variant" data-i18n-ar="مراقبة المجلد لحظياً" data-i18n-en="Real-time folder monitoring">
             مراقبة المجلد لحظياً
           </div>
 </div>
@@ -747,23 +746,23 @@
 <h3 class="font-headline-lg text-headline-lg text-cream-text mb-3" data-i18n-ar="شريط المهام وإشعارات ويندوز" data-i18n-en="System Tray &amp; Native Toast">شريط المهام وإشعارات ويندوز</h3>
 <p class="font-body-md text-body-md text-on-surface-variant" data-i18n-ar="يعمل التطبيق بخفة في منطقة الإعلام في شريط المهام، ويصدر إشعاراً صوتياً خفيفاً أو تنبيهاً مرئياً بمجرد اكتمال تجهيز الملف، مع إمكانية فتح الملف بنقرة واحدة." data-i18n-en="Minimizes cleanly to Windows system tray, delivering subtle native toast alerts once separations conclude, with direct open-file shortcuts.">يعمل التطبيق بخفة في منطقة الإعلام في شريط المهام، ويصدر إشعاراً صوتياً خفيفاً أو تنبيهاً مرئياً بمجرد اكتمال تجهيز الملف، مع إمكانية فتح الملف بنقرة واحدة.</p>
 </div>
-<div class="mt-6 font-mono-code text-mono-code text-on-surface-variant">
+<div class="mt-6 font-mono-code text-mono-code text-on-surface-variant" data-i18n-ar="استهلاك معالج منخفض عند الخمول" data-i18n-en="Low CPU usage when idle">
             استهلاك معالج منخفض عند الخمول
           </div>
 </div>
 </div>
 </section>
-<!-- 6. WHAT'S NEW IN 0.2.9 (#whatsnew) -->
+<!-- 6. WHAT'S NEW IN 0.3.0 (#whatsnew) -->
 <section class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mb-24 scroll-mt-20" id="whatsnew">
 <div class="bg-surface-container-high rounded-xl p-stack-lg sm:p-12 shadow-lg">
 <div class="flex flex-col md:flex-row md:items-center justify-between gap-stack-md mb-8 pb-stack-md border-b border-border-muted">
 <div>
 <div class="inline-flex items-center gap-stack-sm px-stack-sm py-0.5 rounded bg-clay-accent/15 text-clay-accent font-mono-code text-mono-code font-bold mb-2">
-سجل التغييرات • الإصدار <span class="js-version-text">0.2.9</span>
+<span data-i18n-ar="سجل التغييرات • الإصدار" data-i18n-en="Changelog • Version">سجل التغييرات • الإصدار</span> <span class="js-version-text">0.3.0</span>
 </div>
-<h2 class="font-headline-xl text-headline-xl text-cream-text" data-i18n-ar="الجديد في إصدار {v}" data-i18n-en="What&#39;s New in v{v}">الجديد في إصدار 0.2.9</h2>
+<h2 class="font-headline-xl text-headline-xl text-cream-text" data-i18n-ar="الجديد في إصدار {v}" data-i18n-en="What&#39;s New in v{v}">الجديد في إصدار 0.3.0</h2>
 </div>
-<a class="inline-flex items-center gap-stack-sm font-label-md text-label-md text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/releases/tag/v0.2.9" rel="noreferrer" target="_blank">
+<a class="inline-flex items-center gap-stack-sm font-label-md text-label-md text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/releases/tag/v0.3.0" rel="noreferrer" target="_blank">
 <span data-i18n-ar="عرض تقرير الإصدار في GitHub" data-i18n-en="View release on GitHub">عرض تقرير الإصدار في GitHub</span>
 <span class="material-symbols-outlined text-[16px]">arrow_outward</span>
 </a>
@@ -772,41 +771,42 @@
 
 <div class="space-y-stack-sm">
 <div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
-<span class="material-symbols-outlined text-clay-accent">security</span>
-<span data-i18n-ar="الوضع المُرسَل صار هو المعروض، وللغة زرّ ظاهر" data-i18n-en="The displayed mode is now the mode that is sent, and the language has a visible switch">الوضع المُرسَل صار هو المعروض، وللغة زرّ ظاهر</span>
-</div>
-<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="كان زرّ المشاهدة يرسل الطلب بلا وضع فيقع التطبيق على افتراضيّه (song): الوضع المعروض في الواجهة لم يكن الوضع المُرسَل، وزرّ اللغة لم يكن موجوداً أصلاً." data-i18n-en="The watch button sent its request with no mode, so the app fell back to its default (song): the mode shown in the interface was not the mode being sent, and there was no language button at all.">كان زرّ المشاهدة يرسل الطلب بلا وضع فيقع التطبيق على افتراضيّه (song): الوضع المعروض في الواجهة لم يكن الوضع المُرسَل، وزرّ اللغة لم يكن موجوداً أصلاً.</p>
-</div>
-
-<div class="space-y-stack-sm">
-<div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
 <span class="material-symbols-outlined text-clay-accent">play_circle</span>
-<span data-i18n-ar="حارسا الأسماء والمُفسَدات: اختبار يُحذف ويُوضع مكانه تافه صار يسقط البناء" data-i18n-en="Name and mutant gates: a deleted test replaced by a trivial one now fails the build">حارسا الأسماء والمُفسَدات: اختبار يُحذف ويُوضع مكانه تافه صار يسقط البناء</span>
+<span data-i18n-ar="مشغّل مقاطع يوتيوب الطويلة والبدء التلقائي فور أوّل شريحة" data-i18n-en="Long-video YouTube chunk streaming and chunk-0 auto-watch">مشغّل مقاطع يوتيوب الطويلة والبدء التلقائي فور أوّل شريحة</span>
 </div>
-<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="خطّ الأساس كان يقارن العدد وحده؛ صار يقارن جرد الأسماء (418 اسماً) ⇒ اسم غاب يسقط البناء، ولكلٍّ مُفسَد يثبت أنه يراه." data-i18n-en="The baseline compared counts alone; it now compares the roster of names (418 names) ⇒ a missing name fails the build, each with a mutant proving the guard sees it.">خطّ الأساس كان يقارن العدد وحده؛ صار يقارن جرد الأسماء (418 اسماً) ⇒ اسم غاب يسقط البناء، ولكلٍّ مُفسَد يثبت أنه يراه.</p>
-</div>
-
-<div class="space-y-stack-sm">
-<div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
-<span class="material-symbols-outlined text-clay-accent">checklist</span>
-<span data-i18n-ar="فشل التنزيل صار يحمل سببه بدل تقدّم بلا خطأ" data-i18n-en="A failed download now carries its cause instead of progress with no error">فشل التنزيل صار يحمل سببه بدل تقدّم بلا خطأ</span>
-</div>
-<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="كان stderr يُصرَّف إلى بالوعة تُرمى ويُبنى الذيل من stdout وحده — وyt-dlp يكتب ERROR: على stderr، فكان 100% ثم فشل بلا سبب." data-i18n-en="stderr was piped to a discarded sink and the tail was built from stdout alone — while yt-dlp writes ERROR: to stderr, so a 100% download failed with no cause shown.">كان stderr يُصرَّف إلى بالوعة تُرمى ويُبنى الذيل من stdout وحده — وyt-dlp يكتب ERROR: على stderr، فكان 100% ثم فشل بلا سبب.</p>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="استبدال تراكم SourceBuffer بمشغّل شرائح مستقل (ClipChunkDeck) مع البدء التلقائي فور جاهزية الشريحة الأولى، وأولوية مستمرّة لموضع التقديم، وقراءة الشرائح مباشرة من القرص، وتخطي إعادة ترميز WAV مع التراجع إلى MP3." data-i18n-en="Replaced accumulated SourceBuffer playback with an independent ClipChunkDeck player that starts watching as soon as chunk 0 is ready, honors continuous seek priority, streams slices directly from disk, and skips WAV re-encoding with an MP3 fallback.">استبدال تراكم SourceBuffer بمشغّل شرائح مستقل (ClipChunkDeck) مع البدء التلقائي فور جاهزية الشريحة الأولى، وأولوية مستمرّة لموضع التقديم، وقراءة الشرائح مباشرة من القرص، وتخطي إعادة ترميز WAV مع التراجع إلى MP3.</p>
 </div>
 
 <div class="space-y-stack-sm">
 <div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
 <span class="material-symbols-outlined text-clay-accent">auto_fix_high</span>
-<span data-i18n-ar="إلغاء المستخدم لم يعد يُقرأ عطلاً" data-i18n-en="A user cancellation is no longer read as a failure">إلغاء المستخدم لم يعد يُقرأ عطلاً</span>
+<span data-i18n-ar="خفض ذروة الذاكرة 44.6% ونغمة انتهاء أنعم" data-i18n-en="44.6% lower peak separation memory and a softer finish chime">خفض ذروة الذاكرة 44.6% ونغمة انتهاء أنعم</span>
 </div>
-<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="كان يُسجَّل ERROR مع «تم إلغاء المعالجة من قبل المستخدم» — أي أن إلغاء المستخدم كان يُقرأ عطلاً. وحدّ معلَن: نداء الاستدلال داخل العملية حاجب ولا يُقطع." data-i18n-en="It logged ERROR together with &quot;processing cancelled by the user&quot; — i.e. a user cancellation read as a fault. One declared limit: the in-process inference call is blocking and cannot be cut.">كان يُسجَّل ERROR مع «تم إلغاء المعالجة من قبل المستخدم» — أي أن إلغاء المستخدم كان يُقرأ عطلاً. وحدّ معلَن: نداء الاستدلال داخل العملية حاجب ولا يُقطع.</p>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="انخفضت ذروة ذاكرة الفصل في المقاطع الطويلة من 5.37 إلى 2.98 جيجابايت (−44.6% على DirectML) بإلغاء القراءات والمخازن المكرّرة، مع تنعيم نغمة الانتهاء ومنع رسالة «دفعة منقطعة» الكاذبة عند الإقلاع." data-i18n-en="Peak separation memory fell from 5.37 GB to 2.98 GB (-44.6% tested on DirectML) by dropping redundant disk reads and buffers, paired with a softer completion chime and fixes preventing false interrupted-batch notices on launch.">انخفضت ذروة ذاكرة الفصل في المقاطع الطويلة من 5.37 إلى 2.98 جيجابايت (−44.6% على DirectML) بإلغاء القراءات والمخازن المكرّرة، مع تنعيم نغمة الانتهاء ومنع رسالة «دفعة منقطعة» الكاذبة عند الإقلاع.</p>
+</div>
+
+<div class="space-y-stack-sm">
+<div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
+<span class="material-symbols-outlined text-clay-accent">security</span>
+<span data-i18n-ar="مكتبات CUDA في مجلد المستخدم وإصلاحات الترقية والإضافة (1.1.11)" data-i18n-en="User-dir CUDA downloads, installer upgrade fixes, and extension 1.1.11">مكتبات CUDA في مجلد المستخدم وإصلاحات الترقية والإضافة (1.1.11)</span>
+</div>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="تُحفَظ مكتبات CUDA الاختيارية في %LOCALAPPDATA% لتجنّب رفض الصلاحيات، مع تفعيل التشغيل التلقائي عند التثبيت، وإصلاح سباقات الترقية والإزالة في المثبّت، ومربع تأكيد قوائم التشغيل، وتوافق الإضافة 1.1.11 على Chrome وFirefox." data-i18n-en="Optional CUDA libraries now download into %LOCALAPPDATA% to avoid Program Files permission failures, alongside installer autostart setup, NSIS upgrade/uninstall race fixes, playlist confirmation dialogs, and Chrome/Firefox support in extension 1.1.11.">تُحفَظ مكتبات CUDA الاختيارية في %LOCALAPPDATA% لتجنّب رفض الصلاحيات، مع تفعيل التشغيل التلقائي عند التثبيت، وإصلاح سباقات الترقية والإزالة في المثبّت، ومربع تأكيد قوائم التشغيل، وتوافق الإضافة 1.1.11 على Chrome وFirefox.</p>
+</div>
+
+<div class="space-y-stack-sm">
+<div class="flex items-center gap-stack-sm text-cream-text font-bold font-label-md text-label-md">
+<span class="material-symbols-outlined text-clay-accent">checklist</span>
+<span data-i18n-ar="أزرار اللغة في تيليغرام وبيانات التحقّق والاعتمادات" data-i18n-en="Interactive Telegram /lang buttons, security patches, and release attestations">أزرار اللغة في تيليغرام وبيانات التحقّق والاعتمادات</span>
+</div>
+<p class="font-body-md text-body-md text-on-surface-variant leading-relaxed" data-i18n-ar="إضافة أزرار /lang التفاعلية في بوت تيليغرام مع فحص عنوان الخادم المحلي، وترقيع ثغرات الاعتمادات المنشورة في cargo-deny، وإرفاق قائمة المكوّنات (sbom.cdx.json) وبيانات البناء (build-info.json)." data-i18n-en="Added interactive /lang buttons to the Telegram bot with loopback validation for local Bot API URLs, patched published Rust crate advisories under cargo-deny, and bundled sbom.cdx.json plus build-info.json release metadata.">إضافة أزرار /lang التفاعلية في بوت تيليغرام مع فحص عنوان الخادم المحلي، وترقيع ثغرات الاعتمادات المنشورة في cargo-deny، وإرفاق قائمة المكوّنات (sbom.cdx.json) وبيانات البناء (build-info.json).</p>
 </div>
 
 </div>
+<p class="font-body-sm text-body-sm text-on-surface-variant mt-stack-lg pt-stack-md border-t border-border-muted leading-relaxed">
+<span data-i18n-ar="تفاصيل الإصدار {v} والحدود المعلَنة وبيانات البناء والتحقّق (ما لم يُقَس حيّاً: خادم تيليغرام حقيقي · تحذير SmartScreen وWindows 10 المستقل وكروت غير NVIDIA · تجربة سمعية موثّقة وتشبع VRAM):" data-i18n-en="Release {v} details, declared limits, build metadata and verification (untested live: real Telegram server · SmartScreen, standalone Windows 10, and non-NVIDIA GPUs · documented human listening pass and VRAM saturation):">تفاصيل الإصدار 0.3.0 والحدود المعلَنة وبيانات البناء والتحقّق (ما لم يُقَس حيّاً: خادم تيليغرام حقيقي · تحذير SmartScreen وWindows 10 المستقل وكروت غير NVIDIA · تجربة سمعية موثّقة وتشبع VRAM):</span> <a class="text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/docs/RELEASE-0.3.0.md" rel="noreferrer" target="_blank" dir="ltr">docs/RELEASE-0.3.0.md</a> · <a class="text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/releases/tag/v0.3.0" rel="noreferrer" target="_blank" data-i18n-ar="نشرة GitHub" data-i18n-en="GitHub Release">نشرة GitHub</a>.
+</p>
 </div>
 </section>
-
-<p class="font-body-sm text-body-sm text-on-surface-variant mt-stack-lg pt-stack-md border-t border-border-muted">الحدود المعلَنة لهذا الإصدار (ما لم يُقَس: عميل تلغرام حقيقي · التزامن الحيّ داخل الصفحة · تركيب MSI على جهاز نظيف · VRAM بثلاث مهامّ) وقياس ما بعد الدفع: <a class="text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/docs/RELEASE-0.2.9.md" rel="noreferrer" target="_blank">docs/RELEASE-0.2.9.md</a> · <a class="text-clay-accent hover:underline" href="https://github.com/SMSMy/HaramLite/releases/tag/v0.2.9" rel="noreferrer" target="_blank">نشرة GitHub</a>.</p>
 
 <!-- 7. STRICT ZERO-COMPROMISE PRIVACY (#privacy) -->
 <section class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mb-24 scroll-mt-20" id="privacy">
@@ -815,7 +815,7 @@
 <div class="max-w-2xl">
 <div class="inline-flex items-center gap-stack-sm px-stack-sm py-unit rounded bg-surface-container-high text-tertiary font-mono-code text-mono-code font-bold mb-4">
 <span class="material-symbols-outlined text-[16px]">lock</span>
-<span>ضمان بلا أي تتبّع</span>
+<span data-i18n-ar="ضمان بلا أي تتبّع" data-i18n-en="Zero-tracking guarantee">ضمان بلا أي تتبّع</span>
 </div>
 <h2 class="font-headline-xl text-headline-xl text-cream-text mb-4" data-i18n-ar="ملفاتك وتسجيلاتك الصوتية لا تغادر حاسوبك أبدًا" data-i18n-en="Your Media Never Leaves Your Local Machine">ملفاتك وتسجيلاتك الصوتية لا تغادر حاسوبك أبدًا</h2>
 <p class="font-body-lg text-body-lg text-on-surface-variant leading-relaxed mb-6" data-i18n-ar="في HaramLite، الخصوصية ليست ميزة إضافية بل هي جوهر البناء: لا نجمع تحليلات الاستخدام، بلا تتبّع ولا إعلانات. والاتصال بالإنترنت اختياري تمامًا — يُستخدم فقط لتنزيل رابط تطلبه أنت، وتحديث yt-dlp (فحص دوري كل 24 ساعة عند الإقلاع، ويمكن تعطيله من الإعدادات ← الأدوات والمساعدة)، وفحص التحديثات، وروبوت تيليجرام إن فعّلته. ومن لم يستخدم هذه الميزات يعمل البرنامج عنده بلا شبكة." data-i18n-en="Privacy is the bedrock of HaramLite: no telemetry, no analytics, no ads. Internet access is entirely optional - it is used only to download a link you ask for, to update yt-dlp (checked every 24 hours at startup; you can turn it off in Settings → Tools &amp; Help), to check for updates, and for the Telegram bot if you enable it. Use none of those and the app runs with the network unplugged.">في HaramLite، الخصوصية ليست ميزة إضافية بل هي جوهر البناء: لا نجمع تحليلات الاستخدام، بلا تتبّع ولا إعلانات. والاتصال بالإنترنت اختياري تمامًا — يُستخدم فقط لتنزيل رابط تطلبه أنت، وتحديث yt-dlp (فحص دوري كل 24 ساعة عند الإقلاع، ويمكن تعطيله من الإعدادات ← الأدوات والمساعدة)، وفحص التحديثات، وروبوت تيليجرام إن فعّلته. ومن لم يستخدم هذه الميزات يعمل البرنامج عنده بلا شبكة.</p>
@@ -831,20 +831,20 @@
 <!-- Privacy Visual Pillar Graphic -->
 <div class="w-full lg:w-80 bg-surface-container-high rounded-xl p-stack-md flex flex-col gap-stack-sm font-mono-code text-mono-code shadow-inner">
 <div class="flex items-center justify-between p-stack-sm bg-surface-container-lowest rounded text-on-surface-variant">
-<span>التتبّع:</span>
-<span class="text-tertiary font-bold">مُعطَّل</span>
+<span data-i18n-ar="التتبّع:" data-i18n-en="Telemetry:">التتبّع:</span>
+<span class="text-tertiary font-bold" data-i18n-ar="مُعطَّل" data-i18n-en="Disabled">مُعطَّل</span>
 </div>
 <div class="flex items-center justify-between p-stack-sm bg-surface-container-lowest rounded text-on-surface-variant">
-<span>التخزين السحابي:</span>
-<span class="text-tertiary font-bold">لا يوجد</span>
+<span data-i18n-ar="التخزين السحابي:" data-i18n-en="Cloud storage:">التخزين السحابي:</span>
+<span class="text-tertiary font-bold" data-i18n-ar="لا يوجد" data-i18n-en="None">لا يوجد</span>
 </div>
 <div class="flex items-center justify-between p-stack-sm bg-surface-container-lowest rounded text-on-surface-variant">
-<span>إنشاء حساب:</span>
-<span class="text-tertiary font-bold">غير مطلوب</span>
+<span data-i18n-ar="إنشاء حساب:" data-i18n-en="Account required:">إنشاء حساب:</span>
+<span class="text-tertiary font-bold" data-i18n-ar="غير مطلوب" data-i18n-en="No">غير مطلوب</span>
 </div>
 <div class="flex items-center justify-between p-stack-sm bg-surface-container-lowest rounded text-on-surface-variant">
-<span>العمل بلا إنترنت:</span>
-<span class="text-clay-accent font-bold">100% آمن</span>
+<span data-i18n-ar="العمل بلا إنترنت:" data-i18n-en="Offline operation:">العمل بلا إنترنت:</span>
+<span class="text-clay-accent font-bold" data-i18n-ar="100% آمن" data-i18n-en="100% safe">100% آمن</span>
 </div>
 </div>
 </div>

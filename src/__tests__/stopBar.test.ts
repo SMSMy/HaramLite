@@ -350,3 +350,128 @@ describe('م٢ · زرّ الإيقاف الثابت وزرّ إلغاء الك�
     session.endRun('batch');
   });
 });
+
+/* ── د4/د4-ب — إلغاء الصفّ مهمّته وحدها، وزرّ الفصل أثناء الدفعة يوقفها ─────
+ * د4: `cancelQueueItem` كان في فرع 'local' يضبط `batchAbort` — إلغاءُ صفٍّ
+ * واحد (مهمّته لم تُسجَّل بعد أو انتهت للتوّ) كان يُسكِت **بقية الطابور**.
+ * فالقرار: إلغاء الصفّ يلغي مهمّته وحدها، وإيقافُ الدفعة قرارٌ صريح (زرّ
+ * الفصل أثناء دفعة — F-3 — أو `stopBatch`).
+ * د4-ب: فرع `!file` في `cancelRunningPath` (زرّ الفصل كإلغاء والمهمّة غير
+ * معروفة): القرار المُوثَّق فوق السطر — رسالة صادقة بلا تخمين مهمّة،
+ * **والعلم يُضبَط** (نية المستخدم كانت إيقاف العمل الجاري) — والعلم لا
+ * يتسرّب إلى دفعة قادمة لأن الحلقة تضبطه false عند بدئها.
+ * والقياس عبر **حلقة الدفعة الحقيقية** (wireSeparate + مهلة الدفع) لا علمٍ
+ * داخلي مُصدَّر: الصفّ الذي عولج أو لم يُعالَج هو أثر العلم المقيس. */
+describe('د4/د4-ب · إلغاء الصفّ لا يوقف الدفعة، وزرّ الفصل أثناءها يوقفها', () => {
+  /** عناصر مشتركة: طابور صفّين (والفصل يُربط **مرةً واحدة** لكل تركيب — ربطٌ
+   *  مزدوج يعني معالجَي نقر والثاني يرى الدفعة جارية فيطلق F-3) والمهمّات لا
+   *  تُسجَّل في الخلف. */
+  async function startTwoFileBatch(
+    duringA: () => void,
+  ): Promise<void> {
+    restoreQueue([A, B]);
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === 'separate_file') {
+        if ((args as { path?: string } | undefined)?.path === A) {
+          duringA();
+          // التوقيت الحقيقي محفوظ: النداء الحقيقي يستغرق ثوانياً وسلاسل
+          // الإلغاء تكتمل **في وسطه** قبل أن يعيد separate_file ردّه — فنسوّي
+          // المهامّ الدقيقة هنا كي يهبط العلم قبل فحص الحلقة لا بعده (وفي أول
+          // قياس بلا تسوية أخفى العطل: العلم كان يضبط بعد أن تجاوزت الحلقة
+          // الفحص فبدا أن الإلغاء لا يوقف شيئاً).
+          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersByTimeAsync(0);
+          await vi.advanceTimersByTimeAsync(0);
+          return { video: 'C:/out/A.mp4' };
+        }
+        return { video: 'C:/out/B.mp4' };
+      }
+      if (cmd === 'active_jobs') return []; // لا مهمّة مسجَّلة إطلاقاً
+      return null;
+    });
+    el('btn-separate')?.click();
+    // تسوية **حتى استقرار مزدوج**: سلسلة الحلقة (اكتمال A ⇒ تكرار B ⇒ اكتماله)
+    // تنزل عبر مهامّ دقيقة ودفات مؤقّتات متداخلة، فالتسوية القصيرة كانت تؤكّد
+    // في منتصف الحلقة (قِيس: تكرار B كان يهبط بعد تأكيدٍ عند 50ms، وفي دفعة
+    // لاحقة بعد 800ms). المقيس: عدد نداءات separate_file يستقر قيمتين متتاليتين.
+    let prev = -1;
+    let stable = 0;
+    for (let i = 0; i < 8 && stable < 2; i++) {
+      await vi.advanceTimersByTimeAsync(100);
+      const n = argsOf('separate_file').length;
+      stable = n === prev ? stable + 1 : 0;
+      prev = n;
+    }
+  }
+
+  const sepPaths = (): unknown[] =>
+    argsOf('separate_file').map((a) => (a as { path?: string } | undefined)?.path);
+
+  it('د4: إلغاء صفٍّ جارٍ قبل تسجيل مهمّته (نتيجة local) ⇒ بقية الطابور تُعالَج — الدفعة تكمل', async () => {
+    wireSeparate();
+    await startTwoFileBatch(() => {
+      // نافذة حقيقية: المهمّة غير مسجَّلة والمستخدم يضغط زرّ إلغاء الصفّ ⇒
+      // cancelPath تعيد 'local' — وكان هنا `batchAbort = true` يوقف الدفعة.
+      rowOf(A)?.querySelector<HTMLElement>('.batch-actions button')?.click();
+    });
+
+    expect(sepPaths(), 'الدفعة تكمل: الملفان كلاهما نودي بهما').toEqual([A, B]);
+    expect(rowOf(B)?.querySelector('.status-text')?.textContent,
+      'وصف B يُعلن نجاحه لا بقاءه في الانتظار').toBe(t('sep_done_short'));
+    expect(el('sep-result')?.textContent, 'الملخّص 2/2').toContain('2/2');
+  });
+
+  it('د4-ب: زرّ الفصل أثناء دفعة (F-3) ما زال يوقف ما بقي للطابور — علم 913 باقٍ بعد د4', async () => {
+    restoreQueue([A, B]);
+    wireSeparate();
+    let pressed = false;
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'active_jobs') {
+        // ضغطة زرّ الفصل **أثناء الدفعة** — من خارج إرسال النقرة الأولى (النقرة
+        // المتداخلة على العنصر نفسه لا تصل مستمعيه في jsdom — قِيس): نداء
+        // active_jobs يُصدر داخل dispatch النقرة الأولى، فمهمّة دقيقة واحدة
+        // تُخرج الضغطة منه ثم تضغط من أعلى المستوى.
+        if (!pressed) {
+          pressed = true;
+          await Promise.resolve();
+          el('btn-separate')?.click();
+        }
+        return [];
+      }
+      if (cmd === 'separate_file') return { video: 'C:/out/x.mp4' };
+      return null;
+    });
+
+    el('btn-separate')?.click();
+    await vi.advanceTimersByTimeAsync(150);
+
+    // بعد د4: نتيجة local من cancelQueueItem وحدها لم تعد تضبط العلم — إن
+    // توقف B فذلك بعينه أثر علم 913، وهو المطلوب إثبات بقائه.
+    expect(sepPaths(), 'F-3 يوقف الدفعة بعد الجاري: B لا يُعالَج').toEqual([A]);
+    expect(rowOf(B)?.querySelector('.status-text')?.textContent,
+      'وصف B بقي منتظراً في موضعه (لم يُعلَن نجاحاً)').toContain(t('queue_wait_position', { n: 1 }));
+  });
+
+  it('د4-ب: قرار !file — رسالة صادقة بلا تخمين مهمّة، والعلم لا يتسرّب إلى دفعة قادمة', async () => {
+    // F-4: تشغيل مفرد جارٍ (الحلقة المفردة لا تضبط runInFlightPath) ⇒ فرع
+    // `!file`: رسالة `stop_local_queued` الصادقة والعلم يُضبَط.
+    expect(session.setSingleRunning(true)).toBe(true);
+    wireSeparate();
+    h.invoke.mockImplementation(async () => null);
+
+    el('btn-separate')?.click();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(el('stop-note')?.textContent, 'الرسالة الصادقة').toBe(t('stop_local_queued'));
+    expect(cmds(), 'لا تخمين مهمّة (لا cancel_job)').not.toContain('cancel_job');
+    expect(cmds(), 'ولا الإلغاء العامّ').not.toContain('cancel_process');
+
+    // والعلم المضبوط لا يقتل دفعةً قادمة: الحلقة تضبطه false عند بدئها فتجري
+    // كاملة — بقاء هذا السلوك هو نصف القرار الثاني في فرع `!file`.
+    session.endRun('single');
+    await startTwoFileBatch(() => {}); // زرّ الفصل موصول مرةً واحدة من الأعلى
+
+    expect(sepPaths(), 'الدفعة الجديدة تجري كاملة رغم علم الـ!file السابق').toEqual([A, B]);
+    expect(rowOf(B)?.querySelector('.status-text')?.textContent).toBe(t('sep_done_short'));
+  });
+});

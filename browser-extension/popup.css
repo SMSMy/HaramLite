@@ -1,7 +1,9 @@
-/* Thmanyah — نفس ملفات التطبيق، مضمّنة في الحزمة (لا تحميل من الإنترنت). */
-  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-regular.otf') format('opentype'); font-weight: 400; font-display: swap; }
-  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-medium.otf') format('opentype'); font-weight: 500; font-display: swap; }
-  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-bold.otf') format('opentype'); font-weight: 700; font-display: swap; }
+/* Thmanyah — نفس ملفات التطبيق، مضمّنة في الحزمة (لا تحميل من الإنترنت).
+   و1 (1.1.10): woff2 بدل otf — 236,064 بدل 726,216 بايت (−490,152 قياساً)،
+   والوزن والظهور (`font-display`) كما كانا. */
+  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
+  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-medium.woff2') format('woff2'); font-weight: 500; font-display: swap; }
+  @font-face { font-family: 'Thmanyah Sans'; src: url('thmanyah-sans-bold.woff2') format('woff2'); font-weight: 700; font-display: swap; }
 
   /* ── إضافات نافذة الإضافة الحقيقية ───────────────────────────────────── */
   .hidden { display: none !important; }
@@ -10,7 +12,10 @@
   .action-hint.bad { color: var(--bad); }
   .result-pill.bad { border-color: rgba(255, 180, 171, 0.35); color: var(--bad); }
   .status-dot.bad { background: var(--bad); box-shadow: 0 0 0 3px var(--bad-bg); }
-  .mode-item[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-subtle); }:root {
+  .mode-item[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-subtle); }
+
+  /* هـ7 (1.1.10): كانت `}:root` ملتحمة بهذا الصف — فُصلت لقاعدة مستقلة. */
+  :root {
       --bg: #151311;
       --surface: #1d1b19;
       --surface-elevated: #262422;
@@ -114,7 +119,10 @@
     .version-tag {
       font-size: 10px;
       font-weight: 700;
-      font-family: 'Plus Jakarta Sans', monospace;
+      /* هـ9 (1.1.10): `'Plus Jakarta Sans', ` حُذفت من المواضع الستة — الخط
+         لم يكن مشحوناً في الإضافة أصلاً (لا @font-face ولا رابط) فالسقوط
+         الفعلي monospace منذ 1.1.9، والإبقاء عليه كان ادعاءً بلا خط. */
+      font-family: monospace;
       color: var(--accent);
       background: var(--accent-subtle);
       padding: 2px 7px;
@@ -226,7 +234,7 @@
       font-size: 10.5px;
       color: var(--text-dim);
       direction: ltr;
-      font-family: 'Plus Jakarta Sans', monospace;
+      font-family: monospace;
     }
 
     /* Current Page Info Pill */
@@ -263,7 +271,7 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      font-family: 'Plus Jakarta Sans', monospace;
+      font-family: monospace;
     }
 
     /* الرابط لاتيني فيُعرض LTR دائماً، ومحاذاته تتبع **اتجاه الواجهة** المشتقّ
@@ -392,7 +400,7 @@
       font-size: 12px;
       font-weight: 700;
       color: var(--accent);
-      font-family: 'Plus Jakarta Sans', monospace;
+      font-family: monospace;
     }
 
     .progress-track {
@@ -438,7 +446,7 @@
       color: #ffb59d;
       padding: 1px 6px;
       border-radius: 4px;
-      font-family: 'Plus Jakarta Sans', monospace;
+      font-family: monospace;
       font-size: 9.5px;
       border: 1px solid rgba(218, 119, 86, 0.2);
     }
@@ -568,7 +576,7 @@
       padding: 1px 5px;
       border-radius: 4px;
       color: #ffb59d;
-      font-family: 'Plus Jakarta Sans', monospace;
+      font-family: monospace;
       font-size: 10px;
     }
 
@@ -607,7 +615,8 @@
       color: var(--accent);
     }
 
-    /* Animation Keyframes */
+    /* Animation Keyframes — هـ8 (1.1.10): `fadeIn` حُذف (صفر مستعملين قياساً
+       على الملفات المشحونة كلها)، و`pulse` و`shimmer` لهما مستعملان فبقيتا. */
     @keyframes pulse {
       0% { transform: scale(1); opacity: 0.6; }
       50% { transform: scale(1.6); opacity: 0; }
@@ -619,13 +628,6 @@
       100% { transform: translateX(200%); }
     }
 
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(6px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    /* Hidden utility for state switching */
-    .hidden {
-      display: none !important;
-    }
+    /* هـ8 (1.1.10): `.hidden` كانت معرَّفة مرتين (:7 والنهاية) — المُوحَّد
+       عند التعريف العلوي وحده. */
   

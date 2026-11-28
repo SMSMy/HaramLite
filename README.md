@@ -112,9 +112,11 @@ Full policy: **[haramlite.com/PRIVACY.html](https://haramlite.com/PRIVACY.html)*
 
 A free Chrome extension: send the current link to the app with one click, then watch it **in the page** with the music removed and silent gaps skipped. The extension **sends no network request**: it talks to the app on your machine over Native Messaging only.
 
+**Extension version: 1.1.11** (in this tree — measured from [`browser-extension/manifest.json`](browser-extension/manifest.json), 2026-11-24; the Web Store listing may lag until the owner publishes).
+
 **It requires the HaramLite desktop app** (Windows 10/11) — it does not work without it.
 
-**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · Its three permissions (`contextMenus` · `nativeMessaging` · `activeTab`) and its single host scope (`youtube.com`) are documented in [`docs/STORE.md`](docs/STORE.md) *(in Arabic)*.
+**[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · Its four permissions (`contextMenus` · `nativeMessaging` · `activeTab` · `storage`) and its single host scope (`youtube.com`) are documented in [`docs/STORE.md`](docs/STORE.md) *(in Arabic)*.
 
 ## For developers
 

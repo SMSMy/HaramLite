@@ -22,6 +22,8 @@ mod repair;
 mod reverb_delay;
 mod scratch;
 mod seal;
+pub mod segments;
+mod segqueue;
 mod separator;
 mod session;
 mod settings;
@@ -32,6 +34,7 @@ mod telegram;
 mod tg_stats;
 mod throttle;
 mod tray;
+mod unit_sink;
 mod update_check;
 mod v1proto;
 mod watch_service;
@@ -391,6 +394,91 @@ async fn download_media_cmd(
     .map_err(|e| format!("download worker failed: {e}"))?
 }
 
+/// مالك 2026-11-24/٩ — سردُ قائمة تشغيل لنافذة التأكيد: عدّ المدخلات
+/// (وبلا تنزيل أي بايت وسائط). استطلاعٌ سريع (socket-timeout 20) قابل
+/// للقتل مثل بقية الاستطلاعات، وسياسة الرابط تتبع المصدر كالتنزيل.
+#[tauri::command]
+async fn playlist_count_cmd(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<serde_json::Value, String> {
+    let cancel = state.cancel_flag.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let entries = yt_dlp::playlist_listing(&url, &cancel, yt_dlp::Source::Local)
+            .map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "count": entries.len(),
+            "first_title": entries.first().map(|e| e.title.clone()).unwrap_or_default(),
+        }))
+    })
+    .await
+    .map_err(|e| format!("playlist listing worker failed: {e}"))?
+}
+
+/// مالك 2026-11-24/٩ — تنزيل **مدخلٍ واحد** من قائمة التشغيل: خطّ
+/// `download_media_cmd` بالحرف (تقدّم 4Hz · خانة آمنة · إعادة عابرة ·
+/// مصدر مؤقت مُتتبَّع يُحذف بعد نجاح معالجته) مع `--playlist-items index`.
+/// والعائد **علم إلغاء صريح لا نصّ**: الحلقة الأمامية تتوقف على
+/// `cancelled` بلا قراءة رسائل ولا مطابقة نصوص (درس m1/د5).
+#[tauri::command]
+async fn download_playlist_item_cmd(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    index: u32,
+    out_dir: String,
+) -> Result<serde_json::Value, String> {
+    // Reset cancel flag before starting (separate_file's convention) — a
+    // stale flag from an earlier cancel must not kill this item instantly.
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = state.cancel_flag.clone();
+    let downloaded = state.downloaded.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Emitter;
+
+        let final_out_dir = if out_dir.trim().is_empty() {
+            dirs::video_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("HaramLite")
+        } else {
+            PathBuf::from(out_dir)
+        };
+        let result = yt_dlp::download_playlist_item(
+            &url,
+            index,
+            &final_out_dir,
+            &|p| {
+                if throttle::emit_4hz().allow("dl-progress") {
+                    let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
+                }
+                true
+            },
+            &cancel,
+            yt_dlp::Source::Local,
+        );
+        // الإلغاء يُقرأ من العلم نفسه (ضُبط أثناء هذا المدخل) — لا نصّاً.
+        let cancelled = cancel.load(Ordering::SeqCst);
+        match result {
+            Ok(path) => {
+                remember_downloaded(&downloaded, &path);
+                Ok(serde_json::json!({
+                    "file": path.to_string_lossy(),
+                    "cancelled": cancelled,
+                }))
+            }
+            Err(e) => {
+                if cancelled {
+                    Ok(serde_json::json!({ "file": null, "cancelled": true }))
+                } else {
+                    Err(e.to_string())
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("playlist item worker failed: {e}"))?
+}
+
 /// M5: manual/forced yt-dlp update check. Async + internal spawn_blocking
 /// (P1: network + subprocess wait must never sit on the main loop thread).
 #[tauri::command]
@@ -534,6 +622,44 @@ async fn remux_to_mp4(
 }
 
 /// M2: full separation pipeline — normalize any input → MDX-Net stems.
+/// **د5 (0.3.0) — غلاف خطأ `separate_file` المرمَّز**: الإلغاء يصل **برمزٍ
+/// صريح** (`cancelled_by_user`) فيصنّفه `isCancellation` في الواجهة
+/// **بالرمز أولاً** والنصّ احتياطاً — فلا يُخمَن الإلغاء من نصٍّ يحمل
+/// «إلغاء» بغيره (فشلٌ مسارُه في مجلدٍ اسمه «إلغاء» كان يُصنَّف إلغاءً
+/// كذباً بالقاعدة النصّية الواسعة). والفشل يصل **نصّاً كما كان بالحرف**:
+/// `serde(untagged)` يسطّح الصنف الأول إلى سلسلة، فلا يتغيّر شكله عند
+/// `errText` ولا عند أي فحص قائم (توافق خلفي كامل).
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum SeparateCmdError {
+    /// فشل عادي: النصّ الخام كما هو.
+    Plain(String),
+    /// إلغاء المستخدم: الرمز + جملة الإلغاء الواحدة.
+    Cancelled {
+        /// رمز ثابت تعرفه الواجهة (`code.cancelled_by_user` في `i18n.ts`).
+        code: &'static str,
+        /// متن الجملة كما يبنيه الرست.
+        error: String,
+    },
+}
+
+/// **د5: تصنيف خطأ الفصل إلى الغلاف المرمَّز** — نقية للاختبار.
+///
+/// الإلغاء بعينه هو ما متنُه **جملة الإلغاء الواحدة بعينها** (`CANCELLED_BY_USER`
+/// — كل مسارات `cancel_err` في pipeline تُخرجها، و`sep_err`/`media_err`/`dsp_err`
+/// تمرّرها كما هي عبر `run_separation`) — وسواه فشلٌ نصّي كما كان، ولو حمل
+/// «إلغاء» في متنه (مسار مجلدٍ باسمها مثلاً).
+fn separate_cmd_error(e: String) -> SeparateCmdError {
+    if e == crate::pipeline::CANCELLED_BY_USER {
+        SeparateCmdError::Cancelled {
+            code: "cancelled_by_user",
+            error: e,
+        }
+    } else {
+        SeparateCmdError::Plain(e)
+    }
+}
+
 /// Thin wrapper over pipeline::process_file (shared with CLI).
 ///
 /// P1 ROOT CAUSE (same as download_media_cmd): this body runs 3–20 minutes
@@ -542,6 +668,9 @@ async fn remux_to_mp4(
 /// renderer timers kept ticking. Now async + INTERNAL spawn_blocking; the
 /// cancel flag is reset up front on the fast path, and emits keep flowing
 /// from the worker. Frontend promise contract unchanged.
+///
+/// د5: الخطأ يعبر الآن الغلاف المرمَّز [`SeparateCmdError`] — الإلغاء برمزٍ،
+/// والفشل نصّاً كما كان بالحرف.
 #[tauri::command]
 async fn separate_file(
     app: tauri::AppHandle,
@@ -554,7 +683,7 @@ async fn separate_file(
     format: Option<String>,
     keep_instrumental: Option<bool>,
     use_cuda: Option<bool>,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, SeparateCmdError> {
     // Reset cancel flag before starting (fast path — never blocked).
     state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel = state.cancel_flag.clone();
@@ -589,7 +718,7 @@ async fn separate_file(
             if throttle::emit_4hz().allow("sep-stage") {
                 let _ = app.emit("sep-stage", serde_json::json!({ "stage": stage, "pct": p.clamp(0.0, 1.0) }));
             }
-        })?;
+        }, None, None).map_err(separate_cmd_error)?;
         tracing::info!(target: "pipe", "program-path separate finished ({}; {})",
             throttle::emit_4hz().report("sep-progress"), throttle::emit_4hz().report("sep-stage"));
 
@@ -618,7 +747,57 @@ async fn separate_file(
         }))
     })
     .await
-    .map_err(|e| format!("separate worker failed: {e}"))?
+    .map_err(|e| SeparateCmdError::Plain(format!("separate worker failed: {e}")))?
+}
+
+/// د5: عقد الغلاف المرمَّز — الإلغاء برمزٍ والفشل نصّاً كما كان **ولو حمل
+/// «إلغاء» في متنه** (مجلدٌ باسمها — قبول د5 حرفياً)، والترميز نفسه كما
+/// تعاقدت الواجهة عليه (`untagged`: نصٌّ مسطَّح للفشل، وكائن بالرمز للإلغاء).
+#[cfg(test)]
+mod separate_cmd_error_tests {
+    use super::*;
+
+    #[test]
+    fn d5_cancellation_travels_as_a_code_and_failures_stay_plain_strings() {
+        // الإلغاء: الجملة الواحدة ⇒ رمز + متنها.
+        let e = separate_cmd_error(crate::pipeline::CANCELLED_BY_USER.to_string());
+        match e {
+            SeparateCmdError::Cancelled { code, error } => {
+                assert_eq!(code, "cancelled_by_user", "الرمز هو ما تعرفه الواجهة");
+                assert_eq!(
+                    error,
+                    crate::pipeline::CANCELLED_BY_USER,
+                    "المتن الجملة نفسها"
+                );
+            }
+            SeparateCmdError::Plain(_) => panic!("الإلغاء وصل نصّاً بلا رمز"),
+        }
+        // فشل في مجلد «إلغاء»: نصّه يحمل الكلمة ولا هو إلغاءً ⇒ نصّي كما كان.
+        let e = separate_cmd_error("فشل كتابة المخرج في C:\\out\\إلغاء\\x.mp3".into());
+        assert!(
+            matches!(e, SeparateCmdError::Plain(_)),
+            "فشلٌ يحمل «إلغاء» في مساره مرّ إلغاءً"
+        );
+        // وفشل عادي نصّي كما كان.
+        assert!(matches!(
+            separate_cmd_error("ffmpeg exited with code 1".into()),
+            SeparateCmdError::Plain(_)
+        ));
+        // والترميز: نصٌّ مسطَّح للفشل، وكائن {code, error} للإلغاء.
+        let plain = serde_json::to_value(separate_cmd_error("boom".into())).unwrap();
+        assert_eq!(plain, serde_json::json!("boom"));
+        let coded = serde_json::to_value(separate_cmd_error(
+            crate::pipeline::CANCELLED_BY_USER.to_string(),
+        ))
+        .unwrap();
+        assert_eq!(
+            coded,
+            serde_json::json!({
+                "code": "cancelled_by_user",
+                "error": crate::pipeline::CANCELLED_BY_USER
+            })
+        );
+    }
 }
 
 /// v1 player surface (songs scope): session queue truth. All instant
@@ -875,6 +1054,79 @@ fn take_tracked_download(set: &Mutex<HashSet<PathBuf>>, path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// مالك 2026-11-24/١٣ — نقية (مُختبرة): هل **مدخل الإزالة ميت**؟
+/// `UninstallString` يشير إلى ملفٍ غير موجود ⇒ المثبّت القادم يجري مُزيله
+/// المفقود فيفشل بـ"Unable to uninstall!" (قياس على جهاز المالك: مدخل
+/// 0.2.8 بمجلدٍ مفقود عملاً بكل تثبيت قادم). القراءة: القسم الأول بين
+/// علامتَي اقتباس هو الملف (المثبّتون يقتبسون ثم تلحق وسائط مثل `_?=`)،
+/// وبلا اقتباس حتى أول مسافة. الصمت في الحالات الغامضة (بلا سطر/مسار
+/// فارغ) — لا حكم بلا معرفة.
+fn uninstall_entry_dead(uninstall_string: &str, exe_exists: &dyn Fn(&Path) -> bool) -> bool {
+    let raw = uninstall_string.trim();
+    if raw.is_empty() {
+        return false;
+    }
+    let path_str = if let Some(stripped) = raw.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("").trim()
+    } else {
+        raw.split_whitespace().next().unwrap_or("")
+    };
+    if path_str.is_empty() {
+        return false;
+    }
+    !exe_exists(Path::new(path_str))
+}
+
+/// مالك 2026-11-24/١٣ — الإصلاح الذاتي عند الإقلاع: مدخلُ إزالةٍ **لمنتجنا**
+/// (DisplayName = "HaramLite" حصراً — لا نمسّ منتجات الغير) يشير إلى
+/// `uninstall.exe` مفقود يُصافى من HKCU كي لا يفشل التثبيت القادم. والعائد
+/// عدد ما صُفّي (0 في غير ويندوز).
+fn clean_dead_uninstall_entry() -> usize {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let uninstall_root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+        let key = match hkcu.open_subkey_with_flags(uninstall_root, KEY_READ) {
+            Ok(k) => k,
+            Err(_) => return 0,
+        };
+        let mut cleaned = 0;
+        for sub in key.enum_keys().flatten() {
+            let sk = match key.open_subkey_with_flags(&sub, KEY_READ) {
+                Ok(k) => k,
+                Err(_) => continue,
+            };
+            let display: String = sk.get_value("DisplayName").unwrap_or_default();
+            if display != "HaramLite" {
+                continue;
+            }
+            let us: String = sk.get_value("UninstallString").unwrap_or_default();
+            if uninstall_entry_dead(&us, &|p| p.is_file()) {
+                let full = format!("{uninstall_root}\\{sub}");
+                match hkcu.delete_subkey(&full) {
+                    Ok(()) => {
+                        cleaned += 1;
+                        tracing::info!(
+                            target: "app",
+                            "صُفّي مدخل إزالة ميت (مزيله مفقود) لكي لا يفشل التثبيت القادم: {full}"
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "app", "تعذر تصفية مدخل الإزالة الميت {full}: {e}")
+                    }
+                }
+            }
+        }
+        cleaned
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        0
+    }
+}
+
 /// Sprint D1: read the unified settings (Rust-backed single source of truth).
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
@@ -899,8 +1151,15 @@ fn persist_then_publish(
 
 /// Sprint D1/D2: persist settings, notify the UI, and apply watch-folder
 /// changes immediately (start/stop/restart the watcher thread).
+///
+/// **ب4 (0.3.0) — أمرٌ غير متزامن والعمل الحاجب في `spawn_blocking`**: كان
+/// الأمر متزامناً على خيط الواجهة، والحفظ (قرص) وتطبيق الخدمات (كان ينضم
+/// لخيط مراقبة في وسط مهمّة DSP) يُمسِكان الواجهة كلها. الآن: التحقق
+/// والقصّ متزامنان (رخيص)، والحفظ والتطبيق في `spawn_blocking` بالترتيب
+/// نفسه — **والقبول النهائي (<100ms على خيط مشغول) من القياس الحي
+/// للإقفال (§٧-5)**، وآلية عدم الامساك نفسها مقيسة في `watch_service::b4_*`.
 #[tauri::command]
-fn set_settings(
+async fn set_settings(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     value: serde_json::Value,
@@ -923,16 +1182,51 @@ fn set_settings(
             value[key] = serde_json::Value::String(existing);
         }
     }
+    // **ج2 (0.3.0) — بوابة حفظ عنوان خادم تيليجرام المحلي**: تُحكَم عند
+    // **التغيّر** فقط (كل حفظٍ عَرَضيٍّ يمرّ بالعنوان القائم كما هو)،
+    // وعلم التأكيد يُقرأ من الحمولة الخام قبل استهلاكها — رفضٌ هنا يعني
+    // **لا حفظاً ولا `bot{token}`** يُرسل إلى العنوان (البوابة قبل
+    // `persist_then_publish` والبقاء على الإعداد القائم).
+    let local_url_confirmed = value
+        .get("telegram_local_url_confirmed")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     // م١: القصّ قبل الحفظ والنشر — `from_value` لا يمرّ بـ`settings::load`،
     // فبدون هذا السطر يُحفظ سقف 7 ويُعرض في الواجهة ويُرسل ثانيةً.
     let mut new: settings::Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
     new.normalize();
+    {
+        let old_local = current.telegram_local_url.trim().to_string();
+        let new_local = new.telegram_local_url.trim().to_string();
+        if !new_local.is_empty() && new_local != old_local {
+            match telegram::telegram_local_url_gate(&new.telegram_local_url, local_url_confirmed) {
+                telegram::LocalUrlGate::Allow { warning } => {
+                    if let Some(w) = warning {
+                        tracing::warn!(target: "telegram", "{w}");
+                        crate::logging::push_line("warn", &w);
+                    }
+                }
+                telegram::LocalUrlGate::Refuse(reason) => {
+                    return Err(reason);
+                }
+            }
+        }
+    }
+    let mem = state.settings.clone();
     let app_data = paths::data_dir();
-    persist_then_publish(&state.settings, &new, |s| {
-        settings::save(&app_data, s).map_err(|e| e.to_string())
-    })?;
-    watch_service::apply_settings(&new);
-    telegram::apply_settings(&new);
+    let new_for_apply = new.clone();
+    // ب4: القرص وتطبيق الخدمات عمْلٌ حاجب — خارج خيط الواجهة، **بالترتيب
+    // نفسه** (النشر في الذاكرة بعد نجاح الكتابة فقط — ٤.ب.١).
+    tauri::async_runtime::spawn_blocking(move || {
+        persist_then_publish(&mem, &new_for_apply, |s| {
+            settings::save(&app_data, s).map_err(|e| e.to_string())
+        })?;
+        watch_service::apply_settings(&new_for_apply);
+        telegram::apply_settings(&new_for_apply);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     // م١: سقف الفتحات إعداد حيّ — يُطبَّق على المهامّ **الجديدة** بلا إعادة
     // تشغيل، ولا يُقاطع المهامّ الجارية (وهو المضمون المقيس في `slots.rs`).
     slots::set_limit(new.max_concurrent_jobs);
@@ -953,31 +1247,149 @@ fn register_native_host(app: tauri::AppHandle, browser: String) -> Result<String
 
 /// Sprint E3: live integration status for the persistent checkbox —
 /// ground truth is manifest + registry, never the cached setting.
+///
+/// **١-ب (2026-10-05)**: «الآن» = **دقائق** لا شهر. كان `MONTH_SECS = 30 يوم`
+/// يُعدّ أي اتصال خلال شهر «متصل الآن» ⇒ شارة خضراء كاذبة. والقاعدة
+/// الموثّقة باقية: **لا يُستنتج الغياب من سجلّ قديم** (إضافة أُزيلت تترك
+/// آخر اتصالها خلفها) — فالتصنيف الآن ثلاثي: `extension_now` (دقائق) ·
+/// `extension_seen` (وجود في السجلّ) · غياب. والإصلاح **في العرض لا التسجيل**
+/// — `host_seen` و`seen_within` لم يُمَسا.
+///
+/// **التصنيف دالة نقية** ([`classify_host_recency`]) كي يُقاس بلا AppHandle
+/// — ومُفسِد «أعِد الشهر» يُسقط اختبارها.
 #[tauri::command]
 fn bridge_status(app: tauri::AppHandle) -> serde_json::Value {
     // هل اتصل متصفح بهذا التطبيق من قبل؟ لا يمكن لتطبيق مكتبي أن يعدّ إضافات
     // المتصفح المثبَّتة، لكن المضيف يُسجّل أصل كل إضافة تتصل به — وسجلّ حديث
     // يعني أن الإضافة موجودة، وسجلّ غائب أو قديم يعني «لا نعرف» فيُوجَّه
     // المستخدم إلى صفحة الإضافة بدل أن يُترك يخمّن.
-    const MONTH_SECS: u64 = 30 * 24 * 3600;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let (extension_seen, extension_days_ago, extension_origin) = match bridge::host_seen() {
-        Some((ts, origin)) => (
-            bridge::seen_within(ts, now, MONTH_SECS),
-            Some(now.saturating_sub(ts) / 86_400),
-            origin,
-        ),
-        None => (false, None, String::new()),
+    let (
+        extension_now,
+        extension_seen,
+        extension_minutes_ago,
+        extension_days_ago,
+        extension_origin,
+    ) = match bridge::host_seen() {
+        Some((ts, origin)) => {
+            let (is_now, is_seen) = classify_host_recency(ts, now);
+            (
+                is_now,
+                is_seen,
+                Some(now.saturating_sub(ts) / 60),
+                Some(now.saturating_sub(ts) / 86_400),
+                origin,
+            )
+        }
+        None => (false, false, None, None, String::new()),
     };
     serde_json::json!({
         "enabled": bridge::is_registered(&app),
+        "extension_now": extension_now,
         "extension_seen": extension_seen,
+        "extension_minutes_ago": extension_minutes_ago,
         "extension_days_ago": extension_days_ago,
         "extension_origin": extension_origin,
     })
+}
+
+/// «الآن» = **دقائق** (١-ب) — لا شهر. اتصال خلال [`HOST_NOW_SECS`] ⇒
+/// `(now=true, seen=true)`؛ وخلال [`HOST_PRESENCE_SECS`] فقط ⇒
+/// `(now=false, seen=true)` («آخر اتصال قبل …» بلا ادّعاء «الآن»)؛ وما
+/// بعده ⇒ `(false, false)` — **ولا يُستنتج الغياب** (قاعدة `host_seen`).
+///
+/// **نقي** (`seen_within` نفسه) كي يُقاس بلا AppHandle — ومُفسِد «أعِد
+/// الحدّ إلى 30 يوماً» يُسقط اختبارها.
+fn classify_host_recency(ts: u64, now: u64) -> (bool, bool) {
+    (
+        bridge::seen_within(ts, now, HOST_NOW_SECS),
+        bridge::seen_within(ts, now, HOST_PRESENCE_SECS),
+    )
+}
+
+/// «الآن» = 5 دقائق — **دقائق لا شهر** (١-ب). لو صار 30 يوماً سقط اختبار
+/// `host_recency_now_is_minutes_not_a_month`.
+const HOST_NOW_SECS: u64 = 5 * 60;
+/// وجود في السجلّ (30 يوم) — **ليس** «متصل الآن»؛ يُستعمل لعرض
+/// «آخر اتصال قبل …» فقط. ولا يُستنتج الغياب بعده.
+const HOST_PRESENCE_SECS: u64 = 30 * 24 * 3600;
+
+/// **١-ب — قياس تصنيف الحداثة** (كانت الاختبارات تمرّر `extension_now`
+/// جاهزاً فمُفسِد «أعِد الشهر» لا يُسقط شيئاً). الحدود المطلوبة حرفياً:
+/// `now − 10 دقائق` ⇒ `now=false` · `now − دقيقة` ⇒ `now=true` ·
+/// `now − يومان` ⇒ `seen=true` و`now=false`.
+///
+/// **المُفسِد**: لو عاد `HOST_NOW_SECS` إلى `30 * 24 * 3600` (شهر) سقط
+/// `host_recency_now_is_minutes_not_a_month` عند حدّ الـ10 دقائق.
+#[cfg(test)]
+mod host_recency_tests {
+    use super::*;
+
+    const NOW: u64 = 1_700_000_000;
+
+    #[test]
+    fn host_recency_now_is_minutes_not_a_month() {
+        // قبل 10 دقائق: خارج حدّ الدقائق (5) — لا «الآن».
+        let (is_now, is_seen) = classify_host_recency(NOW - 10 * 60, NOW);
+        assert!(!is_now, "10 دقائق ليست «الآن» — حدّ الدقائق لا الشهر");
+        assert!(is_seen, "10 دقائق ما تزال داخل نافذة الوجود");
+    }
+
+    #[test]
+    fn host_recency_a_minute_ago_is_now() {
+        let (is_now, is_seen) = classify_host_recency(NOW - 60, NOW);
+        assert!(is_now, "دقيقة واحدة = «الآن»");
+        assert!(is_seen);
+    }
+
+    #[test]
+    fn host_recency_two_days_is_seen_but_not_now() {
+        let (is_now, is_seen) = classify_host_recency(NOW - 2 * 24 * 3600, NOW);
+        assert!(!is_now, "يومان ليسا «الآن»");
+        assert!(
+            is_seen,
+            "يومان داخل نافذة الوجود (30 يوماً) — لا يُستنتج الغياب"
+        );
+    }
+
+    /// **المُفسِد المضبوط**: لو صار الحدّ 30 يوماً، الـ10 دقائق تصبح
+    /// «الآن» ⇒ هذا الاختبار يُسقط بالحرف.
+    #[test]
+    fn the_month_mutant_would_be_caught() {
+        // نسخة مُصلحة من التصنيف بحدّ شهر — تُثبت أن القياس يلتقطها.
+        fn classify_with_month(ts: u64, now: u64) -> (bool, bool) {
+            const MONTH: u64 = 30 * 24 * 3600;
+            (
+                bridge::seen_within(ts, now, MONTH),
+                bridge::seen_within(ts, now, HOST_PRESENCE_SECS),
+            )
+        }
+        let (mutant_now, _) = classify_with_month(NOW - 10 * 60, NOW);
+        assert!(
+            mutant_now,
+            "نسخة الشهر تقول «الآن» عند 10 دقائق — وهذا بالضبط ما يلتقطه \
+             `host_recency_now_is_minutes_not_a_month`"
+        );
+        // والإنتاج يقول العكس:
+        let (prod_now, _) = classify_host_recency(NOW - 10 * 60, NOW);
+        assert!(!prod_now, "الإنتاج يجب ألا يُعدّ 10 دقائق «الآن»");
+    }
+
+    /// الحدّ الاسمي مثبَّت: 5 دقائق لا 30 يوماً (وليس assert على const).
+    #[test]
+    fn now_threshold_is_five_minutes() {
+        let computed_now = 5 * 60u64;
+        let exported = HOST_NOW_SECS;
+        assert_eq!(exported, computed_now, "HOST_NOW_SECS must stay 5 minutes");
+        assert_ne!(
+            exported,
+            30 * 24 * 3600,
+            "HOST_NOW_SECS must NOT be a month"
+        );
+    }
 }
 /// هل يشغّل ويندوز البرنامج مع الإقلاع؟ (يُقرأ من الريجستري مباشرة)
 #[tauri::command]
@@ -1338,14 +1750,24 @@ fn close_action(_label: &str) -> CloseAction {
 pub fn run() {
     // CUDA_RUNTIME_PLAN (الشرط 2): مسار بحث DLL قبل أي خيط وأي تهيئة ORT
     cuda_runtime::ensure_dll_path();
+    // مالك 2026-11-24/١٣: مدخل الإزالة الميت (مزيله مفقود) يجعل كل تثبيتٍ
+    // قادم يفشل بـ"Unable to uninstall!" — الإقلاع يصافيه قبل أن يحتاجه
+    // المثبّت (منتجنا وحده في HKCU).
+    clean_dead_uninstall_entry();
     let show_rx = take_single_instance();
     set_explicit_aumid();
     let shared_settings = Arc::new(Mutex::new(settings::Settings::default()));
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // م٣/ز8 — سطر إضافة المُحدِّث الذاتي حُذف من هنا (كان
+        // `.plugin(tauri_plugin_updater::Builder::new().build())`): التحديث الذاتي لم يكن
+        // نافذاً أصلاً — `plugins.updater.active=false` في tauri.conf.json، التوقيع مؤجَّل
+        // بقرار المالك، و`includeUpdaterJson: false` في سير الإصدار. الإزالة الكاملة
+        // (الاعتماد · هذا السطر · الصلاحية · سطر مصفوفة الاختبار) تشحن 0.3.0 بلا إضافة
+        // معطَّلة، ومقطع `plugins.updater` يُبقى في tauri.conf.json **عمداً** (موثَّق في
+        // docs/AUDIT.md) ليظل مفتاح إعادة التفعيل مستقبلاً بصمةً واحدة.
         .manage(AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             settings: shared_settings.clone(),
@@ -1447,6 +1869,46 @@ pub fn run() {
             // (no providers at env level — sessions select their own), BEFORE
             // the watch folder can start processing.
             separator::init_ort_env();
+            // مالك 2026-11-24/١٢ — التنزيل الذاتي الموعود يعمل عند الإقلاع
+            // أيضاً: كان مربوطاً بحدث تغيّر صندوق الإعدادات وحده، فإقلاعٌ
+            // يحمل cuda:true من جلسة سابقة على مجلد bin خالٍ لم ينزّل شيئاً
+            // أبداً (سجل المالك 2026-11-24: «لم تُنزَّل أي من 16 ملفاتها بعد»
+            // في كل جلسة فصل) فسقطت كل الجلسات إلى DirectML. الباب نقية
+            // (`startup_install_needed`: طلب + كرت + ناقص) والخيط والأحداث
+            // (cuda-install / cuda-install-done) هما أمر `install_cuda_runtime`
+            // نفسه — فالواجهة تتابع كما هي.
+            if cuda_runtime::startup_install_needed(
+                loaded.cuda,
+                cuda_runtime::nvidia_gpu_present(),
+                cuda_runtime::is_available(),
+            ) {
+                tracing::info!(
+                    target: "app",
+                    "CUDA مطلوبة والمكتبات ناقصة في bin — التنزيل الذاتي يبدأ عند الإقلاع"
+                );
+                let install_handle = app.handle().clone();
+                let _ = std::thread::Builder::new()
+                    .name("cuda-install-startup".into())
+                    .spawn(move || {
+                        use tauri::Emitter;
+                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::cuda_runtime::install(&|name, p| {
+                                let _ = install_handle.emit(
+                                    "cuda-install",
+                                    serde_json::json!({ "file": name, "pct": p.clamp(0.0, 1.0) }),
+                                );
+                            })
+                        }));
+                        let res = match res {
+                            Ok(r) => r,
+                            Err(_) => Err("عطل داخلي غير متوقع أثناء التنزيل".to_string()),
+                        };
+                        let _ = install_handle.emit(
+                            "cuda-install-done",
+                            serde_json::json!({ "ok": res.is_ok(), "error": res.err().unwrap_or_default() }),
+                        );
+                    });
+            }
             // م١: سقف فتحات الفصل قبل أن تبدأ أي مهمّة (خدمة المراقبة أو غيرها)،
             // وإلا عملت المهامّ الأولى بسقف الذاكرة الافتراضي لا بسقف المستخدم.
             slots::set_limit(loaded.max_concurrent_jobs);
@@ -1525,6 +1987,8 @@ pub fn run() {
             remux_to_mp4,
             separate_file,
             download_media_cmd,
+            playlist_count_cmd,
+            download_playlist_item_cmd,
             update_ytdlp,
             ytdlp_local_version,
             check_update,
@@ -1553,18 +2017,80 @@ pub fn run() {
             install_cuda_runtime
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, event| {
+        .expect("error while building tauri application");
+    // مالك 2026-11-24/١٤: panic التفكيك الحميد من tao (cannot move state from
+    // Destroyed — رسالة متأخرة على حلقة مُتلفة أثناء إتلاف النوافذ عند
+    // الخروج/القتل، قِيس مرتين في crash.log) لا يجعل الخروجَ تعطلاً: يُمسك
+    // هنا ويُخرَج نظيفاً وعلامة الانهيار تُصافى (كما يفعل الخروج السليم) —
+    // وبقية الpanics تُستأنف كسلوك اليوم، وسجل الانهيار كتبه الخطاف أصلاً
+    // (الحميد استُثني فيه بمصنِّف النقية في logging.rs).
+    let run_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        app.run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
                 // graceful shutdown → next boot must NOT see the marker
                 clear_crash_marker();
             }
         });
+    }));
+    match run_result {
+        Ok(()) => {}
+        Err(payload) => {
+            let text = payload
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| payload.downcast_ref::<String>().map(|s| s.as_str()))
+                .unwrap_or("");
+            if logging::is_benign_teardown_panic(text) {
+                tracing::info!(
+                    target: "app",
+                    "خروج نظيف على panic تفكيك tao — علامة الانهيار تُصافى"
+                );
+                clear_crash_marker();
+                return;
+            }
+            std::panic::resume_unwind(payload);
+        }
+    }
 }
 
 #[cfg(test)]
 mod p2_tests {
     use super::*;
+
+    /// مالك 2026-11-24/١٣ — صيغ مدخل الإزالة: مقتبس بوسائط (المثبّت يلحق
+    /// `/_?=`) · بلا اقتباس بوسائط · بلا اقتباس وحده · سطر فارغ صامت ·
+    /// مسار فارغ داخل اقتباس صامت · والميت وحده يُحكم.
+    #[test]
+    fn uninstall_entry_dead_measures_each_shape() {
+        // الدلالة الصحيحة للوسيط: true = الملف موجود فعلاً (على هذه الآلة
+        // المسارات الاصطناعية C:\Users\u وC:\gone غائبة فالمزيل ميت).
+        let exe_exists = |p: &Path| p.is_file();
+        // ميت: المثبّت غير موجود (أشهر صيغة — مسار مقتبس ثم وسائط).
+        assert!(uninstall_entry_dead(
+            r#""C:\Users\u\AppData\Local\HaramLite\uninstall.exe" /NS _?=C:\Users\u\AppData\Local\HaramLite""#,
+            &exe_exists
+        ));
+        // ميت بلا اقتباس وبوسائط، وبلا اقتباس وبلا وسائط.
+        assert!(uninstall_entry_dead(
+            r"C:\gone\uninstall.exe /NS",
+            &exe_exists
+        ));
+        assert!(uninstall_entry_dead(r"C:\gone\uninstall.exe", &exe_exists));
+        // صامت: سطر فارغ أو مسار فارغ داخل اقتباس — لا حكم بلا معرفة.
+        assert!(!uninstall_entry_dead("", &exe_exists));
+        assert!(!uninstall_entry_dead(r#""""#, &exe_exists));
+        // حيّ: الملف موجود فعلاً على القرص ⇒ ليس ميتاً.
+        let dir = std::env::temp_dir().join(format!("hl_uninst_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let alive = dir.join("exists.exe");
+        std::fs::write(&alive, b"exe").unwrap();
+        assert!(!uninstall_entry_dead(
+            &format!(r#""{}" /NS"#, alive.display()),
+            &exe_exists
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hl_p2_{}_{}", std::process::id(), tag));
@@ -2170,9 +2696,10 @@ mod open_file_tests {
                 "opener:allow-open-path",
                 "opener:allow-open-url",
                 "dialog:default",
-                "notification:default",
-                "updater:default"
+                "notification:default"
             ],
+            // م٣/ز8: `updater:default` حُذفت من القدرة ومن هنا معاً — مصفوفة
+            // الصلاحيات تُعلَن هنا وتُقاس من capabilities/default.json في كل تشغيل.
             "توسيع صلاحيات بلا سبب مقيس: {perms:?}"
         );
         assert!(

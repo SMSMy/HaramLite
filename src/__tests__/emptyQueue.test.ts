@@ -28,7 +28,7 @@ const h = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: h.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { ingestFiles, restoreBatchState, stopBatch } from '../queue';
+import { ingestFiles, restoreBatchState, stopBatch, wireSeparate } from '../queue';
 import { i18n } from '../i18n';
 import * as session from '../session';
 import type { JobInfo } from '../jobs';
@@ -278,5 +278,114 @@ describe('نصّ الحالة الفارغة يتبع اللغة', () => {
     const { applyLang: applyAr, i18n: ar } = await import('../i18n');
     applyAr();
     expect(empty().textContent).toContain(ar.ar.queue_empty);
+  });
+});
+
+/* ── ٥) ملف واحد لم يبدأ وملفات مفقودة لا تولّد «دفعة منقطعة» عند الإقلاع ──── */
+describe('منع «دفعة منقطعة (1)» الكاذبة وإصلاح استعادة ملف واحد', () => {
+  it('ingestFiles لملف واحد لا يكتب hl.batch في التخزين المحلّي', async () => {
+    h.invoke.mockImplementation(async (cmd) => (cmd === 'probe_media'
+      ? { duration_secs: 60, has_audio: true, has_video: false, codec: 'mp3' }
+      : null));
+    await ingestFiles([A]);
+    expect(rows()).toHaveLength(1);
+    expect(localStorage.getItem('hl.batch')).toBeNull();
+  });
+
+  it('restoreBatchState يمسح الدفعة الميّتة بلا إشعار أو تحذير إذا أعاد path_exists false، ويبقيها مع null', async () => {
+    const toast = document.getElementById('toast')!;
+    toast.classList.add('hidden');
+    toast.textContent = '';
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === 'path_exists') return false;
+      if (cmd === 'active_jobs') return [];
+      return null;
+    });
+    localStorage.setItem('hl.batch', JSON.stringify([{ f: A, s: 'pending' }]));
+    restoreBatchState();
+    expect(toast.classList.contains('hidden')).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(localStorage.getItem('hl.batch')).toBeNull();
+    expect(session.getBatchQueue()).toEqual([]);
+    expect(toast.classList.contains('hidden')).toBe(true);
+    expect(toast.textContent).toBe('');
+    expect(h.invoke).not.toHaveBeenCalledWith(
+      'push_log',
+      expect.objectContaining({ message: expect.stringContaining('batch restored after restart') }),
+    );
+
+    // مع null (بيئة محاكاة بلا path_exists): الطابور المستعاد محفوظ والتنبيه يظهر بعد التحقق.
+    toast.classList.add('hidden');
+    toast.textContent = '';
+    h.invoke.mockImplementation(async () => null);
+    localStorage.setItem('hl.batch', JSON.stringify([{ f: A, s: 'pending' }]));
+    restoreBatchState();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(localStorage.getItem('hl.batch')).toContain(JSON.stringify(A));
+    expect(toast.classList.contains('hidden')).toBe(false);
+  });
+
+  it('restoreBatchState يزيل الملف المفقود وحده عند بقاء ملف آخر موجود من الدفعة', async () => {
+    const toast = document.getElementById('toast')!;
+    toast.classList.add('hidden');
+    toast.textContent = '';
+    h.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === 'path_exists') return (args as { path?: string })?.path === B;
+      if (cmd === 'active_jobs') return [];
+      return null;
+    });
+    localStorage.setItem('hl.batch', JSON.stringify([
+      { f: A, s: 'pending' },
+      { f: B, s: 'fail' },
+    ]));
+    restoreBatchState();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(session.getBatchQueue()).toEqual([B]);
+    expect(localStorage.getItem('hl.batch')).toContain(JSON.stringify(B));
+    expect(localStorage.getItem('hl.batch')).not.toContain(JSON.stringify(A));
+    expect(toast.classList.contains('hidden')).toBe(false);
+    expect(toast.textContent).toContain('1');
+  });
+
+  it('الضغط على فصل مع ملف واحد مستعاد يفحصه ويشغّله بدلاً من رفضه بـ sep_need_file', async () => {
+    wireSeparate();
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === 'path_exists') return true;
+      if (cmd === 'path_is_dir') return false;
+      if (cmd === 'probe_media') return { duration_secs: 10, has_audio: true, has_video: false, codec: 'mp3' };
+      if (cmd === 'separate_file') return { vocals: 'C:\\out\\v.mp3', seconds: 1.2 };
+      if (cmd === 'active_jobs') return [];
+      return null;
+    });
+    localStorage.setItem('hl.batch', JSON.stringify([{ f: A, s: 'pending' }]));
+    restoreBatchState();
+    (document.getElementById('btn-separate') as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.invoke).toHaveBeenCalledWith('probe_media', expect.objectContaining({ path: A }));
+    expect(h.invoke).toHaveBeenCalledWith('separate_file', expect.objectContaining({ path: A }));
+    expect(localStorage.getItem('hl.batch')).toBeNull();
+  });
+
+  it('فشل فصل ملف فردي لا يترك hl.batch في التخزين المحلّي', async () => {
+    wireSeparate();
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === 'path_exists') return true;
+      if (cmd === 'path_is_dir') return false;
+      if (cmd === 'probe_media') return { duration_secs: 10, has_audio: true, has_video: false, codec: 'mp3' };
+      if (cmd === 'separate_file') throw new Error('ffmpeg exited with code 1');
+      if (cmd === 'active_jobs') return [];
+      return null;
+    });
+    await ingestFiles([A]);
+    (document.getElementById('btn-separate') as HTMLButtonElement).click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(h.invoke).toHaveBeenCalledWith('separate_file', expect.objectContaining({ path: A }));
+    expect(localStorage.getItem('hl.batch')).toBeNull();
   });
 });

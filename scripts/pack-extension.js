@@ -34,7 +34,7 @@ const FILES = [
   'popup.html',
   'popup.js',
   'popup.css',
-  'thmanyah-sans-regular.otf', 'thmanyah-sans-medium.otf', 'thmanyah-sans-bold.otf', 'icon16.png',
+  'thmanyah-sans-regular.woff2', 'thmanyah-sans-medium.woff2', 'thmanyah-sans-bold.woff2', 'icon16.png',
   'icon48.png',
   'icon128.png',
 ];
@@ -124,10 +124,34 @@ function zip(entries) {
   return Buffer.concat([...parts, centralBuf, eocd]);
 }
 
+/**
+ * Transform the repo manifest into a target-compliant store/runtime manifest.
+ * Pure helper (unit-tested in `packExtension.test.ts` with a real mutant).
+ */
+function manifestForTarget(raw, target) {
+  const manifest = JSON.parse(JSON.stringify(raw));
+  // Store-compliant manifest: no `key` (the store owns the id) and no
+  // Firefox-only block on a Chrome upload.
+  delete manifest.key;
+  if (target === 'chrome') delete manifest.browser_specific_settings;
+
+  // Firefox MV3 (gecko) rejects `background.service_worker` and requires
+  // `background.scripts` event pages (`E_EXTENSION_LOAD_REFUSED` observed
+  // live on Firefox 158.0), while its MV3 `web_accessible_resources` requires
+  // objects `{ resources, matches }` (flattening to `"icon128.png"` caused
+  // `Error processing web_accessible_resources.0: Expected object` live on 158.0).
+  if (target === 'firefox') {
+    if (manifest.background && manifest.background.service_worker) {
+      manifest.background = { scripts: [manifest.background.service_worker] };
+    }
+  }
+  return manifest;
+}
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const manifestPath = path.join(EXT_DIR, 'manifest.json');
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
 
   // The popup shows its own version string (#49: it once showed v1.1.0 while
   // the manifest said 1.1.1). Refuse to pack a build that displays a
@@ -138,15 +162,21 @@ function main() {
     console.error('pack: no .version-tag found in popup.html');
     process.exit(1);
   }
-  if (vm[1] !== manifest.version) {
-    console.error(`pack: version mismatch — manifest ${manifest.version} vs popup ${vm[1]}`);
+  if (vm[1] !== rawManifest.version) {
+    console.error(`pack: version mismatch — manifest ${rawManifest.version} vs popup ${vm[1]}`);
     process.exit(1);
   }
 
-  // Store-compliant manifest: no `key` (the store owns the id) and no
-  // Firefox-only block on a Chrome upload.
-  delete manifest.key;
-  if (args.target === 'chrome') delete manifest.browser_specific_settings;
+  const manifest = manifestForTarget(rawManifest, args.target);
+  if (args.target === 'firefox') {
+    const req = manifest.browser_specific_settings?.gecko?.data_collection_permissions?.required;
+    const valid = Array.isArray(req) && req.length > 0 && req.every((v) => typeof v === 'string' && v.length > 0)
+      && (!req.includes('none') || req.length === 1);
+    if (!valid) {
+      console.error('pack: Firefox requires valid browser_specific_settings.gecko.data_collection_permissions.required');
+      process.exit(1);
+    }
+  }
 
   const entries = [
     { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8') },

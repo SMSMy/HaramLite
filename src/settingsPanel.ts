@@ -22,7 +22,7 @@ import { errText, t } from './i18n';
 import { openSettingsScreen } from './settingsScreen';
 import { groupModeFrom, notifyWatchUiChanged, pushSettings, watchOutKindFrom, type RustSettings } from './settings';
 import { showCudaHint, updateCudaBanner, refreshProviderLine, type CudaStatus } from './cuda';
-import { askAutostartOnce, refreshAutostart, refreshBridgeExt } from './integration';
+import { enableAutostartOnce, refreshAutostart, refreshBridgeExt } from './integration';
 import { refreshYtdlpUpdateUi } from './ytdlpUi';
 
 export function wireSettings(): void {
@@ -175,8 +175,11 @@ export function wireSettings(): void {
     btnSettings.addEventListener('click', (e) => {
       e.stopPropagation();
       // ن-٣: المزوّد الفعّال يُقرأ عند الطلب لا عند الإقلاع وحده — فآخر جلسة فصل
-      // قد تكون وقعت بعده.
+      // قد تكون وقعت بعده. وصفّ الجسر بنفس النمط (بلاغ المالك 2026-11-24:
+      // النصّ الساكن «الجسر موقوف» بقي معروضاً لأن الحقيقة لا تُقرأ إلّا عند
+      // التبديل أو صدى `bridge_enabled`) — كل فتح شاشة يقرأ الخلف من جديد.
       void refreshProviderLine();
+      void refreshBridgeExt();
       openSettingsScreen();
     });
   }
@@ -222,9 +225,10 @@ export function wireSettings(): void {
       if (cb) cb.checked = s.bridge_enabled;
   void refreshBridgeExt();
   void refreshAutostart();
+  // طلب المالك 2026-11-24/١١: التفعيل الصامت مرة واحدة لا نافذة سؤال.
   void invoke<{ enabled: boolean }>('autostart_status')
-    .then((r) => askAutostartOnce(s.autostart_asked === true, !!r.enabled))
-    .catch(() => { /* لا سؤال إن تعذّرت القراءة */ });
+    .then((r) => enableAutostartOnce(s.autostart_asked === true, !!r.enabled))
+    .catch(() => { /* لا تفعيل إن تعذّرت القراءة */ });
     }
     // Sprint T1: the Telegram worker rewrites these itself on a successful
     // pairing, so the panel must follow backend truth (never a stale cache).

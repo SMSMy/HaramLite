@@ -1183,6 +1183,19 @@ function auditManifest(text, label, opts) {
       ' — قيمة إنجليزية تحمل عربية (ترجمة ناقصة)، أو قيمة عربية بلا عربية (نقل خاطئ).');
   }
 
+  /* ⑪ تصريح الخصوصية لفايرفوكس (AMO / builtin-data-consent): مطلوب لكل إضافة جديدة. */
+  res.checks++;
+  const geckoConsent = mf.browser_specific_settings && mf.browser_specific_settings.gecko &&
+    mf.browser_specific_settings.gecko.data_collection_permissions;
+  const reqConsent = geckoConsent && geckoConsent.required;
+  const consentOk = Array.isArray(reqConsent) && reqConsent.length > 0 &&
+    reqConsent.every((v) => typeof v === 'string' && v.trim() !== '') &&
+    (!reqConsent.includes('none') || reqConsent.length === 1);
+  if (!consentOk) {
+    res.failures.push('✗ `browser_specific_settings.gecko.data_collection_permissions.required` غائب أو باطل في ' +
+      label + ' — متطلب Mozilla لفايرفوكس.');
+  }
+
   return res;
 }
 

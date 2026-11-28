@@ -492,6 +492,63 @@ pub fn remux_video_with_audio(
     Ok(out_path.to_path_buf())
 }
 
+fn format_concat_list(parts: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for p in parts {
+        let escaped = p
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "'\\''");
+        out.push_str("file '");
+        out.push_str(&escaped);
+        out.push_str("'\n");
+    }
+    out
+}
+
+/// Concatenate same-codec audio parts seamlessly (`ffmpeg -f concat -safe 0 -c copy`).
+pub fn concat_audio_files(
+    parts: &[PathBuf],
+    out_path: &Path,
+    work_dir: &Path,
+) -> Result<PathBuf, MediaError> {
+    if parts.is_empty() {
+        return Err(MediaError::InvalidOutput(
+            "قائمة المقاطع للدمج فارغة".into(),
+        ));
+    }
+    let ffmpeg = resolve_tool("ffmpeg")?;
+    std::fs::create_dir_all(work_dir).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let list_path = work_dir.join(format!("concat_{}_{nanos:x}.txt", std::process::id()));
+    std::fs::write(&list_path, format_concat_list(parts))
+        .map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
+    let list_str = list_path.to_string_lossy().into_owned();
+    let out_str = out_path.to_string_lossy().into_owned();
+    let res = run_ffmpeg(
+        &ffmpeg,
+        &[
+            "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", &list_str, "-c", "copy",
+            &out_str,
+        ],
+    );
+    let _ = std::fs::remove_file(&list_path);
+    res?;
+    if !out_path.is_file() {
+        return Err(MediaError::InvalidOutput(format!(
+            "لم يُنتج ffmpeg ملفًا مدمجًا: {}",
+            out_path.display()
+        )));
+    }
+    Ok(out_path.to_path_buf())
+}
+
 /// تشغيل ffmpeg **قابل للقتل**، وسلوك الخطأ محفوظ حرفاً: عند الخروج ≠0 تُقرأ
 /// `stderr` وتُعاد **آخر أسطرها** (`media.rs` القديم:449-454) — لم يُفقد شيء.
 fn run_ffmpeg(ffmpeg: &Path, args: &[&str]) -> Result<(), MediaError> {

@@ -7,7 +7,8 @@
  *     localStorage وإدارة رمز الاقتران)
  *   - المتصفح: wireBridge() وBridgeExt/renderBridgeExt()/refreshBridgeExt()
  *   - التشغيل مع ويندوز: refreshAutostart/applyAutostart/wireAutostart/
- *     askAutostartOnce وautostartTrap (ومُحرِّره)
+ *     enableAutostartOnce (طلب المالك 2026-11-24/١١ — تفعيل صامت مرة واحدة
+ *     لا نافذة سؤال؛ النافذة وأسلاكها حُذفت)
  * لم يتغيّر أي معرّف DOM (#ext-*، #tg-*، #bridge-*، #setting-autostart،
  * #autostart-overlay/-yes/-no) ولا أي أمر (`get_settings`، `set_settings`،
  * `autostart_status`، `set_autostart`، `bridge_status`، `tg_*`، `push_log`)
@@ -16,6 +17,7 @@
  */
 
 import { listen } from '@tauri-apps/api/event';
+import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { currentLang, errText, t } from './i18n';
 import { pushSettings, setAutostartAsked, setTelegramApiHash, setTelegramToken } from './settings';
@@ -397,6 +399,12 @@ export function wireTelegram(): void {
   bindText('hl.tg_owner', owner);
   bindText('hl.tg_local', localUrl);
   bindText('hl.tg_api_id', apiId);
+  // ج2: بعد رفض حوار تأكيد العنوان الخارجي يعيد settings.ts التخزين إلى آخر
+  // قيمة مؤكَّدة (قد تكون فارغة) — والحقل هنا يعكس المحفوظ فعلاً فلا يعرض
+  // عنواناً رُفض حفظه (المعروض = المُرسَل = المُنفَّذ).
+  window.addEventListener('hl:tg-local-restored', () => {
+    if (localUrl) localUrl.value = localStorage.getItem('hl.tg_local') || '';
+  });
 
   audioOnly?.addEventListener('change', () => {
     localStorage.setItem('hl.tg_audio', audioOnly.checked ? '1' : '0');
@@ -664,6 +672,9 @@ export function wireBridge(): void {
       localStorage.setItem('hl.bridge', on ? '1' : '0');
       if (cb) cb.checked = on;
       pushSettings();
+      // ١-ج: الحالة لا تتحدّث عند تبديل المفتاح بلا هذا النداء —
+      // `renderBridgeExt` كان يُترك على قراءة قديمة حتى الإقلاع التالي.
+      await refreshBridgeExt();
     } catch (e) {
       // Revert the checkbox to backend truth — never display a lie.
       try {
@@ -672,10 +683,25 @@ export function wireBridge(): void {
       } catch { /* dev builds — leave as-is */ }
       showToast(`✗ ${errText(e).slice(0, 120)}`);
       invoke('push_log', { level: 'error', message: `bridge toggle failed: ${e}` });
+      // حتى عند الفشل: اعرض الحالة الحقيقية بعد محاولة التراجع.
+      await refreshBridgeExt();
     }
   }
 
   cb?.addEventListener('change', () => void applyBridge(!!cb.checked));
+
+  // د1 (0.3.0): زرّ «صفحة إضافة المتصفح» (#bridge-ext-link) يعيش في تبويب
+  // التكامل، والتفويض الوحيد لـ[data-open-url] كان على #about-body ⇒ نقرة
+  // صامتة في اللحظة التي يظهر فيها الزرّ (لا إضافة متصلة بعد). التفويض نفسه
+  // على حاوية التكامل: أي [data-open-url] داخل هذا التبويب يفتح بالمفتاح
+  // الخارجي — data-open-url فقط، لا href خام (href يقود WebView نفسه بعيداً).
+  document
+    .querySelector<HTMLElement>('.settings-tab-panel[data-tab="bridge"]')
+    ?.addEventListener('click', (e) => {
+      const el = (e.target as HTMLElement).closest?.('[data-open-url]') as HTMLElement | null;
+      const url = el?.getAttribute('data-open-url');
+      if (url) void openUrl(url).catch((err) => console.error('openUrl failed', err));
+    });
 
   // Init: backend ground truth wins over any stale cache — status known at
   // a glance and reconciled into settings so it survives restarts truthfully.
@@ -690,6 +716,12 @@ export function wireBridge(): void {
       }
     } catch { /* dev/portable builds — leave unchecked */ }
   })();
+  // بلاغ المالك 2026-11-24 («الجسر موقوف» رغم عمل الإضافة): `index.html` يشحن
+  // نصاً ساكناً في `#bridge-ext-status`، والصفّ كان لا يُقرأ من الخلف إلّا عند
+  // تبديل المفتاح أو صدى إعدادات يغيّر `bridge_enabled` — ففتحُ الإعدادات بلا
+  // واحد منهما يعرض النصّ الساكن كأنه حقيقة. المصدر الوحيد للحقيقة هو
+  // `bridge_status` (المانيفست + السجلّ)، فيُقرأ هنا عند التهيئة أيضاً.
+  void refreshBridgeExt();
   void listen<{ name: string; ok: boolean; seconds?: number; error?: string; code?: string }>('bridge-done', (ev) => {
     const p = ev.payload;
     showToast(p.ok
@@ -726,34 +758,69 @@ export function wireBridge(): void {
 /* ── هل إضافة المتصفح موجودة؟ ─────────────────────────────────────────────
    تطبيق مكتبي لا يستطيع تعداد إضافات المتصفح، لكن مضيف Native Messaging
    يسجّل أصل كل إضافة تتصل به (كروم وفايرفوكس يمرّران الأصل كوسيط أول).
-   سجلّ حديث ⇒ الإضافة موجودة؛ لا سجلّ أو سجلّ قديم ⇒ «لا نعرف»، فنعرض رابط
-   صفحة الإضافة بدل أن نترك المستخدم يخمّن. لا يُستنتج الغياب من سجلّ قديم
-   أبداً: إضافة أُزيلت تترك آخر اتصالها خلفها. */
-type BridgeExt = { extension_seen: boolean; extension_days_ago: number | null };
+   **١-ب (2026-10-05) — الحالة تعرض الحقيقة**:
+   - `enabled=false` ⇒ **«الجسر موقوف»** ويُخفى `#bridge-ext-link` (المفتاح
+     معطَّل ولا يجوز ادّعاء اتصال).
+   - `extension_now` (**دقائق** لا شهر) ⇒ «✓ الإضافة متصلة الآن».
+   - `extension_seen` (وجود في السجلّ) ⇒ «آخر اتصال قبل …» **بلا** ادّعاء
+     «الآن» — والقاعدة الموثّقة باقية: لا يُستنتج الغياب من سجلّ قديم.
+   - غياب ⇒ «لم يتصل بعد» + الرابط.
+   لا يبقى `#bridge-ext-status` **فارغاً أبداً** (١-د: الفقرة الفارغة لا
+   تنتج صفاً فيبدو القسم متقلّصاً). */
+type BridgeExt = {
+  enabled: boolean;
+  extension_now: boolean;
+  extension_seen: boolean;
+  extension_minutes_ago: number | null;
+  extension_days_ago: number | null;
+};
 
-function renderBridgeExt(info: BridgeExt | null): void {
+function agoLabel(minutes: number | null, days: number | null, lang: string): string {
+  const m = minutes ?? 0;
+  const d = days ?? 0;
+  if (m < 60) return lang === 'ar' ? `قبل ${m} دقيقة` : `${m} minute(s) ago`;
+  if (d < 1) {
+    const hrs = Math.floor(m / 60);
+    return lang === 'ar' ? `قبل ${hrs} ساعة` : `${hrs} hour(s) ago`;
+  }
+  return lang === 'ar' ? `قبل ${d} يوم` : `${d} day(s) ago`;
+}
+
+/** تُصدَّر للاختبار (١-ب): العرض وحده — التسجيل (`host_seen`) بلا مساس. */
+export function renderBridgeExt(info: BridgeExt | null): void {
   const status = document.getElementById('bridge-ext-status');
   const link = document.getElementById('bridge-ext-link');
+  const lang = currentLang();
+  // المفتاح معطَّل أو الحالة مجهولة ⇒ «الجسر موقوف» — لا ادّعاء اتصال.
+  const bridgeOff = !info || !info.enabled;
   if (status) {
-    if (!info) {
-      status.textContent = '';
-    } else if (info.extension_seen) {
-      const d = info.extension_days_ago ?? 0;
-      status.textContent = currentLang() === 'ar'
-        ? (d <= 0 ? '✓ الإضافة متصلة الآن' : `✓ الإضافة متصلة — آخر اتصال قبل ${d} يوم`)
-        : (d <= 0 ? '✓ Extension connected now' : `✓ Extension connected — last call ${d} day(s) ago`);
+    if (bridgeOff) {
+      status.textContent = lang === 'ar' ? 'الجسر موقوف' : 'Bridge is off';
+      status.className = 'font-label-sm text-label-sm text-on-surface-variant leading-relaxed px-unit';
+    } else if (info.extension_now) {
+      status.textContent = lang === 'ar' ? '✓ الإضافة متصلة الآن' : '✓ Extension connected now';
       status.className = 'font-label-sm text-label-sm text-tertiary leading-relaxed px-unit';
+    } else if (info.extension_seen) {
+      const when = agoLabel(info.extension_minutes_ago, info.extension_days_ago, lang);
+      status.textContent = lang === 'ar'
+        ? `آخر اتصال مع الإضافة ${when}`
+        : `Last extension contact ${when}`;
+      status.className = 'font-label-sm text-label-sm text-on-surface-variant leading-relaxed px-unit';
     } else {
-      status.textContent = currentLang() === 'ar'
+      status.textContent = lang === 'ar'
         ? 'لم يتصل أي متصفح بعد. إن لم تكن الإضافة مثبَّتة فثبّتها من هنا:'
         : 'No browser has called yet. If the extension is not installed, get it here:';
       status.className = 'font-label-sm text-label-sm text-on-surface-variant leading-relaxed px-unit';
     }
   }
   if (link) {
-    const show = !info || !info.extension_seen;
-    link.classList.toggle('hidden', !show);
-    link.classList.toggle('flex', show);
+    // الرابط: مسار التثبيت/إعادة الربط. **يُخفى عند enabled=false** (١-ب)
+    // وعند الاتصال الفوري (لا حاجة للتثبيت). وعند «آخر اتصال قديم» يظهر —
+    // فالقاعدة «لا يُستنتج الغياب من سجلّ قديم» تمنع إخفائه كأن الإضافة
+    // اختفت؛ والمستخدم يحتاج مسار إعادة الربط.
+    const showLink = !bridgeOff && !info!.extension_now;
+    link.classList.toggle('hidden', !showLink);
+    link.classList.toggle('flex', showLink);
   }
 }
 
@@ -769,7 +836,11 @@ export async function refreshBridgeExt(): Promise<void> {
 /* ── التشغيل مع بدء تشغيل ويندوز ───────────────────────────────────────────
    المصدر الوحيد للحقيقة هو الريجستري (لا حقل مقابل في الإعدادات)، فنقرأ
    الحالة منه بعد كل تغيير بدل أن نفترض أن الكتابة نجحت. والغرض من الخيار
-   بقاء الخلفية — البوت وتكامل المتصفح — لا فتح نافذة عند الإقلاع. */
+   بقاء الخلفية — البوت وتكامل المتصفح — لا فتح نافذة عند الإقلاع.
+   **طلب المالك 2026-11-24/١١**: الخيار **مفعَّل تلقائياً** بلا نافذة سؤال —
+   التثبيت يكتب مفتاح Run بنفسه (NSIS_HOOK_POSTINSTALL) وبقية الإقلاعات
+   تُفعَّل هنا صامتةً (enableAutostartOnce)، وقرارُ المستخدم اللاحق يُحترم
+   (العلم يمنع العودة فوقه). النافذة السؤالية حُذفت بأسلاكها. */
 export async function refreshAutostart(): Promise<void> {
   const cb = document.getElementById('setting-autostart') as HTMLInputElement | null;
   if (!cb) return;
@@ -795,43 +866,18 @@ async function applyAutostart(on: boolean): Promise<void> {
   }
 }
 
-/** Release handle for the autostart dialog's focus trap; the dialog can be opened
- *  from wireAutostart's own buttons or by askAutostartOnce at startup. */
-let autostartTrap: (() => void) | null = null;
-export function releaseAutostartTrap(): void {
-  autostartTrap?.();
-  autostartTrap = null;
+/** نقية (مُختبرة): هل يلزم التفعيل الصامت؟ لم يُسأل صاحبُه والخيار مطفأ. */
+export function autostartEnableNeeded(asked: boolean, alreadyOn: boolean): boolean {
+  return !asked && !alreadyOn;
+}
+
+/** التفعيل الصامت مرة واحدة (بدل نافذة السؤال المحذوفة). */
+export function enableAutostartOnce(asked: boolean, alreadyOn: boolean): void {
+  if (!autostartEnableNeeded(asked, alreadyOn)) return;
+  void applyAutostart(true);
 }
 
 export function wireAutostart(): void {
   const cb = document.getElementById('setting-autostart') as HTMLInputElement | null;
   cb?.addEventListener('change', () => { void applyAutostart(!!cb.checked); });
-
-  const overlay = document.getElementById('autostart-overlay');
-  const closeAsk = async (enable: boolean | null): Promise<void> => {
-    overlay?.classList.add('hidden');
-    releaseAutostartTrap();
-    if (enable !== null) await applyAutostart(enable);
-    try {
-      // set_settings reads `value` (lib.rs), not `patch` — and Settings is
-      // #[serde(default)], so a partial object would reset every other field:
-      // read-modify-write the full object instead (same pattern as pushSettings).
-      const cur: any = await invoke('get_settings');
-      await invoke('set_settings', { value: { ...cur, autostart_asked: true } });
-      setAutostartAsked(true); // 1.10: the backend now holds true — mirror it.
-    } catch { /* ignore */ }
-  };
-  document.getElementById('autostart-yes')?.addEventListener('click', () => { void closeAsk(true); });
-  document.getElementById('autostart-no')?.addEventListener('click', () => { void closeAsk(false); });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && overlay && !overlay.classList.contains('hidden')) void closeAsk(null);
-  });
-}
-
-/** يُسأل مرة واحدة فقط: إن لم يُسأل بعد ولم يكن الخيار مفعّلاً. */
-export function askAutostartOnce(asked: boolean, alreadyOn: boolean): void {
-  const overlay = document.getElementById('autostart-overlay');
-  if (!overlay || asked || alreadyOn) return;
-  overlay.classList.remove('hidden');
-  if (autostartTrap === null) autostartTrap = trapFocus(overlay);
 }

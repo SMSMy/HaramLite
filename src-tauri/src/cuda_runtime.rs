@@ -176,10 +176,37 @@ pub(crate) fn asset_name_ok(name: &str) -> bool {
 // `CUDA_FILE_SHA256`، و`download_verified` يقارن بها مباشرة، فتلك الدالة
 // صارت بلا مستخدم — وحُذفت بدل كتم التحذير عنها.
 
-/// مجلد التثبيت: `<مجلد التنفيذي>\bin` (بجوار ffmpeg/ffprobe).
-fn bin_dir() -> PathBuf {
+/// مجلد الأصول بجانب التنفيذي (`<مجلد التنفيذي>\bin`) — قد يكون محميّاً
+/// بالصلاحيات في تثبيت `perMachine` (`C:\Program Files\HaramLite\bin`)؛ يُقرأ
+/// احتياطاً في النسخ المحمولة فقط **ولا يُكتَب إليه إطلاقاً**.
+fn exe_bin_dir() -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     exe.parent().map(|p| p.join("bin")).unwrap_or_default()
+}
+
+/// مجلد تنزيل وتشغيل CUDA القابل للكتابة دوماً في بيانات المستخدم:
+/// `%LOCALAPPDATA%\com.harammute.haramlite\cuda\bin` (أو `$HARAMLITE_DATA_DIR\cuda\bin`).
+pub(crate) fn user_cuda_dir() -> PathBuf {
+    crate::paths::data_dir().join("cuda").join("bin")
+}
+
+/// يختار مجلد CUDA الفعّال بنقاء:
+/// 1) مجلد بيانات المستخدم إن كان كاملاً (الأولوية للتنزيل الذاتي الآمن).
+/// 2) مجلد `bin/` بجانب التنفيذي إن كان كاملاً (قراءة فقط للنسخ المحمولة).
+/// 3) مجلد بيانات المستخدم وإلا — فالتشخيص والتنزيل يقصدانه لا المجلد المحمي.
+pub(crate) fn resolve_cuda_dir_in(user_dir: &Path, exe_bin: &Path) -> PathBuf {
+    if dir_has_runtime(user_dir) {
+        user_dir.to_path_buf()
+    } else if dir_has_runtime(exe_bin) {
+        exe_bin.to_path_buf()
+    } else {
+        user_dir.to_path_buf()
+    }
+}
+
+/// مجلد CUDA الفعّال على هذا التشغيل.
+pub(crate) fn active_cuda_dir() -> PathBuf {
+    resolve_cuda_dir_in(&user_cuda_dir(), &exe_bin_dir())
 }
 
 /// كل الملفات موجودة في مجلد معين → جلسة CUDA تستطيع تحميلها.
@@ -187,35 +214,28 @@ pub(crate) fn dir_has_runtime(dir: &Path) -> bool {
     runtime_gap_in(dir) == RuntimeGap::Usable
 }
 
-/// مثبت بالقياس: جسر مزود ORT لا يبحث في `bin/` (لا SetDllDirectory ولا
-/// PATH) — يحمّل مكتبتيه من مجلد التنفيذي فقط. النسخ هنا للتحميل، والفحص
-/// والتنزيل يبقيان على `bin/` وحده (مصدر واحد للحقيقة).
+/// مكتبتا جسر مزوّد ORT: يطلب ORT تحميلهما بالمسار المطلق `<exe_dir>\<name>`،
+/// لذا يوجّههما `with_provider_bridge` مؤقتاً إلى `active_cuda_dir()` عند غيابهما
+/// عن مجلد التنفيذي — دون أي كتابة إلى مجلد التنفيذي.
 pub const BRIDGE_DLLS: &[&str] = &[
     "onnxruntime_providers_shared.dll",
     "onnxruntime_providers_cuda.dll",
 ];
 
-/// شفاء إقلاعي: إن وُجدت مكتبتا الجسر في `bin/` وغابتا عن مجلد التنفيذي
-/// انسخهما (الحالة الشائعة بعد التنزيل الذاتي). آمن للتكرار ولا يمس ملفات
-/// المستخدم — يعمل على مجلدات تُمرر صراحة ليفحصه الاختبار دون آثار جانبية.
-pub(crate) fn heal_provider_dlls_in(exe_dir: &Path, bin_dir: &Path) -> usize {
-    let mut healed = 0;
-    for name in BRIDGE_DLLS {
-        let dest = exe_dir.join(name);
-        if dest.is_file() {
-            continue;
-        }
-        let src = bin_dir.join(name);
-        if src.is_file() && std::fs::copy(&src, &dest).is_ok() {
-            healed += 1;
-        }
-    }
-    healed
-}
-
 /// الملفات الست عشرة موجودة → جلسة CUDA تستطيع تحميلها.
 pub fn is_available() -> bool {
-    dir_has_runtime(&bin_dir())
+    dir_has_runtime(&active_cuda_dir())
+}
+
+/// مالك 2026-11-24/١٢ — نقية (مُختبرة): هل يلزم التنزيل الذاتي عند الإقلاع؟
+/// الشروط الثلاثة معاً: المستخدم طلب CUDA + كرتٌ موجود (وإلا لا ما يُسرَّع) +
+/// المكتبات ناقصة (وإلا لا ما يُنزَّل). الطلبُ وحده لا يكفي والاكتمالُ يلغيه.
+pub(crate) fn startup_install_needed(
+    cuda_requested: bool,
+    gpu_present: bool,
+    runtime_ready: bool,
+) -> bool {
+    cuda_requested && gpu_present && !runtime_ready
 }
 
 // ─────────────────── حالات CUDA صريحة: كشف نقي + قرار + رسالة ───────────────
@@ -391,7 +411,7 @@ impl CudaDiagnosis {
             // "no card" and "card without a driver" — same fact, same fix. The
             // wording still separates the two so the log is actionable.
             CudaState::NoNvidiaGpu if self.gpu_present => format!(
-                "كرت NVIDIA موجود لكن مكتبات تشغيل CUDA غير مكتملة في مجلد bin ({}) — \
+                "كرت NVIDIA موجود لكن مكتبات تشغيل CUDA غير مكتملة في مجلد بيانات CUDA ({}) — \
                  هذا طلب CUDA بلا مكتبات، وسيُستخدم DirectML ثم CPU الآن",
                 self.gap_detail()
             ),
@@ -400,8 +420,9 @@ impl CudaDiagnosis {
                  لا يمكن تشغيل CUDA، وسيُستخدم DirectML ثم CPU"
             ),
             CudaState::RuntimeIncomplete => format!(
-                "تعريف NVIDIA موجود لكن مكتبات تشغيل CUDA غير مكتملة في مجلد bin: {} — \
-                 فعّل خيار CUDA في الإعدادات لتنزيلها تلقائياً، وسيُستخدم DirectML ثم CPU الآن",
+                "تعريف NVIDIA موجود لكن مكتبات تشغيل CUDA غير مكتملة في مجلد بيانات CUDA: {} — \
+                 الخيار مفعّل والتنزيل الذاتي يبدأ عند الإقلاع لتنزيلها تلقائياً، \
+                 وسيُستخدم DirectML ثم CPU في هذه الجلسة",
                 self.gap_detail()
             ),
         }
@@ -559,7 +580,7 @@ pub(crate) fn current_diagnosis(use_cuda: bool) -> CudaDiagnosis {
 pub(crate) fn current_diagnosis_with(use_cuda: bool, forced: Option<ForcedChain>) -> CudaDiagnosis {
     let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let driver = nvidia_gpu_present_in(Path::new(&sysroot));
-    diagnose_with(use_cuda, driver, runtime_gap_in(&bin_dir()), forced)
+    diagnose_with(use_cuda, driver, runtime_gap_in(&active_cuda_dir()), forced)
 }
 
 /// هل يوجد كرت NVIDIA أصلاً؟ (`nvcuda.dll` يأتي مع تعريف الكرت)
@@ -579,32 +600,129 @@ pub fn nvidia_gpu_present() -> bool {
 mod tests {
     use super::*;
 
-    /// الشفاء الإقلاعي: نسخ من `bin/` لمجلد التنفيذي عند الغياب فقط.
+    /// مالك 2026-11-24/١٢ — باب التنزيل الذاتي عند الإقلاع: الشروط الثلاثة
+    /// معاً حصراً. طلبٌ بلا كرت لا ينزّل (لا ما يُسرَّع)، وطلبٌ مع اكتمال
+    /// لا ينزّل (لا ما يُنزَّل)، والاكتمالُ/الكرت وحدهما لا يفتحان الباب.
     #[test]
-    fn provider_heal_copies_missing_only() {
-        let base = std::env::temp_dir().join(format!("hl_heal_{}", std::process::id()));
+    fn startup_install_needs_request_and_gpu_and_incomplete_runtime() {
+        assert!(startup_install_needed(true, true, false));
+        assert!(
+            !startup_install_needed(false, true, false),
+            "no request ⇒ no download"
+        );
+        assert!(
+            !startup_install_needed(true, false, false),
+            "no gpu ⇒ no download"
+        );
+        assert!(
+            !startup_install_needed(true, true, true),
+            "complete runtime ⇒ no download"
+        );
+        assert!(!startup_install_needed(false, false, false));
+    }
+
+    /// اختيار مجلد CUDA: يفضّل بيانات المستخدم المكتملة، ثم مجلد `bin/` بجانب
+    /// التنفيذي للنسخ المحمولة، وإلا يعيد مجلد بيانات المستخدم القابل للكتابة.
+    #[test]
+    fn resolve_cuda_dir_prefers_user_dir_and_never_picks_incomplete_exe_bin() {
+        let base = std::env::temp_dir().join(format!("hl_cdir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let user_dir = base.join("data").join("cuda").join("bin");
+        let exe_bin = base.join("exe").join("bin");
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::create_dir_all(&exe_bin).unwrap();
+
+        // Both empty → targets writable user_dir (never exe/bin).
+        assert_eq!(resolve_cuda_dir_in(&user_dir, &exe_bin), user_dir);
+
+        // Complete portable exe/bin + incomplete user_dir → reads exe_bin.
+        for f in CUDA_FILES {
+            std::fs::write(exe_bin.join(f), b"dll").unwrap();
+        }
+        assert_eq!(resolve_cuda_dir_in(&user_dir, &exe_bin), exe_bin);
+
+        // Complete user_dir wins over portable exe_bin.
+        for f in CUDA_FILES {
+            std::fs::write(user_dir.join(f), b"user-dll").unwrap();
+        }
+        assert_eq!(resolve_cuda_dir_in(&user_dir, &exe_bin), user_dir);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn user_cuda_dir_targets_data_dir_not_exe_dir() {
+        let _serial = crate::paths::serial_guard();
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let custom = std::env::temp_dir().join(format!("hl_udata_{}", std::process::id()));
+        std::env::set_var("HARAMLITE_DATA_DIR", &custom);
+        assert_eq!(user_cuda_dir(), custom.join("cuda").join("bin"));
+        if let Some(exe_dir) = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            assert!(!user_cuda_dir().starts_with(&exe_dir));
+        }
+    }
+
+    #[test]
+    fn bridge_redirect_targets_cover_missing_exe_bridges_only() {
+        let base = std::env::temp_dir().join(format!("hl_bmap_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let exe_dir = base.join("exe");
-        let bin_dir = base.join("bin");
+        let cuda_dir = base.join("cuda_bin");
         std::fs::create_dir_all(&exe_dir).unwrap();
-        std::fs::create_dir_all(&bin_dir).unwrap();
-        for name in BRIDGE_DLLS {
-            std::fs::write(bin_dir.join(name), b"dll-bytes").unwrap();
+        std::fs::create_dir_all(&cuda_dir).unwrap();
+
+        // Incomplete cuda_dir → no redirects.
+        std::fs::write(cuda_dir.join(BRIDGE_DLLS[0]), b"shared").unwrap();
+        assert!(collect_bridge_redirects(&exe_dir, &cuda_dir).is_empty());
+
+        // Complete cuda_dir + empty exe_dir → redirects both bridge DLLs.
+        for f in CUDA_FILES {
+            std::fs::write(cuda_dir.join(f), b"dll").unwrap();
         }
-        assert_eq!(heal_provider_dlls_in(&exe_dir, &bin_dir), 2);
-        assert_eq!(
-            heal_provider_dlls_in(&exe_dir, &bin_dir),
-            0,
-            "second run is a no-op"
-        );
-        // A real user file at destination must never be overwritten.
-        std::fs::write(exe_dir.join(BRIDGE_DLLS[0]), b"user-bytes").unwrap();
-        assert_eq!(heal_provider_dlls_in(&exe_dir, &bin_dir), 0);
-        assert_eq!(
-            std::fs::read(exe_dir.join(BRIDGE_DLLS[0])).unwrap(),
-            b"user-bytes"
-        );
+        let both = collect_bridge_redirects(&exe_dir, &cuda_dir);
+        assert_eq!(both.len(), 2);
+
+        // If shared DLL already exists in exe_dir, redirect only the missing one.
+        std::fs::write(exe_dir.join(BRIDGE_DLLS[0]), b"present").unwrap();
+        let one = collect_bridge_redirects(&exe_dir, &cuda_dir);
+        assert_eq!(one.len(), 1);
+        assert!(String::from_utf16_lossy(&one[0].0).ends_with("onnxruntime_providers_cuda.dll"));
+
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_win_path_handles_case_slashes_and_verbatim_prefix() {
+        let a = normalize_win_path_lower(
+            r"\\?\C:/Program Files/HaramLite\onnxruntime_providers_shared.dll",
+        );
+        let b = normalize_win_path_lower(
+            r"c:\program files\haramlite\onnxruntime_providers_shared.dll",
+        );
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn is_available_and_diagnosis_see_runtime_in_user_cuda_dir() {
+        let _serial = crate::paths::serial_guard();
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let custom = std::env::temp_dir().join(format!("hl_uavail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&custom);
+        std::env::set_var("HARAMLITE_DATA_DIR", &custom);
+
+        assert!(!is_available());
+        let user_bin = custom.join("cuda").join("bin");
+        std::fs::create_dir_all(&user_bin).unwrap();
+        for f in CUDA_FILES {
+            std::fs::write(user_bin.join(f), b"dll").unwrap();
+        }
+        assert!(is_available());
+        assert_eq!(active_cuda_dir(), user_bin);
+
+        let _ = std::fs::remove_dir_all(&custom);
     }
 
     /// Manifest names: bare filenames only — no traversal, no separators,
@@ -749,6 +867,43 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// **أ3 (0.3.0)**: انقطاعُ القراءة في وسط التدفّق (قارئٌ محقون يكتب بايتات
+    /// ثم يفشل) ⇒ لا بقايا `.download` في المجلد — كان الجزئيّ يبقى لأن `?`
+    /// يتخطّى أي تنظيف يدوي (مسارا القراءة والكتابة)، والتحقق البصمي وحده
+    /// كان ينظّف.
+    #[test]
+    fn a_mid_stream_read_failure_leaves_no_download_tmp() {
+        struct MidFail {
+            gave: bool,
+        }
+        impl std::io::Read for MidFail {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.gave {
+                    self.gave = true;
+                    buf[..8].copy_from_slice(&[0xABu8; 8]);
+                    return Ok(8);
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected",
+                ))
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hl_cuda_dl2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("cudart64_12.dll");
+        let tmp = dest.with_extension("download");
+
+        let err = write_verified(MidFail { gave: false }, &tmp, &dest, 0, "00", &|_| {})
+            .expect_err("القارئ المحقون يجب أن يفشل");
+        assert!(err.contains("انقطع التنزيل"), "الرسالة الأصلية باقية: {err}");
+        assert!(!tmp.exists(), "لا بقايا .download بعد انقطاع القراءة");
+        assert!(!dest.exists(), "ولا ترقية لملفٍ لم يكتمل");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 /// الشرط 2 — حل مسار القراءة: يُستدعى أول سطر في `run()` و`cli_entry()`
@@ -775,38 +930,323 @@ pub(crate) fn sweep_provider_stubs_in(dir: &Path) {
     }
 }
 
-pub fn ensure_dll_path() {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
-            sweep_provider_stubs_in(exe_dir);
-            // Silent by necessity: logging isn't initialized yet at this point.
-            let _ = heal_provider_dlls_in(exe_dir, &bin_dir());
-        }
-    }
-    let dir = bin_dir();
-    let dir_s = dir.to_string_lossy().into_owned();
+/// الشرط 2 — يحدّث مسار البحث عن المكتبات على العملية عبر `SetDllDirectoryW`
+/// وحده (آمن مع الخيوط، مناسباً للاختبارات والمسارات المعمّمة).
+pub(crate) fn apply_dll_dir(dir: &Path) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW;
+        let dir_s = dir.to_string_lossy();
         let wide: Vec<u16> = dir_s.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe {
             let _ = SetDllDirectoryW(wide.as_ptr());
         }
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = dir;
+}
+
+/// يحقن `SetDllDirectoryW` ويُسبق `PATH` بمجلد CUDA الفعّال (بدون مسّ مجلد التنفيذي).
+fn apply_dll_path_for(dir: &Path) {
+    apply_dll_dir(dir);
+    let dir_s = dir.to_string_lossy().into_owned();
+    if dir_s.is_empty() {
+        return;
+    }
     if let Ok(path) = std::env::var("PATH") {
         if !path.split(';').any(|p| p.eq_ignore_ascii_case(&dir_s)) {
-            // Safe in production: called at process startup, before `run()` or
-            // `cli_entry()` lets any other thread exist. In a TEST build the
-            // harness already has threads reading the environment, so the
-            // write takes the crate-wide env lock (paths.rs) — the same lock
-            // every other env-writing test holds. Both callers today are
-            // production entrypoints (`run`, `cli_entry`), so this is a
-            // guard for a reachability that does not exist yet rather than a
-            // fix for a live race.
             #[cfg(test)]
             let _serial = crate::paths::serial_guard();
             std::env::set_var("PATH", format!("{dir_s};{path}"));
         }
+    }
+}
+
+pub fn ensure_dll_path() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            sweep_provider_stubs_in(exe_dir);
+        }
+    }
+    let user_dir = user_cuda_dir();
+    sweep_provider_stubs_in(&user_dir);
+    apply_dll_path_for(&active_cuda_dir());
+}
+
+fn wide_to_lower_norm(slice: &[u16]) -> Vec<u16> {
+    let mut out: Vec<u16> = slice
+        .iter()
+        .map(|&ch| {
+            let c = if ch == b'/' as u16 { b'\\' as u16 } else { ch };
+            if (b'A' as u16..=b'Z' as u16).contains(&c) {
+                c + 32
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Strip Windows verbatim prefix `\\?\` when present so both canonical forms match.
+    const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    if out.starts_with(&VERBATIM) {
+        out.drain(..4);
+    }
+    out
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn normalize_win_path_lower(s: &str) -> Vec<u16> {
+    let utf16: Vec<u16> = s.encode_utf16().collect();
+    wide_to_lower_norm(&utf16)
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn collect_bridge_redirects(exe_dir: &Path, cuda_dir: &Path) -> Vec<(Vec<u16>, Vec<u16>)> {
+    if !dir_has_runtime(cuda_dir) {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    for dll in BRIDGE_DLLS {
+        let exe_dll = exe_dir.join(dll);
+        let dst_dll = cuda_dir.join(dll);
+        if !exe_dll.is_file() && dst_dll.is_file() {
+            if let (Some(from_s), Some(to_s)) = (exe_dll.to_str(), dst_dll.to_str()) {
+                let from_w = normalize_win_path_lower(from_s);
+                let to_w: Vec<u16> = to_s.encode_utf16().chain(std::iter::once(0)).collect();
+                pairs.push((from_w, to_w));
+            }
+        }
+    }
+    pairs
+}
+
+#[cfg(target_os = "windows")]
+mod provider_bridge_iat {
+    use super::*;
+    use std::ffi::{c_void, CStr};
+    use std::ptr;
+    use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+    use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_READWRITE};
+
+    type LoadLibraryExWFn = unsafe extern "system" fn(*const u16, *mut c_void, u32) -> *mut c_void;
+
+    struct RedirectTable {
+        pairs: Vec<(Vec<u16>, Vec<u16>)>,
+    }
+
+    static BRIDGE_MUTEX: Mutex<()> = Mutex::new(());
+    static ORIG_LOAD_LIBRARY_EX_W: AtomicUsize = AtomicUsize::new(0);
+    static REDIRECT_CTX: AtomicPtr<RedirectTable> = AtomicPtr::new(ptr::null_mut());
+
+    fn current_module_dir() -> Option<PathBuf> {
+        let mut buf = vec![0u16; 32768];
+        let len =
+            unsafe { GetModuleFileNameW(ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32) };
+        if len == 0 || len as usize >= buf.len() {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&buf[..len as usize]);
+        PathBuf::from(s).parent().map(Path::to_path_buf)
+    }
+
+    unsafe extern "system" fn hooked_load_library_ex_w(
+        lp_lib_file_name: *const u16,
+        h_file: *mut c_void,
+        dw_flags: u32,
+    ) -> *mut c_void {
+        let orig_addr = ORIG_LOAD_LIBRARY_EX_W.load(Ordering::Acquire);
+        let orig: LoadLibraryExWFn = std::mem::transmute(orig_addr);
+
+        let ctx_ptr = REDIRECT_CTX.load(Ordering::Acquire);
+        if !ctx_ptr.is_null() && !lp_lib_file_name.is_null() {
+            let mut len = 0usize;
+            while len < 32768 && *lp_lib_file_name.add(len) != 0 {
+                len += 1;
+            }
+            let req = wide_to_lower_norm(std::slice::from_raw_parts(lp_lib_file_name, len));
+            let ctx = &*ctx_ptr;
+            for (from_lower, to_nul) in &ctx.pairs {
+                if req == *from_lower {
+                    return orig(to_nul.as_ptr(), h_file, dw_flags);
+                }
+            }
+        }
+        orig(lp_lib_file_name, h_file, dw_flags)
+    }
+
+    unsafe fn find_load_library_ex_w_iat_slots() -> Vec<*mut usize> {
+        let mut slots = Vec::new();
+        let base = GetModuleHandleW(ptr::null()) as usize;
+        if base == 0 {
+            return slots;
+        }
+        if *(base as *const u16) != 0x5A4D {
+            return slots;
+        }
+        let e_lfanew = *((base + 0x3C) as *const u32) as usize;
+        if *((base + e_lfanew) as *const u32) != 0x0000_4550 {
+            return slots;
+        }
+        let opt = base + e_lfanew + 24;
+        if *(opt as *const u16) != 0x020B {
+            return slots;
+        }
+        let import_rva = *((opt + 120) as *const u32) as usize;
+        if import_rva == 0 {
+            return slots;
+        }
+        let mut desc = base + import_rva;
+        loop {
+            let orig_first_thunk = *(desc as *const u32) as usize;
+            let name_rva = *((desc + 12) as *const u32) as usize;
+            let first_thunk = *((desc + 16) as *const u32) as usize;
+            if name_rva == 0 && first_thunk == 0 {
+                break;
+            }
+            let dll_name = CStr::from_ptr((base + name_rva) as *const i8)
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if dll_name == "kernel32.dll" || dll_name.starts_with("api-ms-win-core-libraryloader-")
+            {
+                let ilt_rva = if orig_first_thunk != 0 {
+                    orig_first_thunk
+                } else {
+                    first_thunk
+                };
+                let mut idx = 0usize;
+                loop {
+                    let ilt_val = *((base + ilt_rva + idx * 8) as *const u64);
+                    let iat_slot = (base + first_thunk + idx * 8) as *mut usize;
+                    if ilt_val == 0 || *iat_slot == 0 {
+                        break;
+                    }
+                    if (ilt_val & (1u64 << 63)) == 0 {
+                        let hint_name = (base + (ilt_val as usize) + 2) as *const i8;
+                        if CStr::from_ptr(hint_name).to_bytes() == b"LoadLibraryExW" {
+                            slots.push(iat_slot);
+                        }
+                    }
+                    idx += 1;
+                }
+            }
+            desc += 20;
+        }
+        slots
+    }
+
+    struct BridgeGuard {
+        saved: Vec<(*mut usize, usize)>,
+        ctx_ptr: *mut RedirectTable,
+    }
+
+    impl Drop for BridgeGuard {
+        fn drop(&mut self) {
+            for &(slot, orig) in &self.saved {
+                unsafe {
+                    let mut old = 0u32;
+                    if VirtualProtect(
+                        slot.cast(),
+                        std::mem::size_of::<usize>(),
+                        PAGE_READWRITE,
+                        &mut old,
+                    ) != 0
+                    {
+                        ptr::write_volatile(slot, orig);
+                        let mut dummy = 0u32;
+                        let _ = VirtualProtect(
+                            slot.cast(),
+                            std::mem::size_of::<usize>(),
+                            old,
+                            &mut dummy,
+                        );
+                    }
+                }
+            }
+            REDIRECT_CTX.store(ptr::null_mut(), Ordering::Release);
+            if !self.ctx_ptr.is_null() {
+                unsafe {
+                    drop(Box::from_raw(self.ctx_ptr));
+                }
+            }
+        }
+    }
+
+    pub fn with_redirect<T>(cuda_dir: &Path, f: impl FnOnce() -> T) -> T {
+        let _lock = BRIDGE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(exe_dir) = current_module_dir() else {
+            return f();
+        };
+        let pairs = collect_bridge_redirects(&exe_dir, cuda_dir);
+        if pairs.is_empty() {
+            return f();
+        }
+        let slots = unsafe { find_load_library_ex_w_iat_slots() };
+        if slots.is_empty() {
+            tracing::warn!(
+                target: "cuda_runtime",
+                "لم يُعثر على مقبس LoadLibraryExW في جدول الاستيراد لتوجيه جسر CUDA نحو {}",
+                cuda_dir.display()
+            );
+            return f();
+        }
+        let ctx_ptr = Box::into_raw(Box::new(RedirectTable { pairs }));
+        REDIRECT_CTX.store(ctx_ptr, Ordering::Release);
+        let hook_addr = hooked_load_library_ex_w as *const () as usize;
+        let mut saved = Vec::new();
+        for slot in slots {
+            unsafe {
+                let orig = ptr::read_volatile(slot);
+                if orig != hook_addr {
+                    let _ = ORIG_LOAD_LIBRARY_EX_W.compare_exchange(
+                        0,
+                        orig,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                    let mut old = 0u32;
+                    if VirtualProtect(
+                        slot.cast(),
+                        std::mem::size_of::<usize>(),
+                        PAGE_READWRITE,
+                        &mut old,
+                    ) != 0
+                    {
+                        ptr::write_volatile(slot, hook_addr);
+                        let mut dummy = 0u32;
+                        let _ = VirtualProtect(
+                            slot.cast(),
+                            std::mem::size_of::<usize>(),
+                            old,
+                            &mut dummy,
+                        );
+                        saved.push((slot, orig));
+                    } else {
+                        tracing::warn!(
+                            target: "cuda_runtime",
+                            "فشل VirtualProtect عند فتح جدول استيراد LoadLibraryExW لتوجيه جسر CUDA"
+                        );
+                    }
+                }
+            }
+        }
+        let _guard = BridgeGuard { saved, ctx_ptr };
+        f()
+    }
+}
+
+/// يشغّل بناء جلسة CUDA تحت توجيه جسر ORT نحو `active_cuda_dir()` عند غياب
+/// مكتبتَي الجسر عن مجلد التنفيذي — بدون لمس مجلد التنفيذي أو الكتابة فيه.
+pub(crate) fn with_provider_bridge<T>(f: impl FnOnce() -> T) -> T {
+    let dir = active_cuda_dir();
+    apply_dll_dir(&dir);
+    #[cfg(target_os = "windows")]
+    {
+        provider_bridge_iat::with_redirect(&dir, f)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        f()
     }
 }
 
@@ -829,7 +1269,7 @@ pub fn install(progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         name: String,
     }
 
-    let dir = bin_dir();
+    let dir = user_cuda_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
     // 1) المنفست (يولّده CI مع الملفات) — **للأسماء والروابط فقط**.
@@ -887,6 +1327,7 @@ pub fn install(progress: &dyn Fn(&str, f32)) -> Result<(), String> {
             &|p| progress(&entry.name, base + p * span),
         )?;
     }
+    apply_dll_path_for(&dir);
     progress("done", 1.0);
     Ok(())
 }
@@ -943,6 +1384,11 @@ fn write_verified(
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
+    // **أ3 (0.3.0)**: الجزئيّ `<dest>.download` متتبَّع بحرس `ScratchGuard`
+    // فحذفُه على **كل** مسار خطأ — انقطاعُ القراءة وفشلُ الكتابة وفشلُ الترقية
+    // كانت تتركه (`?` يتخطّى أي تنظيف يدوي، والتحقق البصمي وحده كان ينظّف) —
+    // والنجاح أعاد التسمية فالإفلات يجد المفقود ولا يتجاوب.
+    let _scratch = crate::scratch::ScratchGuard::new(tmp);
     let mut file = std::fs::File::create(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let mut hasher = Sha256::new();
     let mut gotten: u64 = 0;

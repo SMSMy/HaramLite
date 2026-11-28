@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use notify::Watcher;
+// (استيراد notify::Watcher لم يعد لازماً بعد ب2: نداءات `watch` كلها الآن
+// على كائنات دور `dyn Watcher`.)
 
 use crate::pipeline::{Mode, OutFormat, OutKind};
 use crate::settings::Settings;
@@ -32,6 +33,41 @@ struct WatchHandle {
     cancel_file: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<()>>,
     fingerprint: String,
+    /// **ب2 — تعليم الحالة**: هل نجا تثبيت مراقب نظام الملفات؟ فشلٌ فيه لا
+    /// يقتل الخدمة (المسح الدوري يغطي) لكن الطريق السريع (الأحداث الفورية)
+    /// ساقط، و`apply_settings` يقرأ العلم ليعيد الإنشاء ويستعيده.
+    watcher_ok: Arc<AtomicBool>,
+}
+
+impl WatchHandle {
+    fn watcher_ok(&self) -> bool {
+        self.watcher_ok.load(Ordering::SeqCst)
+    }
+}
+
+/// **ب2 — قرار إعادة إنشاء الخدمة، نقية للاختبار**: الإعدادات لم تتغير
+/// والمراقب حيّ ⇒ لا شيء؛ **الإعدادات كما هي والمراقب فاشل ⇒ إعادة إنشاء**
+/// (المجلد ربما توافر متأخراً — درج شبكة لم يُركَّب عند الإقلاع ففشل
+/// التسجيل، ثم ظهر) فتُستعاد المراقبة الفورية بدل خدمةٍ تعيش بالمسح وحده.
+fn should_restart_service(fp_matches: bool, watcher_ok: bool) -> bool {
+    !(fp_matches && watcher_ok)
+}
+
+/// **ب4 — إيقاف مقبض قائم بلا انتظار**: العلم مضبوط فوراً، والخيط القديم
+/// يخرج عند أول بوّابة إيقاف في حلقة المراقبة (وبمهمّته الجارية عبر علم
+/// التقدّم)، والانضمام يجري في **خيط منظّف جانبي** يعيد `JoinHandle` له
+/// (للاختبار) — كان `join()` المباشر يمسك المستدعي مدة مهمّة DSP كاملة.
+/// يجمع المورد بلا امساك، ويعيد خيط المنظّف (إن وُجد).
+fn stop_handle_without_blocking(h: &mut WatchHandle) -> Option<std::thread::JoinHandle<()>> {
+    h.stop.store(true, Ordering::SeqCst);
+    h.join.take().and_then(|j| {
+        std::thread::Builder::new()
+            .name("watch-join".into())
+            .spawn(move || {
+                let _ = j.join();
+            })
+            .ok()
+    })
 }
 
 /// The one way to reach the watch handle.
@@ -85,10 +121,10 @@ fn save_done_keys_at(path: &Path, fp: &str, keys: &HashSet<String>) {
         keys: keys.clone(),
     };
     if let Ok(bytes) = serde_json::to_vec(&d) {
-        let tmp = path.with_extension("tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, path);
-        }
+        // ب7: عبر المساعد الموحّد (tmp فريد + sync_all + rename) — كانت
+        // tmp+rename يدويّة بنفس البروتوكول، والمراقب لا يرى غير الوسائط
+        // أصلاً فلا يفرّق اسم المؤقت.
+        let _ = crate::atomic::write_atomic(path, &bytes, "json");
     }
 }
 
@@ -183,10 +219,19 @@ fn free_bytes(_dir: &Path) -> Option<u64> {
     None
 }
 
+/// **ميزانية استقرار الحجم** — وهي الميزانية نفسها التي كان يمثّلها
+/// `for _ in 0..20` بنوم 1500ms (٣٠ ث)، لكن **مكتوبةً على الساعة**: دورةٌ
+/// تأخّرت على آلة محمَّلة **لا تُنقص** عدد المحاولات، والدورات تُستأنف حتى
+/// تنقضي الميزانية — فالسقف زمنه معلَن لا عددُ لفّات.
+const STABLE_BUDGET: Duration = Duration::from_secs(30);
+/// دورة الاستطلاع بين قراءتين (نفس ما كان: 1500ms).
+const STABLE_POLL: Duration = Duration::from_millis(1500);
+
 /// Wait until the file size stops changing (copy/download in progress).
 fn wait_stable(p: &Path, stop: &AtomicBool, cancel_file: &AtomicBool) -> Result<u64, String> {
     let mut last = 0u64;
-    for _ in 0..20 {
+    let deadline = std::time::Instant::now() + STABLE_BUDGET;
+    while std::time::Instant::now() < deadline {
         if stop.load(Ordering::SeqCst) {
             return Err("توقف المراقبة".into());
         }
@@ -200,7 +245,7 @@ fn wait_stable(p: &Path, stop: &AtomicBool, cancel_file: &AtomicBool) -> Result<
             return Ok(len);
         }
         last = len;
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(STABLE_POLL);
     }
     Err("لم يستقر حجم الملف — قد يكون ما يزال قيد التنزيل".into())
 }
@@ -228,15 +273,56 @@ fn skip(p: &Path, reason: &str) {
     );
 }
 
-/// Process one watched file. Returns true when terminally handled (done,
-/// failed, or guard-rejected → remember and never retry this session) and
-/// false when transient (still copying, cancelled, stopped → allow retry).
+/// **ب3 (0.3.0) — مصير ملف مُراقَب بعد المحاولة**: هو ما يقود ما يُحفَظ في
+/// المجموعة الدائمة (`watch_done.json`). كانت النهايات كلها (نجاحاً كانت أم
+/// فشلاً أم رفضَ حارس) تدخل الملف الدائم — ف**فشلٌ نهائي لم يُعَد مُحاولةُه
+/// على إقلاعٍ تالٍ أبداً** رغم أن سببه (قرص ممتلئ، أداة غائبة، ملف تالف
+/// عابراً) قد يزول.
+enum WatchOutcome {
+    /// نجح الفصل — **الوحيد** الذي يدخل الملف الدائم (لا إعادة على إقلاع).
+    Success,
+    /// فشل نهائي — في ذاكرة الجلسة حصراً: تُخطى هذه الجلسة **وتُعاد محاولته
+    /// في إقلاع قادم**، والسجل يحمل التحذير.
+    FailedTerminal,
+    /// رفضه الحارس (حجم/مساحة) — في ذاكرة الجلسة حصراً كذلك: الحكم يُعاد على
+    /// كل إقلاع فتظهر حالة الملف من جديد (المساحة قد تتحرر، ورفعُ الحدّ
+    /// يغيّر البصمة فتبطل المجموعة أصلاً) — **النجاح وحده** يدخل الدائم.
+    GuardRejected,
+    /// مؤقّت (قيد النسخ/أُلغي/توقف) — يُنسي مفتاحه المسبق ليُعاد لاحقاً.
+    Transient,
+}
+
+impl WatchOutcome {
+    /// يُحفَظ في المجموعة الدائمة؟ — **النجاح وحده** (ب3).
+    fn persist_done(&self) -> bool {
+        matches!(self, WatchOutcome::Success)
+    }
+    /// يُمسَك في ذاكرة الجلسة (لا إعادة محاولة قبل الإقلاع)؟
+    fn session_skip(&self) -> bool {
+        !matches!(self, WatchOutcome::Transient)
+    }
+    /// ملاحظة السجل عند التخطي الجلسي — نصّ التحذير المعلن (ب3).
+    fn session_note(&self) -> Option<&'static str> {
+        match self {
+            WatchOutcome::FailedTerminal => Some(FAILED_TERMINAL_NOTE),
+            WatchOutcome::GuardRejected => Some(GUARD_SESSION_NOTE),
+            _ => None,
+        }
+    }
+}
+
+/// ب3: تحذير الفشل النهائي — نصّه ثابت ليُقاس.
+const FAILED_TERMINAL_NOTE: &str = "فشل نهائي — تُخطى هذه الجلسة وستُعاد محاولته في إقلاع قادم";
+const GUARD_SESSION_NOTE: &str = "رفضه الحارس — تُخطى هذه الجلسة ويُعاد الحكم عليه في إقلاع قادم";
+
+/// Process one watched file and report its outcome (ب3): the caller decides
+/// what is remembered from the outcome alone.
 fn process_watched(
     p: PathBuf,
     opts: &WatchOpts,
     stop: &AtomicBool,
     cancel_file: &AtomicBool,
-) -> bool {
+) -> WatchOutcome {
     // A `watch-start` event feeds the unified external-jobs feed in the GUI
     // (functional gap: external jobs used to be invisible).
     emit(
@@ -258,7 +344,7 @@ fn process_watched(
         Ok(len) => len,
         Err(e) => {
             skip(&p, &e);
-            return false;
+            return WatchOutcome::Transient;
         }
     };
 
@@ -272,7 +358,7 @@ fn process_watched(
                 opts.max_mb as f64
             ),
         );
-        return true;
+        return WatchOutcome::GuardRejected;
     }
 
     // ── disk guard 2: free space on the output volume ──
@@ -288,7 +374,7 @@ fn process_watched(
                     free as f64 / 1073741824.0
                 ),
             );
-            return true;
+            return WatchOutcome::GuardRejected;
         }
     }
 
@@ -313,6 +399,8 @@ fn process_watched(
         &|stage, pct| {
             let _ = (stage, pct);
         },
+        None,
+        None,
     );
 
     match out {
@@ -331,6 +419,7 @@ fn process_watched(
             if opts.notify {
                 sys_notify("اكتملت المعالجة (مجلد المراقبة)", &name);
             }
+            WatchOutcome::Success
         }
         Err(e) => {
             emit(
@@ -341,9 +430,9 @@ fn process_watched(
             if opts.notify {
                 sys_notify("فشلت المعالجة (مجلد المراقبة)", &name);
             }
+            WatchOutcome::FailedTerminal
         }
     }
-    true
 }
 
 fn sweep(dir: &Path, tx: &mpsc::Sender<PathBuf>) {
@@ -364,47 +453,103 @@ fn sweep(dir: &Path, tx: &mpsc::Sender<PathBuf>) {
 fn run_watch(
     stop: Arc<AtomicBool>,
     cancel_file: Arc<AtomicBool>,
+    watcher_ok: Arc<AtomicBool>,
     dir: PathBuf,
     opts: WatchOpts,
     fp: String,
 ) {
     let (tx, rx) = mpsc::channel::<PathBuf>();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut active: HashSet<PathBuf> = HashSet::new();
-    // Persistent done-set (functional gap): inputs finished in earlier
-    // sessions are skipped — the boot sweep below must not reprocess them.
-    let mut done = load_done_keys_at(&done_path(), &fp);
-
     // initial sweep — pick up anything already sitting in the folder
     sweep(&dir, &tx);
 
     // filesystem events (fast path)
     let tx2 = tx.clone();
-    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(ev) = res {
-            let interesting = ev.kind.is_create()
-                || matches!(
-                    ev.kind,
-                    notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-                );
-            if interesting {
-                for path in ev.paths {
-                    let _ = tx2.send(path);
+    let install = move || {
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let interesting = ev.kind.is_create()
+                    || matches!(
+                        ev.kind,
+                        notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                    );
+                if interesting {
+                    for path in ev.paths {
+                        let _ = tx2.send(path);
+                    }
                 }
             }
-        }
-    });
-    let mut watcher = match watcher {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::error!(target: "watch", "فشل إنشاء المراقب: {e}");
-            return;
-        }
+        })
+        .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>)
+        .map_err(|e| e.to_string())
     };
-    if let Err(e) = watcher.watch(&dir, notify::RecursiveMode::NonRecursive) {
-        tracing::error!(target: "watch", "فشل مراقبة المجلد {}: {e}", dir.display());
-        return;
-    }
+    let ok = watch_receive_loop(
+        &stop,
+        &cancel_file,
+        &dir,
+        &opts,
+        &fp,
+        rx,
+        &tx,
+        install(),
+        &|p, o, s, c| process_watched(p.to_path_buf(), o, s, c),
+    );
+    watcher_ok.store(ok, Ordering::SeqCst);
+}
+
+/// حلقة استقبال مجلد المراقبة — بعقدَي حقن (ب2): نتيجة تثبيت المراقب
+/// (`Ok`/`Err`) ودالّة المعالجة، فتُقاس الحلقة كاملة بلا خط أنابيب.
+///
+/// **ب2 (0.3.0) — النمط نفسه في ب1**: فشلُ إنشاء المراقب أو تسجيله كان
+/// `return` مبكّراً يقتل الحلقة ⇒ المسح الدوري (شبكة الأحداث المفقودة من
+/// OneDrive/مضاد الفيروسات) لا يعمل أبداً ⇒ ملفٌّ يُرمى في المجلد بعد ذلك
+/// يبقى بلا معالجة صامتاً. الآن: تحذير مُسمّى **ودخول الحلقة** في الحالتين.
+///
+/// (`too_many_arguments` معلن هنا عمداً: الوسائط العشرة هي عقد الحقن نفسه —
+/// حالة الإيقاف والمجلد والخيارات والبصمة والقناتان ونتيجة التثبيت ودالّة
+/// المعالجة — وهي ما يجعل الحلقة قابلة للقياس بلا خط أنابيب.)
+#[allow(clippy::too_many_arguments)]
+fn watch_receive_loop(
+    stop: &AtomicBool,
+    cancel_file: &AtomicBool,
+    dir: &Path,
+    opts: &WatchOpts,
+    fp: &str,
+    rx: mpsc::Receiver<PathBuf>,
+    tx: &mpsc::Sender<PathBuf>,
+    install: Result<Box<dyn notify::Watcher + Send>, String>,
+    process: &dyn Fn(&Path, &WatchOpts, &AtomicBool, &AtomicBool) -> WatchOutcome,
+) -> bool {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut active: HashSet<PathBuf> = HashSet::new();
+    // Persistent done-set (functional gap): inputs finished in earlier
+    // sessions are skipped — the boot sweep below must not reprocess them.
+    let mut done = load_done_keys_at(&done_path(), fp);
+
+    // المراقب الحيّ يُمسَك هنا حتى نهاية الحلقة (عمرُه عمرُها)، والنجاح
+    // يُعلَّم ليقرأه `apply_settings` (ب2: تعليم الحالة).
+    let (_live_watcher, installed_ok): (Option<Box<dyn notify::Watcher + Send>>, bool) =
+        match install {
+            Ok(mut watcher) => {
+                let ok = watcher
+                    .watch(dir, notify::RecursiveMode::NonRecursive)
+                    .is_ok();
+                if !ok {
+                    tracing::warn!(
+                        target: "watch",
+                        "فشل تسجيل مراقبة المجلد {} — الالتقاط بالمسح الدوري",
+                        dir.display()
+                    );
+                }
+                (Some(watcher), ok)
+            }
+            Err(e) => {
+                tracing::warn!(
+                    target: "watch",
+                    "فشل إنشاء مراقب المجلد ({e}) — الالتقاط بالمسح الدوري"
+                );
+                (None, false)
+            }
+        };
 
     let mut last_rescan = std::time::Instant::now();
     loop {
@@ -427,36 +572,45 @@ fn run_watch(
                     continue;
                 }
                 active.insert(path.clone());
-                let terminal = process_watched(path.clone(), &opts, &stop, &cancel_file);
+                let outcome = process(&path, opts, stop, cancel_file);
                 cancel_file.store(false, Ordering::SeqCst);
                 active.remove(&path);
                 // re-key AFTER processing: wait_stable may have settled the
                 // file at a different size — remember the final key so the
                 // next rescan does not process the same file twice.
                 let final_key = key_of(&path).unwrap_or_else(|| key.clone());
-                if terminal {
+                // **ب3**: المجموعة الدائمة للنجاح وحده. الفشل النهائي ورفضُ
+                // الحارس في ذاكرة الجلسة حصراً (تحذيرٌ مُسمّى) فتُعاد محاولة
+                // الملف على إقلاعٍ تالٍ؛ والمؤقّت يُنسي مفتاحه المسبق كما كان.
+                if outcome.session_skip() {
                     seen.insert(final_key.clone());
-                    done.insert(final_key);
-                    save_done_keys_at(&done_path(), &fp, &done);
                 } else {
                     // Transient (still copying / cancelled): forget the
                     // pre-key so a later rescan retries instead of skipping
                     // forever (functional gap: seen-poisoning).
                     seen.remove(&key);
                 }
+                if outcome.persist_done() {
+                    done.insert(final_key);
+                    save_done_keys_at(&done_path(), fp, &done);
+                }
+                if let Some(note) = outcome.session_note() {
+                    tracing::warn!(target: "watch", "{}", note);
+                }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // periodic rescan — the safety net for missed events
+                // periodic rescan — the safety net for missed events، وب2:
+                // هو أيضًا شبكة المراقب الفاشل كله.
                 if last_rescan.elapsed().as_secs() >= opts.rescan_secs {
                     last_rescan = std::time::Instant::now();
-                    sweep(&dir, &tx);
+                    sweep(dir, tx);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    let _ = watcher.unwatch(&dir);
     tracing::info!(target: "watch", "watch stopped: {}", dir.display());
+    installed_ok
 }
 
 fn fingerprint(s: &Settings) -> String {
@@ -483,26 +637,28 @@ pub fn apply_settings(s: &Settings) {
             .unwrap_or(false);
     let fp = fingerprint(s);
 
-    // Take the old handle under the lock, then join OUTSIDE it: joining a
-    // long DSP job while holding HANDLE froze every other set_settings
-    // caller behind this mutex (audit 2026-09-03).
+    // Take the old handle under the lock, then stop it OUTSIDE the lock —
+    // **بلا join حاجب** (ب4): كان `join()` ينتظر نهاية مهمّة DSP كاملة
+    // (عشرات الدقائق) فيُمسِك كل مستدعي (واجهة الإعدادات عبر `set_settings`
+    // وحدها). العلم مضبوط فوراً والخيط القديم يخرج عند أول بوّابة إيقاف،
+    // والانضمام في خيط منظّف جانبي يجمع المورد بلا امساك.
     let old = {
         // ٤.ب.٩: poison-tolerant (see handle_lock).
         let mut guard = handle_lock();
         if let Some(h) = guard.as_ref() {
-            if h.fingerprint == fp {
+            // **ب2 — تعليم الحالة**: ثباتُ البصمة ليس «لا تغيّر» إلا بمراقب
+            // حيّ — خدمةٌ عاشت بالمسح وحدها (مراقب فاشل عند الإقلاع، درجُ
+            // شبكةٍ لم يُركَّب بعد) تُعاد لمحاولة استعادة الطريق السريع.
+            if !should_restart_service(h.fingerprint == fp, h.watcher_ok()) {
                 return; // nothing changed
             }
         }
         guard.take()
     };
 
-    // stop whatever was running
+    // stop whatever was running — بلا امساك (ب4).
     if let Some(mut h) = old {
-        h.stop.store(true, Ordering::SeqCst);
-        if let Some(j) = h.join.take() {
-            let _ = j.join();
-        }
+        stop_handle_without_blocking(&mut h);
     }
 
     if !should_run {
@@ -532,12 +688,14 @@ pub fn apply_settings(s: &Settings) {
     let dir = PathBuf::from(s.watch_path.clone().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
     let cancel_file = Arc::new(AtomicBool::new(false));
+    let watcher_ok = Arc::new(AtomicBool::new(false));
     let stop2 = stop.clone();
     let cancel2 = cancel_file.clone();
+    let ok2 = watcher_ok.clone();
     let fp2 = fp.clone();
     let join = std::thread::Builder::new()
         .name("watch".into())
-        .spawn(move || run_watch(stop2, cancel2, dir, opts, fp2))
+        .spawn(move || run_watch(stop2, cancel2, ok2, dir, opts, fp2))
         .ok();
     // ٤.ب.٩: poison-tolerant (see handle_lock).
     let mut guard = handle_lock();
@@ -546,6 +704,7 @@ pub fn apply_settings(s: &Settings) {
         cancel_file,
         join,
         fingerprint: fp,
+        watcher_ok,
     });
     tracing::info!(
         target: "watch",
@@ -578,6 +737,357 @@ mod tests {
         );
         assert!(load_done_keys_at(&dir.join("missing.json"), "fp1").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **ب2 (0.3.0) — شرط القبول حرفياً**: فشلُ المراقب محقون (`Err`) ⇒ ملفٌّ
+    /// جديد في المجلد يُلتقط بالمسح الدوري ويُسلَّم للمعالجة (الدالّة نفسها
+    /// محقونة هنا: سطر تسجيل لا خط أنابيب — الاختبار يقيس وصول الملف إلى
+    /// المعالجة لا المعالجة نفسها، وربط خط الأنابيب في ثنائي الاختبار ممنوع
+    /// بمانيفست comctl32 — انظر اختبار السمّ أدناه).
+    #[test]
+    fn b2_an_injected_watcher_failure_still_hands_new_files_to_processing() {
+        let dir = std::env::temp_dir().join(format!("hl_b2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("new_drop.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0, // المسح كل دورة مهلة (2s) — قياس سريع
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_file = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let got = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let got2 = got.clone();
+        let processed = move |p: &Path, _o: &WatchOpts, _s: &AtomicBool, _c: &AtomicBool| {
+            got2.lock().unwrap().push(p.to_path_buf());
+            WatchOutcome::Success
+        };
+        let stop2 = stop.clone();
+        let cancel2 = cancel_file.clone();
+        let d2 = dir.clone();
+        let o2 = opts.clone();
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop2,
+                &cancel2,
+                &d2,
+                &o2,
+                "b2fp",
+                rx,
+                &tx,
+                Err("injected: no watcher".into()),
+                &processed,
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while got.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        let ok = h.join().unwrap_or(false);
+        assert!(
+            !got.lock().unwrap().is_empty(),
+            "فشلُ المراقب أبقى الملف الجديد بلا معالجة — المسح الدوري لم يُسلّمه"
+        );
+        assert_eq!(got.lock().unwrap()[0], file, "الملف نفسه وصل للمعالجة");
+        // والعلم يخرج من الحلقة: مراقب فاشل ⇒ watcher_ok=false يقرأه apply_settings.
+        assert!(!ok, "الحلقة تعلّم فشل التثبيت");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **ب2 — تعليم الحالة (نقية)**: ثبات البصمة لا يمنع إعادة الإنشاء إلا
+    /// بمراقب حيّ؛ خدمة عاشت بالمسح وحدها تُعاد.
+    #[test]
+    fn b2_a_same_fingerprint_dead_watcher_is_recreated() {
+        assert!(
+            !should_restart_service(true, true),
+            "لا تغيّر حقيقي ⇒ لا إعادة"
+        );
+        assert!(
+            should_restart_service(true, false),
+            "البصمة كما هي والمراقب ميت ⇒ إعادة إنشاء (استعادة الطريق السريع)"
+        );
+        assert!(should_restart_service(false, true), "تغيّر الإعدادات ⇒ إعادة");
+        assert!(should_restart_service(false, false), "تغيّر وفشل ⇒ إعادة");
+    }
+
+    /// **ب3 (0.3.0) — شرط القبول حرفياً**: فشلٌ ثم إقلاع ⇒ **يُعاد**؛ والنجاح
+    /// ثم إقلاع ⇒ لا يُعاد؛ والفشل النهائي لا يدخل `watch_done.json` أبداً.
+    /// «الإقلاع» هنا جلسةٌ جديدة للحلقة (seen فارغ والمجموعة تُحمَّل من
+    /// القرص) — وهو بالضبط ما يفعله الإقلاع الحقيقي.
+    #[test]
+    fn b3_a_final_failure_is_session_memory_only_and_retries_on_boot() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = std::env::temp_dir().join(format!("hl_b3_fail_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        let dir = base.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("broken.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        // الجلسة الأولى: فشلٌ نهائي محقون. الملف يُعرض بمسحَين — يُعالج
+        // مرة واحدة (تخطٍّ جلسي).
+        let calls = Arc::new(Mutex::new(0usize));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let c1 = calls.clone();
+        let o2 = opts.clone();
+        let dir2 = dir.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir2,
+                &o2,
+                "b3fp",
+                rx,
+                &tx,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c1.lock().unwrap() += 1;
+                    WatchOutcome::FailedTerminal
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(2500)); // مسحٌ ثانٍ: التخطي الجلسي
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap_or(false);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            1,
+            "فشلٌ نهائي ⇒ تخطٍّ جلسي (لا إعادة فورية)"
+        );
+        assert!(
+            load_done_keys_at(&done_path(), "b3fp").is_empty(),
+            "الفشل النهائي لا يدخل watch_done.json"
+        );
+
+        // «الإقلاع»: جلسة جديدة (seen فارغ والمجموعة من القرص — فارغة) ⇒ يُعاد.
+        let calls2 = Arc::new(Mutex::new(0usize));
+        let (tx2, rx2) = mpsc::channel::<PathBuf>();
+        let c2 = calls2.clone();
+        let o3 = opts.clone();
+        let dir3 = dir.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
+        let h2 = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir3,
+                &o3,
+                "b3fp",
+                rx2,
+                &tx2,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c2.lock().unwrap() += 1;
+                    WatchOutcome::FailedTerminal
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls2.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop2.store(true, Ordering::SeqCst);
+        h2.join().unwrap_or(false);
+        assert_eq!(*calls2.lock().unwrap(), 1, "فشلٌ ثم إقلاع ⇒ يُعاد");
+        std::env::remove_var("HARAMLITE_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **ب3 — الوجه الآخر**: النجاح يدخل الملف الدائم فلا يُعاد على «إقلاع».
+    #[test]
+    fn b3_a_success_is_persisted_and_never_retried_on_boot() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = std::env::temp_dir().join(format!("hl_b3_ok_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        let dir = base.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("good.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        let calls = Arc::new(Mutex::new(0usize));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let c1 = calls.clone();
+        let o2 = opts.clone();
+        let dir2 = dir.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir2,
+                &o2,
+                "b3ok",
+                rx,
+                &tx,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c1.lock().unwrap() += 1;
+                    WatchOutcome::Success
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(6);
+        while *calls.lock().unwrap() < 1 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        h.join().unwrap_or(false);
+        assert_eq!(*calls.lock().unwrap(), 1);
+        let done = load_done_keys_at(&done_path(), "b3ok");
+        assert_eq!(done.len(), 1, "النجاح وحده يدخل watch_done.json");
+
+        // «الإقلاع»: جلسة جديدة ⇒ مُتخطى من المجموعة الدائمة.
+        let calls2 = Arc::new(Mutex::new(0usize));
+        let (tx2, rx2) = mpsc::channel::<PathBuf>();
+        let c2 = calls2.clone();
+        let o3 = opts.clone();
+        let dir3 = dir.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
+        let h2 = std::thread::spawn(move || {
+            watch_receive_loop(
+                &stop_in,
+                &cancel_in,
+                &dir3,
+                &o3,
+                "b3ok",
+                rx2,
+                &tx2,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    *c2.lock().unwrap() += 1;
+                    WatchOutcome::Success
+                },
+            )
+        });
+        std::thread::sleep(Duration::from_millis(2600)); // مسحان كاملان بلا معالجة
+        stop2.store(true, Ordering::SeqCst);
+        h2.join().unwrap_or(false);
+        assert_eq!(*calls2.lock().unwrap(), 0, "نجاحٌ ثم إقلاع ⇒ لا يُعاد");
+        std::env::remove_var("HARAMLITE_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **ب3 — جدول المصير النقّي**: النجاح وحده دائم؛ والتحذير المعلن يخرج
+    /// من المصير نفسه (فيصل السجل مقيس لا نصّ مكرر).
+    #[test]
+    fn b3_the_outcome_alone_decides_persistence_and_the_log_note() {
+        assert!(WatchOutcome::Success.persist_done());
+        assert!(!WatchOutcome::FailedTerminal.persist_done());
+        assert!(!WatchOutcome::GuardRejected.persist_done());
+        assert!(!WatchOutcome::Transient.persist_done());
+        assert!(WatchOutcome::Success.session_skip());
+        assert!(WatchOutcome::FailedTerminal.session_skip());
+        assert!(WatchOutcome::GuardRejected.session_skip());
+        assert!(
+            !WatchOutcome::Transient.session_skip(),
+            "المؤقّت يُعاد في الجلسة"
+        );
+        assert_eq!(
+            WatchOutcome::FailedTerminal.session_note(),
+            Some(FAILED_TERMINAL_NOTE)
+        );
+        assert!(
+            FAILED_TERMINAL_NOTE.contains("ستُعاد محاولته في إقلاع قادم"),
+            "التحذير يحمل وعد الإقلاع نصّاً"
+        );
+        assert!(WatchOutcome::GuardRejected.session_note().is_some());
+        assert!(WatchOutcome::Success.session_note().is_none());
+        assert!(WatchOutcome::Transient.session_note().is_none());
+    }
+
+    /// **ب4 (0.3.0) — آلية عدم الامساك مقيسة** (والقياس الحيّ <100ms للإقفال
+    /// §٧-5): خيطٌ مشغول (150ms) ومقبضٌ يحمله ⇒ `stop_handle_without_blocking`
+    /// يرجع **قبل** انتهاء الخيط (زمناً وبالحالة)، والعلم مضبوط فوراً،
+    /// والمنظّف يجمعه بعد ذلك.
+    #[test]
+    fn b4_stopping_a_busy_handle_returns_without_joining() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (stop2, fin2) = (stop.clone(), finished.clone());
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150)); // مهمّة مشغولة
+            fin2.store(true, Ordering::SeqCst);
+        });
+        let mut h = WatchHandle {
+            stop,
+            cancel_file: Arc::new(AtomicBool::new(false)),
+            join: Some(worker),
+            fingerprint: "b4".into(),
+            watcher_ok: Arc::new(AtomicBool::new(true)),
+        };
+        let t0 = std::time::Instant::now();
+        let janitor = stop_handle_without_blocking(&mut h);
+        let elapsed = t0.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "أمساك المستدعي {:?} — join حاجب عاد",
+            elapsed
+        );
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "الخيط كان ما يزال مشغولاً لحظة الرجوع ⇒ لا انتظار"
+        );
+        assert!(stop2.load(Ordering::SeqCst), "العلم مضبوط فوراً");
+        janitor
+            .expect("المنظّف يوجد (كان في المقبض JoinHandle)")
+            .join()
+            .unwrap();
+        assert!(finished.load(Ordering::SeqCst), "المنظّف جمع الخيط القديم");
     }
 
     /// Negative test for ٤.ب.٩: a poisoned watch lock must not panic. With the
@@ -613,6 +1123,7 @@ mod tests {
             cancel_file: cancel_file.clone(),
             join: None,
             fingerprint: "poison-test".into(),
+            watcher_ok: Arc::new(AtomicBool::new(true)),
         });
         cancel_current();
         assert!(

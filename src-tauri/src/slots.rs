@@ -1409,6 +1409,19 @@ fn run_body_in<T>(
             id = job.id()
         );
     }
+    // **م٢/ب6 — الولادة لا تنام عن الإلغاء**: إلغاءٌ بين قبول المهمة (تسجيلها)
+    // وبداية جسمها كان يُدخلها الجسم ليُسقطه أول حدّ — الآن تُلغى **هنا**
+    // بلا جسم يبدأ أصلاً: علمٌ مضبوط **أو** جيلٌ تقدّم منذ التسجيل (الرمز
+    // وُلد جيله صفراً في `register_job`، وكل `set()` ناجح يرفعه — الترتيب
+    // علم-ثم-جيل قارئاً وضابطاً فلا إلغاءً مكتمل يفلت من الثنائي).
+    if token.is_cancelled() || token.generation() != 0 {
+        tracing::info!(
+            target: "slots",
+            "المهمة #{id} ({label}) أُلغيَت قبل بدء جسمها — لا جسم يبدأ (الفتحة تعود فوراً)",
+            id = job.id()
+        );
+        return Err(crate::pipeline::CANCELLED_BY_USER.to_string());
+    }
     body(&token)
 }
 
@@ -1424,6 +1437,8 @@ fn separation_body<'a>(
     use_cuda: bool,
     progress: &'a dyn Fn(f32) -> bool,
     stage: &'a dyn Fn(&str, f32),
+    sink: Option<&'a dyn crate::separator::SegmentSink>,
+    priority: Option<&'a dyn Fn() -> usize>,
 ) -> impl FnOnce(&CancelToken) -> Result<PipelineOutput, String> + 'a {
     move |token| {
         pipeline::process_file(
@@ -1437,6 +1452,8 @@ fn separation_body<'a>(
             token,
             progress,
             stage,
+            sink,
+            priority,
         )
         .map_err(|e| e.to_string())
     }
@@ -1465,6 +1482,8 @@ pub fn run_separation(
     use_cuda: bool,
     progress: &dyn Fn(f32) -> bool,
     stage: &dyn Fn(&str, f32),
+    sink: Option<&dyn crate::separator::SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
 ) -> Result<PipelineOutput, String> {
     run_separation_as(
         &slot_name(),
@@ -1478,6 +1497,8 @@ pub fn run_separation(
         use_cuda,
         progress,
         stage,
+        sink,
+        priority,
     )
 }
 
@@ -1498,6 +1519,8 @@ pub fn run_separation_registered(
     use_cuda: bool,
     progress: &dyn Fn(f32) -> bool,
     stage: &dyn Fn(&str, f32),
+    sink: Option<&dyn crate::separator::SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
 ) -> Result<PipelineOutput, String> {
     run_body_in(
         job,
@@ -1513,6 +1536,8 @@ pub fn run_separation_registered(
             use_cuda,
             progress,
             stage,
+            sink,
+            priority,
         ),
     )
 }
@@ -1531,6 +1556,8 @@ fn run_separation_as(
     use_cuda: bool,
     progress: &dyn Fn(f32) -> bool,
     stage: &dyn Fn(&str, f32),
+    sink: Option<&dyn crate::separator::SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
 ) -> Result<PipelineOutput, String> {
     run_registered_with(
         slot_name,
@@ -1547,6 +1574,8 @@ fn run_separation_as(
             use_cuda,
             progress,
             stage,
+            sink,
+            priority,
         ),
     )
 }
@@ -1623,6 +1652,66 @@ mod tests {
         assert!(
             active_jobs().iter().find(|j| j.id == id).unwrap().cancelled,
             "الحالة المعروضة تقول إن الإلغاء مطلوب"
+        );
+    }
+
+    /// م٢/ب6 — **السباق الحتمي**: حاجز بين أخذ المهمة وضبط الإلغاء — خيط
+    /// المهمة يُسجِّل ثم **يحاجز** حتى يُضبَط الإلغاء بنداء `cancel_job`
+    /// الإنتاجيّ نفسه (العلامة يضبطها النداء لا واضِعُ اختبار)، ثم يدخل
+    /// `run_body_in` ⇒ يُلغى **قبل الجسم** فلا جسم يبدأ، والخطأ هو جملة
+    /// الإلغاء الواحدة، والفتحة تعود فوراً لمهمّة أخرى (لا احتجاز).
+    #[test]
+    fn a_cancel_between_acceptance_and_body_start_aborts_before_the_body() {
+        use std::sync::mpsc;
+
+        let name = unique_name("b6-prebody");
+        let name_for_thread = name.clone();
+        let early = register_early("b6-prebody-job", None);
+        let id = early.id();
+        let flag = early.cancel_flag();
+        assert_eq!(early.token().generation(), 0, "الرمز وُلد جيله صفراً");
+
+        let (accepted_tx, accepted_rx) = mpsc::channel::<()>();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let entered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let entered_c = entered.clone();
+
+        // خيط المهمة: يأخذ المهمة، يُعلن القبول، **يحاجز** حتى يُضبَط
+        // الإلغاء، ثم يدخل الجسم.
+        let handle = std::thread::spawn(move || {
+            accepted_tx.send(()).expect("إشعار القبول");
+            go_rx.recv().expect("حاجز الإطلاق");
+            run_body_in(early, &name_for_thread, 1, move |_token| {
+                entered_c.store(true, Ordering::SeqCst);
+                Ok::<_, String>(())
+            })
+        });
+
+        accepted_rx.recv().expect("قبول المهمة");
+        assert!(cancel_job(id), "cancel_job لم يجد المهمة المبكرة");
+        assert!(flag.load(Ordering::SeqCst), "العلامة يضبطها النداء نفسه");
+        go_tx.send(()).expect("فتح الحاجز");
+
+        let res = handle.join().expect("خيط المهمة يكتمل");
+        let err = res.expect_err("المهمة يجب أن تُلغى قبل الجسم لا أن تجري");
+        assert_eq!(
+            err,
+            crate::pipeline::CANCELLED_BY_USER,
+            "الخروج بجملة الإلغاء الواحدة لا بنصّ آخر: {err}"
+        );
+        assert!(
+            !entered.load(Ordering::SeqCst),
+            "الجسم بدأ فعلاً — الفحص قبل الجسم لم يعمل"
+        );
+
+        // والفتحة عادت فوراً — لا احتجاز خلف مهمّةٍ أُلغيَت قبل جسمها.
+        let t0 = std::time::Instant::now();
+        let got = run_registered_with(&name, "b6-after", None, 1, |_| Ok::<_, String>(()));
+        assert!(got.is_ok(), "الفتحة لم تعُد بعد الإلغاء المبكر: {got:?}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(2),
+            "الفتحة احتُجزت بعد الإلغاء المبكر: {:?}",
+            t0.elapsed()
         );
     }
 
@@ -1775,23 +1864,74 @@ mod tests {
         .expect("لا ذعر في خيط الاكتساب")
     }
 
-    /// يكتسب على خيط آخر **ويُبقي** الحارس حيّاً `hold` مدّة، ثم يُسقطه.
-    /// (يُستعمل لترتيب حكم «منتقص ⇒ مهلة» ثم «بعد التحرير ⇒ فوراً».)
-    fn acquire_held_on_thread(
-        name: &str,
-        limit: u32,
-        hold: Duration,
-    ) -> std::thread::JoinHandle<bool> {
+    /// **إعلانَا الحاجز** — ليعتمد المستدعي على **حدث** لا على مضيّ زمن.
+    ///
+    /// وهذا أصل عطل **مقيس** كان هنا: نومٌ ٦٠ms ثم `assert!(busy.waited)` —
+    /// وهو **رهان على الجدولة** كسره العدّاء (الخيط لم يكن قد أخذ الفتحة بعد
+    /// ⇒ الاكتساب الثاني مرّ بلا انتظار ⇒ `waited == false`). فصار الانتظار
+    /// **إعلاناً بمهلة مسقوفة**.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum HeldEvent {
+        /// الفتحة **مأخوذة الآن**: الحارس حيّ في خيط الحاجز — دليلٌ لا افتراض.
+        Acquired,
+        /// الحارس أُسقط ⇒ الفتحة حُرّة.
+        Released,
+    }
+
+    /// **سقف انتظار الإعلان** — سقفُ فشلٍ لا شرط نجاح: بلوغه **يُسقط** برسالة
+    /// تسمّي المنتظَر، فلا يمرّ ثقبُ «إعلانٌ لم يصل» صامتاً.
+    const HELD_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+
+    /// مقبض حاجز: قناة إعلاناته + خيطه.
+    struct HeldSlot {
+        events: std::sync::mpsc::Receiver<HeldEvent>,
+        thread: std::thread::JoinHandle<bool>,
+    }
+
+    impl HeldSlot {
+        /// ينتظر الإعلان التالي **بمهلة مسقوفة**، ويسقط مُسمّياً إن لم يصل.
+        fn wait_for(&self, want: HeldEvent, what: &str) {
+            match self.events.recv_timeout(HELD_EVENT_TIMEOUT) {
+                Ok(got) if got == want => {}
+                Ok(got) => panic!("إعلان غير متوقَّع: انتُظر {want:?} ({what}) فوصل {got:?}"),
+                Err(e) => panic!(
+                    "لم يصل إعلان {want:?} ({what}) خلال {HELD_EVENT_TIMEOUT:?}: {e} — \
+                     سقفُ فشلٍ لا انتظارٌ أطول"
+                ),
+            }
+        }
+
+        /// يُنهي خيط الحاجز ويعيد نتيجته (`true` = حمل الفتحة فعلاً).
+        fn join(self) -> bool {
+            self.thread.join().unwrap_or(false)
+        }
+    }
+
+    /// يكتسب على خيط آخر، **ويُعلن** لحظة الأخذ ولحظة الإطلاق، ويُبقي الحارس
+    /// حيّاً `hold` مدّة. (يُستعمل لترتيب حكم «منتقص ⇒ مهلة» ثم «بعد التحرير ⇒
+    /// فوراً».)
+    ///
+    /// **و`hold` مُحرِّض لا افتراض**: من انتظر `Acquired` يعرف أن الفتحة مأخوذة
+    /// **الآن**، فلم يبقَ في القياس رهانٌ على أن الجدولة أنجزت في ٦٠ms.
+    fn acquire_held_on_thread(name: &str, limit: u32, hold: Duration) -> HeldSlot {
         let n = name.to_string();
-        std::thread::spawn(move || {
+        let (tx, events) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
             match acquire_named(&n, limit, Duration::from_secs(10)) {
-                Ok(_guard) => {
+                Ok(guard) => {
+                    // **الإعلان بعد الاكتساب مباشرةً**: قبله لا يحقّ لأحد أن
+                    // يفترض أن الفتحة مأخوذة، وبعده هي مأخوذة والحارس حيّ.
+                    let _ = tx.send(HeldEvent::Acquired);
                     std::thread::sleep(hold);
-                    true // الحارس يُسقط عند خروج الخيط
+                    // تُحرَّر **قبل** إعلان التحرير، فلا يُعلَن تحريرٌ لم يقع.
+                    drop(guard);
+                    let _ = tx.send(HeldEvent::Released);
+                    true // الحارس أُسقط هنا
                 }
                 Err(_) => false,
             }
-        })
+        });
+        HeldSlot { events, thread }
     }
 
     /// **فتحة فورية واحدة** — محاولة بمهلة **صفر** على **خيط نقيّ** جديد.
@@ -2367,9 +2507,11 @@ mod tests {
         let h = spans.iter().find(|(id, _, _)| *id == 0).expect("الجارية");
         let n = spans.iter().find(|(id, _, _)| *id == 1).expect("الجديدة");
         assert!(
-            overlap_ms((h.1, h.2), (n.1, n.2)) >= (HOLD_MS - 100) as u128,
-            "الجديدة يجب أن تتقاطع مع الجارية في معظم مدّتها (سقف 2 = رمز لكلٍّ) — \
-             ولا تتقاطع إلا إذا انتظرت الجارية، وهذا مُفسَد M3: {spans:?}"
+            newcomer_started_while_holder_holds((h.1, h.2), n.1),
+            "الجديدة يجب أن تبدأ **والجارية ما تزال حاملةً رمزها** — بدءٌ قبل الإفراج: \
+             ترتيب محض لا نسبة تقاطع، فتأخير بدء الخيط بلا سقف معروف على عدّاء مُجوَّع \
+             (run 37555204419: بدء 156ms فكان التقاطع 269ms دون المطلوب 300) — \
+             وهذا مُفسَد M3: يقرأ الافتراضيّ 1 فيطلب الرمزين فلا يبدأ إلا بعد الإفراج: {spans:?}"
         );
         assert!(
             h.2 - h.1 >= (HOLD_MS - 20) as u128,
@@ -2451,6 +2593,43 @@ mod tests {
     /// (اتفاقية `max_overlap` نفسها: تسليم في اللحظة نفسها ليس تداخلاً).
     fn overlap_ms(a: (u128, u128), b: (u128, u128)) -> u128 {
         a.1.min(b.1).saturating_sub(a.0.max(b.0))
+    }
+
+    /// معيار ب٣ الترتيبيّ: الجديدة بدأت **والجارية ما تزال حاملةً رمزها**
+    /// (`newcomer_start < holder_end`) — ترتيب محض لا نسبة تقاطع.
+    ///
+    /// لماذا لا نسبة: تأخير بدء الخيط **بلا سقف معروف** على عدّاء مُجوَّع —
+    /// قِيس 156ms في run `37555204419`، والمعيار القديم
+    /// (`overlap ≥ HOLD_MS−100` على مدى `HOLD_MS+25`) كان يبني فيه هامشاً
+    /// ثابتاً ~125ms مهما كبر `HOLD_MS` ⇒ رهانٌ على الجدولة لا على الخاصّة.
+    /// والمُفسِد M3 (يقرأ الافتراضيّ فينتظر الرمزين) لا يبدأ إلا بعد الإفراج
+    /// ⇒ يُقتل بالمعيار الترتيبيّ نفسه؛ والتسليم في اللحظة نفسا ليس حيازةً
+    /// (اتفاقية `overlap_ms` ذاتها).
+    fn newcomer_started_while_holder_holds(holder: (u128, u128), newcomer_start: u128) -> bool {
+        newcomer_start < holder.1
+    }
+
+    /// تثبيت المعيار الترتيبيّ على أثرين: **أثر العدّاء الحقيقي** الذي قتل
+    /// المعيار القديم (run `37555204419` — الفترتان مقيستان حرفياً) يجب أن
+    /// يمرّ، وأثر مُفسَد M3 (بداية عند الإفراج أو بعده) يجب أن يسقط.
+    #[test]
+    fn the_newcomer_criterion_is_ordering_not_a_thread_start_bet() {
+        // أثر العدّاء: بدء الجديدة تأخّر 156ms عن بدء الجارية ⇒ تقاطع 269ms،
+        // والمعيار القديم طالب 300ms فسقط — والترتيبيّ يقبل الأثر نفسه.
+        let holder = (1_791_335_507_347, 1_791_335_507_772);
+        assert!(newcomer_started_while_holder_holds(
+            holder,
+            1_791_335_507_503
+        ));
+        // مُفسَد M3: لا يبدأ إلا بعد الإفراج — وعند الإفراج تماماً ليس حيازة.
+        assert!(!newcomer_started_while_holder_holds(
+            holder,
+            1_791_335_507_772
+        ));
+        assert!(!newcomer_started_while_holder_holds(
+            holder,
+            1_791_335_507_773
+        ));
     }
 
     /// يحكم على قياس واحد بثلاثة شروط معاً:
@@ -2884,11 +3063,18 @@ mod tests {
         // (لا أوّله: `#` في أوّل `-Command` يُلغي بقيّة السطر فينتهي الابن فوراً
         // بلا نوم — عطل وقع فعلاً وكشفه ضابط `wait_for_live_child`)، وتُنقل إلى
         // الابن في سطر أوامره فيصير جرده بعينه ممكنًا.
+        // **والأداة المسجَّلة تُعلن رقمها أيضاً** (`$PID` = عمليّة السكربت نفسه،
+        // وهي الطفل الذي يُسجَّل مقبضه في `proc` و**ينتظره** `kill_children`):
+        // فبها يُقاس **عقد الإنتاج** («العودة تعني موت المسجَّل») على العملية
+        // التي ينتظرها فعلاً، لا على الابن وحده.
+        let tool_pid_file = pid_file.with_file_name("tool.pid");
         let script = format!(
             "$c = Start-Process -FilePath 'pwsh' -ArgumentList '-NoProfile','-NonInteractive','-Command',\"{child_script}\" -PassThru -WindowStyle Hidden; \
              Set-Content -Path '{}' -Value $c.Id; \
+             Set-Content -Path '{}' -Value $PID; \
              Start-Sleep -Seconds {secs}; # {token}",
-            pid_file.display()
+            pid_file.display(),
+            tool_pid_file.display()
         );
         (
             "pwsh".to_string(),
@@ -2911,9 +3097,19 @@ mod tests {
     /// **ولا يكفي «الملف موجود»**: `Set-Content` يُنشئ الملف **ثم** يكتب فيه،
     /// فنافذة «موجود وفارغ» قائمة — رُصدت فعلاً في تشغيل متوازٍ
     /// (`ParseIntError { kind: Empty }`). فيُنتظر **رقم مقروء** لا ملفٌّ موجود.
+    ///
+    /// **⚠ ورفعُ سقف الإقلاع مُعلَن (2026-10-06): ٢٠ ث ← ٦٠ ث.** والسبب مقيس:
+    /// هذا الانتظار يقيس **إقلاع `pwsh`** (والسكربت نفسه يُقلع `pwsh` آخر قبله)،
+    /// ورُصد انقضاؤه فعلاً — **مرّة في `pnpm rust:gates` كامل** و**مرّتين من ٣٠**
+    /// في قياس تحت ٤٠ حارق معالج — بالرسالة نفسها «رقم الابن لم يُكتب خلال ٢٠ ث».
+    /// والقصد من السقف أن **يفشل بصوت عالٍ** إن كان بناء الأمر لا ينام، لا أن
+    /// يقيس سرعة إقلاع باور شل على آلة محمَّلة ⇒ ٦٠ ث تُبقي القصد وتُزيل الرهان
+    /// على زمن الإقلاع (وهي لا تُكلِّف شيئاً في المسار السليم: الانتظار ينتهي
+    /// بمجرّد ظهور الرقم).
     #[cfg(windows)]
     fn wait_for_live_child(pid_file: &Path) -> u32 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        const START_BUDGET: Duration = Duration::from_secs(60);
+        let deadline = std::time::Instant::now() + START_BUDGET;
         let mut pid = 0u32;
         while std::time::Instant::now() < deadline {
             if let Ok(p) = std::fs::read_to_string(pid_file)
@@ -2926,7 +3122,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(pid != 0, "رقم الابن لم يُكتب خلال 20 ث — القياس بلا شجرة باطل");
+        assert!(
+            pid != 0,
+            "رقم الابن لم يُكتب خلال {START_BUDGET:?} — القياس بلا شجرة باطل"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !pid_alive_native(pid) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(25));
@@ -3326,9 +3525,22 @@ mod tests {
         );
         // **الزمن الفعلي أولاً**: إسقاط فحص الرمز من حلقة الاستطلاع يُبقي الأداة
         // نائمة نومها كاملاً، فيسقط هذا التأكيد في ثوانٍ بدل انتظار دقيقة.
+        //
+        // **⚠ تغيير عتبة مُعلَن (2026-10-06): ٥ ث ← ١٥ ث.** والسبب **مقيس** لا
+        // مُقدَّر: الزمن المقيس هنا **يشمل ميزانية الإنتاج الداخلية**
+        // (`proc::KILL_WAIT` = ٥ ث، وهي مهلة انتظار `taskkill /T /F` في
+        // `kill_tree`) **زائد** زمن إقلاع `pwsh`؛ فمتى استُهلكت ميزانية الإنتاج
+        // كان القياس **بالضرورة** فوق ٥ ث. والقياس تحت حمل (٢٤ حارق معالج،
+        // ٢٠ تشغيلاً): **16 سقوطاً في 5.209–5.247 ث** — عنقودٌ ضيّق = الميزانية
+        // الداخلية (٥ ث) + الإقلاع — مقابل **4 نجاحات في 2.045–3.967 ث**.
+        // ⇒ فالعتبة القديمة كانت **دون ميزانية الإنتاج نفسها**: تسقط لاستهلاك
+        // الميزانية لا لغياب الإلغاء. **والادّعاء المقصود لم يتغيّر**: الأداة
+        // تنام ٦٠ ث والإلغاء يعود في **≪ ٦٠ ث**؛ و١٥ ث تحقّقه بهامش ٤×.
+        const CANCEL_TOOL_BUDGET: Duration = Duration::from_secs(15);
         assert!(
-            tool_elapsed < Duration::from_secs(5),
-            "الأداة (نوم 60 ث) عادت في {tool_elapsed:?} — الحلقة لم تقرأ رمز الإلغاء"
+            tool_elapsed < CANCEL_TOOL_BUDGET,
+            "الأداة (نوم 60 ث) عادت في {tool_elapsed:?} — الحلقة لم تقرأ رمز الإلغاء \
+             (السقف المعلَن {CANCEL_TOOL_BUDGET:?})"
         );
         assert_eq!(message, proc::CANCELLED, "الرسالة هي رسالة الإلغاء الواحدة");
         assert!(!done.exists(), "الأداة لم تكمل: {}", done.display());
@@ -3341,6 +3553,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **مهلة موت الشجرة بعد عودة `cancel_job`** — حدثٌ يُنتظر بسقف فشل لا
+    /// لقطةٌ لحظية: الابن يُقتل بـ`TerminateJobObject` مع كل أعضاء المهمّة، لكن
+    /// الانتظار في `kill_children` على **مقبض المسجَّل** وحده ⇒ فموت الابن حدثٌ
+    /// لاحق قد يتأخّر مللي ثوانٍ على آلة محمَّلة.
+    #[cfg(windows)]
+    const TREE_GONE_BUDGET: Duration = Duration::from_secs(5);
+
     /// **القتل المباشر في `cancel_job` — قياس «تحسين الزمن» بنفسه (م٢/إصلاح)**.
     ///
     /// قياس المدقّق: حذف `proc::kill_children` من `cancel_job` **لا يُسقط** أي
@@ -3349,8 +3568,16 @@ mod tests {
     ///
     /// * **زمن**: `cancel_job` يعود في < 250 مللي (المقيس 169 = زمن `taskkill`)،
     /// * **وعدّاد**: عدد الأطفال الأحياء الذين قتلهم **المسار المباشر** ≥ 1،
-    /// * **وحال**: لحظة عودة الطلب تكون الشجرة **ميتة فعلاً** (فحص نواة سريع لا
-    ///   PowerShell — وإلا قاس الفحص نفسه زمن إطلاق عملية).
+    /// * **وحال**: العودة تعني أن **العملية المسجَّلة** ماتت (وهو ما ينتظره
+    ///   `proc::kill_children` على مقبضها حتى `KILL_CONFIRM_WAIT`)، وأن **الشجرة**
+    ///   تموت خلال مهلة مسقوفة بعدها.
+    ///
+    /// **وتصحيح مُعلَن (2026-10-06)**: كان الفحص يقيس **لحظة العودة** على **الابن**
+    /// (`child.pid`) — وهو ليس ما ينتظره الإنتاج: `TerminateJobObject` يقتل كل
+    /// أعضاء المهمّة، لكن الانتظار في `kill_children` على **مقبض المسجَّل** وحده.
+    /// فكانت اللقطة اللحظية على الابن **سباقَ قياس** لا عطلاً (شُهد سقوطها مرة
+    /// تحت حمل متوازٍ). فصار: الابن يُقاس بـ**حدثٍ بمهلة مسقوفة**، والمسجَّلة
+    /// تُقاس لحظة العودة (وهي المقيسة التي يضمنها الإنتاج).
     ///
     /// والمُفسَد: إسقاط النداء ⇒ العدّاد صفر، والابن حيّ لحظة العودة (تقتله
     /// الحلقة بعد دورة استطلاع) ⇒ يسقط الاختبار. ومُفسَد الزمن: استبدال القتل
@@ -3366,32 +3593,58 @@ mod tests {
         let name = unique_name("direct-kill");
         let (program, args) =
             sleeper_command(&tree_done, HELPER_SLEEP_SECS, &child_pid_file, &token_mark);
+        let tool_pid_file = child_pid_file.with_file_name("tool.pid");
         let mut waited = Duration::MAX;
         let mut dead_at_return = false;
+        let mut tool_dead_at_return = false;
+        let mut tree_gone = false;
+        let mut tree_gone_after = Duration::ZERO;
         let mut direct_kills = 0usize;
         let outcome = run_registered(&name, "direct-kill", None, |_token| {
             let id = active_jobs().first().map(|j| j.id).expect("مسجَّلة");
             let pid_file = child_pid_file.clone();
+            let tool_file = tool_pid_file.clone();
             let before = proc::DIRECT_KILLS.load(Ordering::SeqCst);
             let killer = std::thread::spawn(move || {
                 // ضابط موجب: الابن حيّ ونائم لحظة القياس (وإلا فالقتل يقيس لا شيء).
                 let child = wait_for_live_child(&pid_file);
+                // **والأداة المسجَّلة** — هي ما ينتظره `kill_children` فعلاً.
+                let tool = wait_for_live_child(&tool_file);
                 let t = std::time::Instant::now();
                 let ok = cancel_job(id);
                 let elapsed = t.elapsed();
-                // **لحظة العودة نفسها**: هل الشجرة ميتة؟ (فحص نواة، لا PowerShell.)
+                // **عقد الإنتاج**: الطفل المسجَّل ميت لحظة العودة (فحص نواة).
+                let tool_dead = !pid_alive_native(tool);
+                // **والشجرة**: حدثٌ بمهلة مسقوفة لا لقطةٌ لحظية — اللقطة اللحظية
+                // على الابن (وهو **غير** ما ينتظره الإنتاج) كانت تُسقط الفحص
+                // لسباق قياس: `TerminateJobObject` يقتل كل أعضاء المهمّة، لكن
+                // الانتظار في `kill_children` على **مقبض المسجَّل** وحده.
                 let dead = !pid_alive_native(child);
-                (ok, elapsed, dead)
+                let t_ret = std::time::Instant::now();
+                let mut gone = dead;
+                while !gone && t_ret.elapsed() < TREE_GONE_BUDGET {
+                    std::thread::sleep(Duration::from_millis(1));
+                    gone = !pid_alive_native(child);
+                }
+                let after = if dead {
+                    Duration::ZERO
+                } else {
+                    t_ret.elapsed()
+                };
+                (ok, elapsed, tool_dead, dead, gone, after)
             });
             let r = proc::run_cancellable_cmd(
                 Path::new(&program),
                 &args,
                 proc::current_cancel().as_ref(),
             );
-            let (ok, elapsed, dead) = killer.join().expect("خيط الإلغاء");
+            let (ok, elapsed, tool_dead, dead, gone, after) = killer.join().expect("خيط الإلغاء");
             assert!(ok, "cancel_job على مهمّة نشطة");
             waited = elapsed;
+            tool_dead_at_return = tool_dead;
             dead_at_return = dead;
+            tree_gone = gone;
+            tree_gone_after = after;
             direct_kills = proc::DIRECT_KILLS
                 .load(Ordering::SeqCst)
                 .saturating_sub(before);
@@ -3403,14 +3656,14 @@ mod tests {
         });
         assert!(outcome.is_err(), "الإلغاء لا يُعيد نجاحاً");
         eprintln!(
-            "م٢/القتل المباشر: cancel_job عاد في {waited:?} · الشجرة ميتة لحظة العودة={dead_at_return} · \
+            "م٢/القتل المباشر: cancel_job عاد في {waited:?} · المسجَّلة ميتة لحظة العودة={tool_dead_at_return} · \
+             الشجرة ميتة لحظة العودة={dead_at_return} · الشجرة ماتت خلال {tree_gone_after:?} بعد العودة · \
              عدّاد القتل المباشر={direct_kills}"
         );
         // **حدّ زمني سخيّ عمداً، والفحصان البنيويان هما الحارس**: قِيس تذبذب
         // فعليّ في الحدّ الضيّق (٢٥٠ مللي) — سقط هذا الاختبار مرة في ثلاثة
         // تشغيلات **تحت حمل متوازٍ** (عاملان يبنيان)، والزمن ليس ما يميّز
-        // العطل: المُفسَد «تأجيل القتل دورةَ استطلاع» يُسقطه `dead_at_return`
-        // (الشجرة حيّة لحظة العودة) و`direct_kills` — وكلاهما لا يتأثّر بالحمل.
+        // العطل: المُفسَد «تأجيل القتل دورةَ استطلاع» يُسقطه `direct_kills`.
         assert!(
             waited < Duration::from_secs(5),
             "الإلغاء عاد في {waited:?} — أبطأ من أي دورة استطلاع بكثير (المقيس 169 مللي)"
@@ -3419,9 +3672,20 @@ mod tests {
             direct_kills >= 1,
             "القتل المباشر لم يقتل شيئاً ({direct_kills}) — تحسين الزمن معطَّل"
         );
+        // **عقد الإنتاج**: `kill_children` ينتظر مقبض **العملية المسجَّلة** حتى
+        // `KILL_CONFIRM_WAIT` ويعود بعدها (بتحذير إن انقضت المهلة) ⇒ فعودة
+        // `cancel_job` تعني موت المسجَّلة، وهذا ما يُقاس هنا.
         assert!(
-            dead_at_return,
-            "الابن كان حيّاً لحظة عودة cancel_job — القتل المباشر لم يقع"
+            tool_dead_at_return,
+            "العملية المسجَّلة حيّة لحظة عودة cancel_job — العودة لم تعد تعني الموت \
+             (المقيس {waited:?})"
+        );
+        // **والشجرة حدثٌ بمهلة مسقوفة** لا لقطةٌ لحظية على الابن (وهو ما كان
+        // يُسقط الفحص سباقاً لا عطلاً: الابن ليس ما ينتظره الإنتاج).
+        assert!(
+            tree_gone,
+            "الشجرة لم تمت خلال {TREE_GONE_BUDGET:?} من عودة cancel_job \
+             (ميتة لحظة العودة={dead_at_return} · بعد {tree_gone_after:?})"
         );
         // تنظيف: العلامة قد تبقى إن نجا الابن (اختبار فاشل) — يُقتل بأي حال.
         if let Ok(pid) = std::fs::read_to_string(&child_pid_file)
@@ -3541,6 +3805,8 @@ mod tests {
             false,
             &|_| true,
             &|_, _| {},
+            None,
+            None,
         );
         assert!(result.is_err(), "ملف غير موجود لا ينجح");
         let err = result.err().unwrap_or_default();
@@ -3681,9 +3947,15 @@ mod tests {
         // (٢) محجوزة تُحرَّر أثناء الانتظار ⇒ انتظار مُعلَن **بزمنه المقيس**،
         // و**الإعلان قبل الحجب لا بعده**: نُسجّل لحظة الإعلان ولحظة الاكتساب
         // ونقارنهما. الحاجز يُمسَك على خيط آخر مدّةً (800ms) أطول من مهلة
-        // القياس (400ms)، فالتوقيت مضبوط لا رهين مصادفة جدولة.
+        // القياس (400ms).
+        //
+        // **وكان هنا نومٌ ٦٠ms ثم يُفترض أن الخيط أخذ الفتحة** — وهو الرهان
+        // نفسه على الجدولة الذي أسقط هذا الفحص على العدّاء (`assert!(busy.waited)`
+        // و`waited == false`: الخيط لم يكن قد أخذ الفتحة، فالاكتساب الثاني مرّ
+        // بلا انتظار). فصار الانتظار **إعلاناً بمهلة مسقوفة**: بلوغ `Acquired`
+        // دليلٌ أن الفتحة مأخوذة الآن.
         let holder = acquire_held_on_thread(&name, 1, Duration::from_millis(800));
-        std::thread::sleep(Duration::from_millis(60));
+        holder.wait_for(HeldEvent::Acquired, "أخذ الحاجز الفتحة");
         let announced_at = Arc::new(Mutex::new(None::<std::time::Instant>));
         let acquired_at = Arc::new(Mutex::new(None::<std::time::Instant>));
         let (aa, ac) = (announced_at.clone(), acquired_at.clone());
@@ -3720,7 +3992,10 @@ mod tests {
             "ت-ب/الإعلان الصادق: حرّة ⇒ waited=false · محجوزة ⇒ waited=true بعد {:?} (المقيس في المستدعي {measured:?})",
             busy.waited_for
         );
-        assert!(holder.join().unwrap_or(false), "الحاجز كان يحمل الرمز فعلاً");
+        // **والتحرير بإعلان لا بمضيّ ٨٠٠ms**: ننتظر `Released` (وهي بعد إسقاط
+        // الحارس) ثم نُنهي الخيط، فلا يبقى في الفحص انتظارٌ بلا دليل.
+        holder.wait_for(HeldEvent::Released, "إطلاق الحاجز الفتحة");
+        assert!(holder.join(), "الحاجز كان يحمل الرمز فعلاً");
     }
 
     /// عملية ثالثة: تتحقّق أن السقف كامل بعد موت الحاجز.
@@ -4144,8 +4419,10 @@ mod tests {
         // ويُمسَك على خيط آخر **مدّة** (لا نداءً عابراً): وإلا لتحرّر قبل حكم
         // «الرمزان محجوزان» فصار الحكم على زوج حرّ — قياس بلا موضوع.
         let second = acquire_held_on_thread(&name, MAX_LIMIT, Duration::from_millis(600));
-        // ننتظر قليلاً حتى يقع الاكتساب فعلاً قبل الحكم (لا مصادفة جدولة).
-        std::thread::sleep(Duration::from_millis(100));
+        // **انتظار الإعلان لا نوم**: «أُخذ الرمز» حدثٌ يُنتظر بمهلة مسقوفة —
+        // والنوم ١٠٠ms كان الرهان نفسه على الجدولة (وهو ما أسقط شقيقه في
+        // `a_free_slot_is_taken_without_waiting_and_a_taken_one_reports_its_wait`).
+        second.wait_for(HeldEvent::Acquired, "أخذ الرمز الثاني");
 
         // وفحص العكس: الرمزان محجوزان الآن ⇒ حصرية ثانية تنتهي مهلتها.
         // (وطلبها على هذا الخيط مرفوض تراكبياً — فيُقاس على خيط آخر.)
@@ -4157,7 +4434,7 @@ mod tests {
         );
 
         // بعد التحرير: الحصرية تنجح فوراً — لا رمز ضاع ولا رمز زاد.
-        assert!(second.join().unwrap_or(false), "الرمز الثاني أُخذ فعلاً");
+        assert!(second.join(), "الرمز الثاني أُخذ فعلاً");
         drop(held);
         let (ok4, err4, waited4) = acquire_measured_on_thread(&name, 1, Duration::from_secs(5));
         assert!(ok4, "الرمزان حُرّان بعد التحرير: {err4}");

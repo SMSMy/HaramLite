@@ -3,7 +3,7 @@
   "id": "browser.popup",
   "title": "المنبثقة (popup.html + popup.js)",
   "evaluator": "scripts/check-browser-rows.mjs",
-  "evaluator_sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244",
+  "evaluator_sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f",
   "engine": "jsdom",
   "measured": true,
   "verdict": "pass",
@@ -93,19 +93,19 @@
   "surface": [
     {
       "path": "browser-extension/popup.html",
-      "sha256": "052fe73e817b530908b8b70dd91940f24f3678172a76aecaeffaa358ce22fb22"
+      "sha256": "cda238711f53a0068fa00000b73288909396ddabc942c18e81eac58bcded4147"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "6323ee9bd4f44c8b9fe0769dbbf62b48a6c5ee8bb8b5602cf3851b4c74b36216"
+      "sha256": "6c789de13178cbec41ce246b0669e2cf682e85ebe92f6f73e3f32b496e983757"
     },
     {
       "path": "browser-extension/manifest.json",
-      "sha256": "78ada100c194d656c5102adf1e0a12ce5155bb6ac87063c819b800a25a88d41f"
+      "sha256": "a5ef41d46fb737a4f6977c9d3daeefdb6f41dcf1a99895552bf79656730ea619"
     },
     {
       "path": "scripts/check-browser-rows.mjs",
-      "sha256": "91006b29ce43b70c8a99283be839360aa8ce4fdb4f19e7a329286b86d3da7244"
+      "sha256": "b95916d82ec64cf5b581fba91bcf2373a6e95822ca9a56739f20ab996771218f"
     }
   ]
 }

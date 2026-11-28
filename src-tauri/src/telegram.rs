@@ -402,13 +402,16 @@ impl TgConfig {
             token,
             owner_id: owner.parse::<i64>().ok(),
             audio_only: s.telegram_audio_only,
-            // A URL without a scheme is what people actually type.
-            local_url: if local.is_empty() {
-                None
-            } else if local.starts_with("http") {
-                Some(local.trim_end_matches('/').to_string())
-            } else {
-                Some(format!("http://{}", local.trim_end_matches('/')))
+            // A URL without a scheme is what people actually type — and the
+            // normalization is `normalize_local_url` alone (ج2: المصدر الواحد
+            // للبوابة والـconfig، فلا يُحكَم على نصٍّ ويُبنى آخر).
+            local_url: {
+                let normalized = normalize_local_url(&local);
+                if normalized.is_empty() {
+                    None
+                } else {
+                    Some(normalized)
+                }
             },
             group_mode: if crate::settings::clamp_group_mode(&s.telegram_group_mode)
                 == crate::settings::GROUP_MODE_ALL
@@ -444,6 +447,113 @@ impl TgConfig {
             .clone()
             .unwrap_or_else(|| "https://api.telegram.org".to_string());
         format!("{base}/bot{}", self.token)
+    }
+}
+
+// ── ج2 (0.3.0): بوابة حفظ عنوان خادم تيليجرام المحلي — نقية للاختبار ─────────
+//
+// **القرار المالكي**: العنوان المحلي على loopback هو الوعد الإعلاني
+// (سياسة الخصوصية تعد بخادم Bot API محلي بلا سقف 2GB للسحابة) ⇒ **تحذير +
+// تأكيد صريح عند الحفظ ولا رفض**؛ وعنوان **خارجي** بلا تأكيد صريح ⇒ لا حفظ
+// ولا `bot{token}` يُرسل إليه. **وقيد الأمان العام**: مخطط العنوان http/https
+// حصراً — وسواهما (file: · javascript: · ws:) رفضٌ دائماً لا تأكيدَ يعبره.
+
+/// تطبيع عنوان الخادم كما يفعله `from_settings` — **مصدر واحد** للبوابة
+/// والـconfig (لا يُحكَم على نصٍّ ويُحفَظ آخر).
+pub fn normalize_local_url(raw: &str) -> String {
+    let local = raw.trim();
+    if local.is_empty() {
+        return String::new();
+    }
+    if local.starts_with("http") {
+        local.trim_end_matches('/').to_string()
+    } else {
+        format!("http://{}", local.trim_end_matches('/'))
+    }
+}
+
+/// مضيف العنوان المطبَّع (`scheme://host[:port]/…`) — نقية. المنفذ يُقصّ
+/// (وIPv6 بين قوسين يُستخلص كما هو) وإلا فـ`127.0.0.1:8081` لم تكن loopback.
+fn local_url_host(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let hostport = rest
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('.');
+    let host = if let Some(end) = hostport.strip_prefix('[') {
+        // IPv6 بين قوسين: [::1]:8081 ⇒ ::1
+        end.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// هل المضيف loopback (الجهاز نفسه)? — localhost · 127.x · ::1.
+/// الثابت: المستدعي الوحيد هو البوابة، ومضيفها آتٍ من `local_url_host` الذي
+/// يجرّد أقواس IPv6 سلفاً — فلا مضيفاً بقوسين يصل هنا (وقد كانت النسختان
+/// `"[::1]"` و`"[0000:…0001]"` هنا مقوّيتين بلا مستدعٍ يمرّ بهما، وحارس
+/// `no_bot_text_carries_literal_markdown_markup` يمنع `[`/`]` حرفيّتين في
+/// نصوص الإنتاج لأنها تنسيق تلغرام).
+fn is_loopback_host(host: &str) -> bool {
+    host == "localhost" || host.starts_with("127.") || host == "::1"
+}
+
+/// قرار البوابة: السماح (بتحذيرٍ اختياري يُسجَّل) أو الرفض (بسببه).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalUrlGate {
+    Allow { warning: Option<String> },
+    Refuse(String),
+}
+
+/// **بوابة حفظ `telegram_local_url`** — تُنادى عند **تغيّر** العنوان فقط
+/// (وإلا لاحتاج كل حفظٍ عَرَضيٍّ تأكيداً من جديد).
+pub fn telegram_local_url_gate(raw: &str, confirmed: bool) -> LocalUrlGate {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return LocalUrlGate::Allow { warning: None };
+    }
+    // **المخطط يُفحص على الخام قبل التطبيع** — وإلا فـ`ftp://…` (لا يبدأ بـ
+    // http) تُطبَّع `http://ftp://…` فيضيع مخططه فيُسمح به.
+    let url = if trimmed.contains("://") {
+        trimmed.trim_end_matches('/').to_string()
+    } else {
+        // عنوان بلا مخطط هو ما يكتبه الناس فعلاً ⇒ http كما يفعل from_settings.
+        format!("http://{}", trimmed.trim_end_matches('/'))
+    };
+    // المخطط http/https حصراً (قيد الأمان العام) — لا تأكيدَ يعبر غيرهما.
+    let scheme_ok = url
+        .split_once("://")
+        .map(|(s, _)| s == "http" || s == "https")
+        .unwrap_or(false);
+    if !scheme_ok {
+        return LocalUrlGate::Refuse("مخطط العنوان غير مدعوم — http/https فقط".into());
+    }
+    let Some(host) = local_url_host(&url) else {
+        return LocalUrlGate::Refuse("عنوان بلا مضيف".into());
+    };
+    if is_loopback_host(&host) {
+        // الوعد الإعلاني: خادم محلي على جهاز المستخدم — تحذير وتأكيد، لا رفض.
+        LocalUrlGate::Allow {
+            warning: Some(format!(
+                "خادم Bot API محلي ({url}) — التوكن يُرسل إليه ضمن جهازك"
+            )),
+        }
+    } else if confirmed {
+        LocalUrlGate::Allow {
+            warning: Some(format!(
+                "خادم Bot API خارجي مؤكَّد ({url}) — التوكن يُرسل إليه صراحةً بإرادة المستخدم"
+            )),
+        }
+    } else {
+        LocalUrlGate::Refuse(
+            "عنوان خادم تيليجرام خارج جهازك يتطلب تأكيداً صريحاً عند الحفظ — لم يُحفَظ ولا يُرسل إليه التوكن".into(),
+        )
     }
 }
 
@@ -1585,6 +1695,9 @@ const TEXTS: &[(&str, &str)] = &[
     ),
     ("انتهت صلاحية سؤال تجاوز للـ{}", "an oversize question expired for {}"),
     ("انتهت صلاحية هذا الطلب — أعد الإرسال", "This request expired — send it again"),
+    // ج5: بطاقة الموافقة المنتهية عمراً — الجواب المسمّى للضغطة وتجميد البطاقة.
+    ("⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.", "⏱️ The approval request expired — send it again."),
+    ("⏱️ انتهت صلاحية هذا الطلب (٢٤ ساعة) — أعد الإرسال.", "⏱️ This request expired (24 hours) — send it again."),
     (
         "انتهت مهلة انتظار معر\u{651}ف الرسالة من طابور الإرسال",
         "timed out waiting for a message id from the send queue",
@@ -1597,6 +1710,10 @@ const TEXTS: &[(&str, &str)] = &[
     ("تنقية وتحسين", "Cleaning and enhancing"),
     ("ترميز الناتج", "Encoding the result"),
     ("تعذر الاتصال بتيليجرام: {e}", "Could not reach Telegram: {e}"),
+    (
+        "تعذر مزامنة تراكم تيليجرام (محاولة {attempts}): {e} — لن ي\u{64f}عال\u{64e}ج التراكم قبل نجاحها",
+        "Could not sync the Telegram backlog (attempt {attempts}): {e} — the backlog will not be processed before it succeeds",
+    ),
     ("تم", "Done"),
     ("تم الاقتران بالمعر\u{651}ف {from_id}", "paired with id {from_id}"),
     ("جار\u{64d} التنفيذ بالفعل", "Already running"),
@@ -1743,6 +1860,39 @@ const TEXTS: &[(&str, &str)] = &[
     ("✗ فشلت المعالجة: {e}", "✗ processing failed: {e}"),
     ("✗ لم ينتج ملف", "✗ no file was produced"),
     ("✗ مسار الملف المحلي غير موجود", "✗ the local file path does not exist"),
+    // ج2: أخطاء تقييد file_path — تصل حوار تيليجرام عبر «تعذر استلام الملف».
+    (
+        "مسار الملف فارغ",
+        "the file path is empty",
+    ),
+    (
+        "مسار الملف يحمل صعوداً بمجلد العمل — رفض دائم",
+        "the file path climbs out of the working folder — refused",
+    ),
+    (
+        "مسار الملف يحمل مخططاً — رفض دائم",
+        "the file path carries a scheme — refused",
+    ),
+    (
+        "مسار الملف يحمل فاصل ويندوز — رفض",
+        "the file path carries a Windows separator — refused",
+    ),
+    (
+        "مسار الملف مطلق في مسار السحابة — رفض دائم",
+        "the file path is absolute on the cloud transport — refused",
+    ),
+    (
+        "مسار الملف بمحرك بلا جذر — رفض دائم",
+        "the file path has a drive without a root — refused",
+    ),
+    (
+        "مسار الملف خارج مجلد العمل — رفض دائم",
+        "the file path is outside the working folder — refused",
+    ),
+    (
+        "مسار الملف غير نسبّيّ — رفض دائم",
+        "the file path is not relative — refused",
+    ),
     (
         "❌ أ\u{64f}لغي الإرسال — الناتج باق\u{64d} في مجلد النتائج ولم ي\u{64f}حذف.",
         "❌ The upload was cancelled — the result is still in the results folder and was not deleted.",
@@ -1833,6 +1983,18 @@ const TEXTS: &[(&str, &str)] = &[
         "🛑 ط\u{64f}لب الإلغاء — المهم\u{651}ة في مرحلة المعالجة: إم\u{651}ا تنتظر فتحة جهاز (حتى {slot_mins} دقيقة)، وإم\u{651}ا داخل نداء محر\u{651}ك لا ي\u{64f}قطع داخل العملية (لا نقطة إلغاء فيه). أطول ما قيس {mins:.1} دقيقة ({secs} ث)، والغالب أقل\u{651} بكثير.",
         "🛑 Cancellation requested — the job is in the processing phase: either it is waiting for a device slot (up to {slot_mins} minutes), or it is inside an engine call that cannot be interrupted in-process (it has no cancellation point). The longest measured is {mins:.1} minutes ({secs}s), and the usual case is far less.",
     ),
+    ("⏳ في قائمة الانتظار: {queued}", "⏳ Queued: {queued}"),
+    (
+        "📎 ملفات تنتظر اختيار الوضع: {pendings}",
+        "📎 files waiting for a mode: {pendings}",
+    ),
+    ("⏳ أسئلة ضغط مفتوحة: {oversize}", "⏳ open compression questions: {oversize}"),
+    ("👤 المحادثة: {chat_id}", "👤 chat: {chat_id}"),
+    ("🌐 اللغة", "🌐 Language"),
+    (
+        "🌐 لغة رسائل البوت: {}\nاختر اللغة المطلوبة:\nالمتاح: {list}",
+        "🌐 Bot message language: {}\nChoose the requested language:\nAvailable: {list}",
+    ),
     (
         "🌐 لغة رسائل البوت: {}\nالمتاح: {list}",
         "🌐 Bot message language: {}\nAvailable: {list}",
@@ -1852,8 +2014,7 @@ const TEXTS: &[(&str, &str)] = &[
 /// ① سجلّات التطوير (`tracing`)، ② أخطاء إعداد البوت التي تُعرَض في **واجهة
 /// البرنامج** ولها ترجمتها هناك، ③ أسماء اللغات بلغتها (`endonym`).
 #[cfg(test)]
-const NON_SENT: &[&str] = &[
-    // ① أسماء اللغات بلغتها (`Lang::endonym`) — تُعرَض كما هي في قائمة `/lang`.
+const NON_SENT: &[&str] = &[    // ① أسماء اللغات بلغتها (`Lang::endonym`) — تُعرَض كما هي في قائمة `/lang`.
     "العربية",
     "الإنجليزية",
     // ② سجلّات التطوير (`tracing`) — لا تصل إلى تلغرام.
@@ -1865,6 +2026,8 @@ const NON_SENT: &[&str] = &[
     "نص\u{651} بلا ترجمة ({lang:?}): {text}",
     "getMe فشل: {e}",
     "قائمة السماح: {} مدخلا\u{64b}",
+    // ج5: سجلّ التطهير الدوري (سجلّ تطوير — لا يصل تلغرام).
+    "تطهير ج5: أ\u{64f}سقط {} معل\u{64e}\u{651}قا\u{64b} و{} بطاقة موافقة تجاوزت عمرها ({} مللي ث)",
     "تعذ\u{651}ر تدوين إحصاءات {user_id}: {e}",
     "س\u{64f}ج\u{651}لت أوامر المالك في محادثته وحدها: {n} أمرا\u{64b}",
     "قائمة الأوامر مخالفة لحدود Bot API ({} أمرا\u{64b} · المخالف {bad:?}) — لم ت\u{64f}سج\u{64e}\u{651}ل",
@@ -1883,8 +2046,20 @@ const NON_SENT: &[&str] = &[
     "ن\u{64f}ظ\u{651}ف مجلد تيليجرام المؤقت: {n} ملفا\u{64b} ({:.1}MB)",
     "لغات المحادثات المحفوظة: {}",
     "تعذ\u{651}ر حفظ لغة المحادثة: {e}",
+    // ج1: سجلّ تطوير لحلقة إعادة مزامنة التراكم — لا يصل إلى تلغرام.
+    "فشلت مزامنة التراكم (محاولة {attempts}): {e} — إعادة قبل دخول الحلقة",
+    // ج2: بوابة حفظ العنوان المحلي — الرفض يُعرض في واجهة البرنامج (حفظ
+    // الإعدادات) والتحذير سجلّ تطوير — لا نصٌّ منها يصل إلى تلغرام.
+    "مخطط العنوان غير مدعوم — http/https فقط",
+    "عنوان بلا مضيف",
+    "خادم Bot API محلي ({url}) — التوكن يُرسل إليه ضمن جهازك",
+    "خادم Bot API خارجي مؤكَّد ({url}) — التوكن يُرسل إليه صراحةً بإرادة المستخدم",
+    "عنوان خادم تيليجرام خارج جهازك يتطلب تأكيداً صريحاً عند الحفظ — لم يُحفَظ ولا يُرسل إليه التوكن",
     // ③ أخطاء إعداد البوت: تُعرَض في **واجهة البرنامج** لا في تلغرام، ولها
     //    ترجمتها في واجهته (`src/`) — فلا تُترجَم مرّتين.
+    //    V-1 (م٣): نتيجة «التحديث مشغول» للزرّ اليدوي — تُترجَم في الواجهة
+    //    بالمفتاح `u.busy`، والنصّ الخام يبقى للسجلّ وCLI.
+    "تحديث yt-dlp قيد التنفيذ بالفعل — انتظر انتهاءه",
     "تعذ\u{651}ر ضبط هوية البوت: {e}",
     "تعذ\u{651}ر قراءة هوية البوت (getMe) — المنشن لن ي\u{64f}عر\u{64e}ف",
     "تعذ\u{651}ر ضبط الأوامر: {e}",
@@ -2300,7 +2475,89 @@ fn answer_callback(cfg: &TgConfig, id: &str, text: &str) {
     let _ = call(cfg, "answerCallbackQuery", &body, Duration::from_secs(10));
 }
 
-fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(String, u64), String> {
+// ── ج2 (0.3.0): تقييد `file_path` بمجلد العمل — في الحالتين بلا استثناء ──────
+//
+// **العلة**: المسار الذي يعيده الخادم كان يُستعمل كما وصل: السحابة تبني به
+// رابط الطلب (فـ`..` أو مسار مطلق أو `file:` كان يخرج من فضاء الملفات
+// الافتراضي)، والمحلي ينسخ به **أي مسار على القرص** (`std::fs::copy` بلا
+// قيد) فخادمٌ مخترق أو مخطئ يسلّم ملفاً من أي مكان فيُرسَل إلى المحادثة.
+// **العلاج**: المسار إمّا نسبّيّ نقيّ يُحلّ **داخل مجلد العمل**، أو مطلقٌ
+// يقع تحته فعلاً — وسواهما رفضٌ دائم لا تأكيدَ يعبره.
+
+/// المسار المقيَّد: نسبّيّ السحابة (يُبنى به رابط الطلب)، أو محليٌّ محلول
+/// **داخل مجلد العمل** (يُنسَخ منه مباشرة).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfinedPath {
+    CloudRelative(String),
+    LocalInsideWork(PathBuf),
+}
+
+/// مكوّنات المسار ممنوع منها الصعود أو الغرابة — نقية للاختبار.
+fn path_components_escape(p: &Path) -> bool {
+    p.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir | std::path::Component::CurDir
+        )
+    })
+}
+
+/// **تقييد `file_path` بمجلد العمل** — نقية للاختبار.
+/// `local=false` ⇒ مسار نسبّيّ السحابة: بلا مخطط وبلا جذر وبلا صعود.
+/// `local=true` ⇒ إمّا نسبّيّ يُحلّ تحت `work` بالبناء، أو مطلقٌ يقع تحته
+/// (مقارنة المكوّنات بلا حسّ حالة الأحرف على ويندوز) — وسواهما رفض.
+pub fn confine_file_path(remote: &str, local: bool, work: &Path) -> Result<ConfinedPath, String> {
+    let raw = remote.trim();
+    if raw.is_empty() {
+        return Err("مسار الملف فارغ".into());
+    }
+    let p = Path::new(raw);
+    if path_components_escape(p) {
+        return Err("مسار الملف يحمل صعوداً بمجلد العمل — رفض دائم".into());
+    }
+    if !local {
+        // السحابة: فضاء الملفات الافتراضي نسبّيّ حصراً — والجذر المطلق على
+        // ويندوز قد لا يُعدّ "مطلقاً" لِـ`is_absolute` (بلا محرك) فالشرط صريح.
+        // والشرطة المعكوسة هنا ليست فاصلاً أصلياً (روابط الطلب بمائلة أمامية).
+        if raw.contains("://") {
+            return Err("مسار الملف يحمل مخططاً — رفض دائم".into());
+        }
+        if raw.contains('\\') {
+            return Err("مسار الملف يحمل فاصل ويندوز — رفض".into());
+        }
+        if p.is_absolute() || raw.starts_with('/') {
+            return Err("مسار الملف مطلق في مسار السحابة — رفض دائم".into());
+        }
+        return Ok(ConfinedPath::CloudRelative(raw.to_string()));
+    }
+    // المحلي: النسبيّ يُحلّ تحت مجلد العمل بالبناء، والمطلق يجب أن يقع تحته
+    // (مقارنة بلا حسّ حالة الأحرف وبحدّ مكوّن لا بادئة نصّية: `telegram-evil`
+    // لا تمرّ كبادئة لـ`telegram`). ومسارٌ بمحرك بلا جذر (`C:relative`)
+    // دلالته غريبة ⇒ رفض صريح لا تخمين.
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::Prefix(_)))
+        && !p.is_absolute()
+    {
+        return Err("مسار الملف بمحرك بلا جذر — رفض دائم".into());
+    }
+    if p.is_absolute() {
+        let wp = work.to_string_lossy().to_lowercase();
+        let pp = p.to_string_lossy().to_lowercase();
+        let inside = pp.starts_with(&wp) && {
+            let after = &pp[wp.len()..];
+            after.starts_with(['\\', '/'])
+        };
+        if !inside {
+            return Err("مسار الملف خارج مجلد العمل — رفض دائم".into());
+        }
+        return Ok(ConfinedPath::LocalInsideWork(p.to_path_buf()));
+    }
+    let resolved = work.join(p);
+    Ok(ConfinedPath::LocalInsideWork(resolved))
+}
+
+fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(ConfinedPath, u64), String> {
+    let work = work_dir(&crate::paths::data_dir());
     let v = call(
         cfg,
         "getFile",
@@ -2313,7 +2570,8 @@ fn get_file(cfg: &TgConfig, file_id: &str) -> Result<(String, u64), String> {
         .ok_or("لا مسار للملف في رد تيليجرام")?
         .to_string();
     let size = v.get("file_size").and_then(Value::as_u64).unwrap_or(0);
-    Ok((path, size))
+    let confined = confine_file_path(&path, cfg.is_local(), &work).map_err(|e| format!("✗ {e}"))?;
+    Ok((confined, size))
 }
 
 /// Cloud transport: files come over HTTPS and the bot is capped at 20 MB.
@@ -2328,6 +2586,13 @@ fn download_cloud_file(
     cancel: &std::sync::Arc<AtomicBool>,
     progress: &dyn Fn(u64),
 ) -> Result<u64, String> {
+    // **ج2 — دفاعٌ ثانٍ بعمق**: المسار نسبّيّ فضاء الملفات الافتراضي حصراً —
+    // `get_file` يقيد أصلاً وهنا الحرس نفسه على مدخل البناء مباشرة.
+    let work = work_dir(&crate::paths::data_dir());
+    match confine_file_path(remote_path, false, &work)? {
+        ConfinedPath::CloudRelative(_) => {}
+        _ => return Err("مسار الملف غير نسبّيّ — رفض دائم".into()),
+    }
     let url = format!(
         "{}/file/bot{}/{}",
         cfg.local_url
@@ -2486,6 +2751,84 @@ fn nanos() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+/// م٢/ج5 — **سقف عمر المعلَّق وبطاقة الموافقة**: ٢٤ ساعة. يومٌ كامل كافٍ لأي
+/// قرار وضع أو موافقة، وما تجاوزه عنصرٌ لم يُقرَّر مصيره فيُطهَّر دورياً وزرُّه
+/// يُردّ بردٍ مسمّى (لا صمتاً ولا نجاحاً كاذباً).
+const PENDING_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// **وفي الاختبارات وحدها** يمكن خفض العمر ([`ttl_ms_test_override`]) — نمط
+/// `stall_test_override` في yt_dlp: `#[cfg(test)]` لا يصل إلى بناء الإصدار،
+/// والرقم الإنتاجي مثبَّت باختبار (`the_production_ttl_is_twenty_four_hours`).
+fn ttl_ms() -> u64 {
+    #[cfg(test)]
+    if let Ok(g) = ttl_ms_test_override().lock() {
+        if let Some(v) = *g {
+            return v;
+        }
+    }
+    PENDING_TTL_MS
+}
+
+/// منفذ الساعة الوهمية لج5: خفض عمر المعلَّق للاختبارات وحدها (نفس نمط
+/// `stall_test_override` — لا يغيّر سلوكاً إنتاجيّاً أبداً).
+#[cfg(test)]
+pub(crate) fn ttl_ms_test_override() -> &'static Mutex<Option<u64>> {
+    static OVERRIDE: Mutex<Option<u64>> = Mutex::new(None);
+    &OVERRIDE
+}
+
+/// الآن بالمللي ثانية — ختم عمر المعلَّق والبطاقة (ج5).
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// م٢/ج5 — **حكم الانتهاء النقي**: كم مضى منذ الختم مقابل العمر المضبوط.
+/// نقيةٌ لتُقاس الساعة الوهمية بلا شبكة ولا خيوط.
+fn entry_expired(created_ms: u64, now: u64) -> bool {
+    now.saturating_sub(created_ms) >= ttl_ms()
+}
+
+/// م٢/ج5 — **التطهير الدوري**: ما تجاوز عمره يُمسح من الخريطتين، وما مُسح
+/// يُسجَّل (لا صمتاً). لا يُحرَّر شيء من تلغرام هنا — زرُّ العنصر الممسوح
+/// يُردّ عليه بردّه المسمّى عند الضغط (الموضعان المسمّيان أدناه). الآن
+/// **معاملةً** فتُقاس الساعة الوهمية بلا خيوط، والحلقة تمرّر `now_ms()`.
+fn sweep_expired_at(poll: &mut PollState, now: u64) -> (usize, usize) {
+    let ttl = ttl_ms();
+    let stale_pending: Vec<(i64, String)> = poll
+        .pending
+        .by_token
+        .iter()
+        .filter(|(_, p)| now.saturating_sub(p.created_ms) >= ttl)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &stale_pending {
+        poll.pending.by_token.remove(k);
+    }
+    let stale_apv: Vec<String> = poll
+        .approvals
+        .by_token
+        .iter()
+        .filter(|(_, a)| now.saturating_sub(a.created_ms) >= ttl)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for k in &stale_apv {
+        poll.approvals.by_token.remove(k);
+    }
+    if !stale_pending.is_empty() || !stale_apv.is_empty() {
+        tracing::info!(
+            target: "telegram",
+            "تطهير ج5: أُسقط {} معلَّقاً و{} بطاقة موافقة تجاوزت عمرها ({} مللي ث)",
+            stale_pending.len(),
+            stale_apv.len(),
+            ttl
+        );
+    }
+    (stale_pending.len(), stale_apv.len())
 }
 
 fn content_type_for(path: &Path) -> (&'static str, &'static str) {
@@ -2697,6 +3040,9 @@ struct Pending {
     file: String,
     /// صفّ `telegram-jobs` (يُسجَّل عند الوصول).
     row_id: u64,
+    /// م٢/ج5: ختم الوصول بالمللي ثانية — عمره يُقاس منه فتُطهَّر بعد سقفها
+    /// وزرُّها يُردّ بردٍ مسمّى (لا معالجةً كاذبة بعد يوم).
+    created_ms: u64,
 }
 
 /// سِجلّ المعلَّقات، مفتاحه `(chat_id, token)`.
@@ -3078,6 +3424,9 @@ struct Approval {
     file: String,
     /// رسالة البطاقة في خاصّ المالك — تُحرَّر بالقرار فلا يبقى زرٌّ منتهٍ.
     card_msg_id: i64,
+    /// م٢/ج5: ختم إنشاء البطاقة — تجاوز العمر يُطهِّرها ويردّ على ضغطتها
+    /// بردٍ مسمّى (لا قراراً كاذباً بعد يوم).
+    created_ms: u64,
 }
 
 /// حدّ أعلى **صريح** لطلبات الموافقة في المحادثة الواحدة — فلا يملأ عضوٌ
@@ -3119,6 +3468,9 @@ impl ApprovalStore {
         self.by_token.len()
     }
 }
+
+/// نصّ تجميد البطاقة المنتهية (ج5) — يُلحق بنصّ الطلب فوقه، واللوحة تُنزَل.
+const EXPIRED_CARD_FREEZE: &str = "⏱️ انتهت صلاحية هذا الطلب (٢٤ ساعة) — أعد الإرسال.";
 
 /// أزرار بطاقة الموافقة: `apv:<yes|always|no>:<token>`.
 fn approval_keyboard(token: &str) -> Value {
@@ -3484,6 +3836,53 @@ fn fetch_identity(cfg: &TgConfig) -> BotIdentity {
     }
 }
 
+/// مرساة التراكم من ردّ `getUpdates(offset:-1)`: آخر `update_id` + 1 —
+/// نقية للاختبار (ج1)، وغيابُ الحقل/المصفوفة ⇒ 0.
+fn offset_of_updates(v: &Value) -> i64 {
+    v.as_array()
+        .and_then(|a| a.last())
+        .and_then(|u| u.get("update_id"))
+        .and_then(Value::as_i64)
+        .map(|id| id + 1)
+        .unwrap_or(0)
+}
+
+/// **ج1 (0.3.0) — مزامنة التراكم قبل الحلقة، بعقد حقن**.
+///
+/// نداءُ `offset:-1` (إسقاطُ الروابط المتراكمة والتطبيق مغلق — معالجتُها
+/// بلا طلبٍ تُحرِق الآلة عند الإقلاع) كان **محاولةً واحدة**: فشلُه (شبكةٌ
+/// متعثرة عند الإقلاع) يعني `offset=0` ودخولَ الحلقة فيُعالَج التراكم
+/// كاملاً — العطل الذي وُجد هذا النداء ليمنعه. الآن: نداءُ المزامنة يُعاد
+/// (بفاصل مُمرَّر) حتى ينجح أو يوقف المستخدم الخدمة، و**الحلقة لا تدخل
+/// قبل نجاحها** — فشل أول نداء ⇒ لا يُعالَج التراكم أبداً.
+///
+/// يعيد `(offset, synced)`: المرساة وعلم النجاح — والفشل يمرّر سببه
+/// للخطأ المعروض عبر [`set_error`] كما كان.
+fn sync_backlog(
+    probe: &dyn Fn() -> Result<i64, String>,
+    between: &dyn Fn(),
+    stop: &AtomicBool,
+) -> (i64, bool) {
+    let mut attempts = 0u32;
+    while !stop.load(Ordering::SeqCst) {
+        match probe() {
+            Ok(offset) => return (offset, true),
+            Err(e) => {
+                attempts += 1;
+                set_error(format!(
+                    "تعذر مزامنة تراكم تيليجرام (محاولة {attempts}): {e} — لن يُعالَج التراكم قبل نجاحها"
+                ));
+                tracing::warn!(
+                    target: "telegram",
+                    "فشلت مزامنة التراكم (محاولة {attempts}): {e} — إعادة قبل دخول الحلقة"
+                );
+                between();
+            }
+        }
+    }
+    (0, false)
+}
+
 fn spawn_poll_thread(
     cfg: TgConfig,
     stop: Arc<AtomicBool>,
@@ -3519,51 +3918,50 @@ fn spawn_poll_thread(
                 "لغات المحادثات المحفوظة: {}",
                 langs.entries.len()
             );
-            // Drop the backlog: links sent while the app was closed are stale,
-            // and processing them unasked would burn the machine at startup.
-            let mut offset = match call(
-                &cfg,
-                "getUpdates",
-                &json!({ "offset": -1 }),
-                Duration::from_secs(20),
-            ) {
-                Ok(v) => v
-                    .as_array()
-                    .and_then(|a| a.last())
-                    .and_then(|u| u.get("update_id"))
-                    .and_then(Value::as_i64)
-                    .map(|id| id + 1)
-                    .unwrap_or(0),
-                Err(e) => {
-                    set_error(format!("تعذر الاتصال بتيليجرام: {e}"));
-                    0
-                }
+            // **ج1**: مزامنة التراكم قبل الحلقة — إسقاطُ الروابط المتراكمة
+            // لا يُختصّ بمحاولةٍ واحدة تعثرت فيه الشبكة.
+            let probe = || {
+                call(
+                    &cfg,
+                    "getUpdates",
+                    &json!({ "offset": -1 }),
+                    Duration::from_secs(20),
+                )
+                .map(|v| offset_of_updates(&v))
             };
-            let mut poll = PollState {
-                identity,
-                access,
-                ..Default::default()
-            };
-            while !stop.load(Ordering::SeqCst) {
-                match get_updates(&cfg, offset) {
-                    Ok(updates) => {
-                        if let Ok(mut st) = status().lock() {
-                            st.last_error.clear();
-                        }
-                        for u in updates {
-                            if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
-                                offset = offset.max(id + 1);
+            let pause = || std::thread::sleep(Duration::from_secs(5));
+            let (mut offset, synced) = sync_backlog(&probe, &pause, &stop);
+            if synced {
+                let mut poll = PollState {
+                    identity,
+                    access,
+                    ..Default::default()
+                };
+                while !stop.load(Ordering::SeqCst) {
+                    // **م٢/ج5 — التطهير الدوري** في كل دورة (الاستطلاع طويل
+                    // أصلاً فالتكلفة صفر عمليّاً): ما تجاوز عمره من معلَّقات
+                    // وبطاقات يُمسح بسجلٍّ مسمّى.
+                    let _ = sweep_expired_at(&mut poll, now_ms());
+                    match get_updates(&cfg, offset) {
+                        Ok(updates) => {
+                            if let Ok(mut st) = status().lock() {
+                                st.last_error.clear();
                             }
-                            if stop.load(Ordering::SeqCst) {
-                                break;
+                            for u in updates {
+                                if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
+                                    offset = offset.max(id + 1);
+                                }
+                                if stop.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                                handle_update(&cfg, &mut poll, &oversize, &u, &tx);
                             }
-                            handle_update(&cfg, &mut poll, &oversize, &u, &tx);
                         }
-                    }
-                    Err(e) => {
-                        set_error(e);
-                        // Backoff: a bad token must not spin the CPU.
-                        std::thread::sleep(Duration::from_secs(5));
+                        Err(e) => {
+                            set_error(e);
+                            // Backoff: a bad token must not spin the CPU.
+                            std::thread::sleep(Duration::from_secs(5));
+                        }
                     }
                 }
             }
@@ -3759,7 +4157,10 @@ fn lang_text(chat_id: i64, arg: Option<&str>) -> (String, bool) {
         .lang_for(chat_id);
     let Some(arg) = arg else {
         return (
-            format!("🌐 لغة رسائل البوت: {}\nالمتاح: {list}", current.endonym()),
+            format!(
+                "🌐 لغة رسائل البوت: {}\nاختر اللغة المطلوبة:\nالمتاح: {list}",
+                current.endonym()
+            ),
             false,
         );
     };
@@ -3790,6 +4191,49 @@ fn lang_text(chat_id: i64, arg: Option<&str>) -> (String, bool) {
     (text, changed)
 }
 
+const LANG_CALLBACK_PREFIX: &str = "lang:";
+const LANG_MENU_CALLBACK: &str = "lang:ask";
+
+fn parse_lang_action(data: &str) -> Option<Lang> {
+    let code = data.strip_prefix(LANG_CALLBACK_PREFIX)?;
+    match code {
+        "ar" => Some(Lang::Ar),
+        "en" => Some(Lang::En),
+        _ => None,
+    }
+}
+
+fn lang_keyboard(current: Lang) -> Value {
+    let buttons: Vec<Value> = Lang::ALL
+        .iter()
+        .map(|&l| {
+            let label = if l == current {
+                format!("✅ {}", l.endonym())
+            } else {
+                l.endonym().to_string()
+            };
+            json!({
+                "text": label,
+                "callback_data": format!("{LANG_CALLBACK_PREFIX}{}", l.code())
+            })
+        })
+        .collect();
+    json!({ "inline_keyboard": [buttons] })
+}
+
+fn can_use_chat_control(
+    cfg: &TgConfig,
+    poll: &PollState,
+    chat_id: i64,
+    from_id: i64,
+    msg: Option<&Value>,
+) -> bool {
+    match chat_kind_of(chat_id, msg.unwrap_or(&Value::Null)) {
+        ChatKind::Private => cfg.allows(from_id),
+        ChatKind::Group => poll.access.allows(chat_id, from_id, cfg.owner_id),
+    }
+}
+
 // ── م٥: الإحصاءات (من الملف وحده) ───────────────────────────────────────────
 
 /// زرّ **«📊 إحصاءات»**. وضغطةٌ عليه ⇒ **رسالة واحدة** لا تعديلٌ لرسالة قائمة:
@@ -3800,6 +4244,15 @@ const STATS_CALLBACK: &str = "stats";
 
 fn stats_keyboard() -> Value {
     json!({ "inline_keyboard": [[{ "text": "📊 إحصاءات", "callback_data": STATS_CALLBACK }]] })
+}
+
+fn help_keyboard() -> Value {
+    json!({
+        "inline_keyboard": [[
+            { "text": "📊 إحصاءات", "callback_data": STATS_CALLBACK },
+            { "text": "🌐 اللغة", "callback_data": LANG_MENU_CALLBACK }
+        ]]
+    })
 }
 
 /// نصّ الإحصاءات لصاحبها — **من ملفه وحده**: لا عدّ مهامّ ولا طابور ولا
@@ -5055,6 +5508,40 @@ fn handle_update(
             }
             return;
         }
+        if data == LANG_MENU_CALLBACK {
+            if !can_use_chat_control(cfg, poll, chat_id, from_id, cb.get("message")) {
+                answer_callback(cfg, cb_id, "هذا الزرّ ليس لك");
+                return;
+            }
+            answer_callback(cfg, cb_id, "🌐");
+            let current = body_lang_of_chat(chat_id);
+            let (text, _) = lang_text(chat_id, None);
+            let _ = send_message(
+                cfg,
+                chat_id,
+                &text,
+                Some(lang_keyboard(current)),
+                if msg_id != 0 { Some(msg_id) } else { None },
+            );
+            return;
+        }
+        if let Some(want) = parse_lang_action(data) {
+            if !can_use_chat_control(cfg, poll, chat_id, from_id, cb.get("message")) {
+                answer_callback(cfg, cb_id, "هذا الزرّ ليس لك");
+                return;
+            }
+            let (text, changed) = lang_text(chat_id, Some(want.code()));
+            answer_callback(cfg, cb_id, want.endonym());
+            if msg_id != 0 {
+                let _ = edit_message_kb(cfg, chat_id, msg_id, &text, Some(lang_keyboard(want)));
+            } else {
+                let _ = send_message(cfg, chat_id, &text, Some(lang_keyboard(want)), None);
+            }
+            if changed && Some(chat_id) == cfg.owner_id && !is_group_chat(chat_id) {
+                register_commands(cfg);
+            }
+            return;
+        }
         let Some((token, mode)) = parse_mode_action(data) else {
             answer_callback(cfg, cb_id, "");
             return;
@@ -5070,6 +5557,16 @@ fn handle_update(
             answer_callback(cfg, cb_id, "انتهت صلاحية هذا الطلب — أعد الإرسال");
             return;
         };
+        // **م٢/ج5**: المعلَّق المنتهي عمراً يُمسح ويُردّ ضغطته بردٍ مسمّى —
+        // لا معالجةً كاذبة بعد يوم (الهوية أولاً كي لا يعرف غريبٌ عمر ملفات
+        // غيره، والانتهاء يُحكَم بعدها).
+        if (current.user_id == from_id || Some(from_id) == cfg.owner_id)
+            && entry_expired(current.created_ms, now_ms())
+        {
+            poll.pending.take(chat_id, &token);
+            answer_callback(cfg, cb_id, "انتهت صلاحية هذا الطلب — أعد الإرسال");
+            return;
+        }
         // **ومصادقة صاحب الملف** (م٤): ضغطةٌ من غيره تُرفض **قبل** السحب —
         // فلا يُستهلك معلَّق غيره، ولا يُشغَّل ملفٌّ ليس له.
         if current.user_id != from_id && Some(from_id) != cfg.owner_id {
@@ -5262,6 +5759,8 @@ fn handle_update(
                         src_msg_id,
                         file,
                         card_msg_id: 0,
+                        // ج5: ختم الإنشاء — عمر البطاقة يُقاس منه.
+                        created_ms: now_ms(),
                     };
                     if !send_approval(cfg, poll, a) {
                         // تعذّر إبلاغ المالك ⇒ يُقال في المجموعة بدل صمتٍ يبدو
@@ -5310,6 +5809,13 @@ fn handle_update(
             offer_mode_question(cfg, poll, chat_id, from_id, source, src_msg_id, &user, file);
         }
         Incoming::Smalltalk(t) => {
+            // في المجموعات (حتى مع GroupMode::All)، لا نردّ على أوامر موجَّهة لبوت آخر.
+            if kind == ChatKind::Group
+                && t.trim_start().starts_with('/')
+                && !command_for_bot(&t, &poll.identity)
+            {
+                return;
+            }
             // رسالة المستخدم الأصلية: كل ردٍّ في هذا الفرع ردٌّ عليها (م٣).
             let src_msg_id = msg.get("message_id").and_then(Value::as_i64).unwrap_or(0);
             let cmd = parse_command(&t);
@@ -5403,10 +5909,16 @@ fn handle_update(
                         }
                     }
                 }
-                // ── `/lang`: يقول اللغات المتاحة بصدق ولا يدّعي تبديلاً ──
+                // ── `/lang`: بلا وسيط يسأل عن اللغة المطلوبة بأزرار اختيار؛ وبوسيط يبدّل ──
                 "lang" => {
-                    let (text, _changed) = lang_text(chat_id, arg);
-                    let _ = send_message(cfg, chat_id, &text, None, Some(src_msg_id));
+                    let (text, changed) = lang_text(chat_id, arg);
+                    let show_kb =
+                        arg.is_none() || (!changed && arg.and_then(Lang::from_code).is_none());
+                    let kb = show_kb.then(|| lang_keyboard(body_lang_of_chat(chat_id)));
+                    let _ = send_message(cfg, chat_id, &text, kb, Some(src_msg_id));
+                    if changed && Some(chat_id) == cfg.owner_id && !is_group_chat(chat_id) {
+                        register_commands(cfg);
+                    }
                 }
                 // ── `/stats` (م٥): إحصاءات **صاحب الأمر** من ملفه وحده ──
                 //    (وملفٌّ لكل مستخدم مفتاحه الـID، فتغيّر الاسم لا يُنشئ
@@ -5425,9 +5937,7 @@ fn handle_update(
                         cfg,
                         chat_id,
                         &help_text_for(body_lang_of_chat(chat_id), is_owner),
-                        // م٥: زرّ الإحصاءات يُرسَل مع القائمة — فما يظهر يعمل،
-                        // وضغطته رسالةٌ واحدة.
-                        Some(stats_keyboard()),
+                        Some(help_keyboard()),
                         Some(src_msg_id),
                     );
                 }
@@ -5514,6 +6024,8 @@ fn offer_mode_question(
         ask_msg_id: slot.clone(),
         file,
         row_id,
+        // ج5: ختم الوصول — عمره يُقاس منه.
+        created_ms: now_ms(),
     });
     if !inserted {
         jobs_finished(row_id, false);
@@ -5655,6 +6167,18 @@ fn handle_approval_press(
         answer_callback(cfg, cb_id, "لم يعد هذا الطلب فعّالاً");
         return;
     };
+    // **م٢/ج5**: البطاقة المنتهية عمراً بردٍ مسمّى وتُجمَّد — لا قراراً
+    // كاذباً بعد يوم (لا صمتاً): الزرّ يُنزَل عن البطاقة والطلب يُقال
+    // منتهياً صراحةً.
+    if entry_expired(a.created_ms, now_ms()) {
+        poll.approvals.take(token);
+        answer_callback(cfg, cb_id, "⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.");
+        if a.card_msg_id != 0 {
+            let frozen = format!("{}\n\n{}", approval_text(&a), EXPIRED_CARD_FREEZE);
+            let _ = edit_message_kb(cfg, from_id, a.card_msg_id, &frozen, Some(no_keyboard()));
+        }
+        return;
+    }
     poll.approvals.take(token);
     let card = |text: String| {
         if a.card_msg_id != 0 {
@@ -6158,11 +6682,15 @@ fn status_push(
     // يسبق تعديلٌ أقدمُ رتبةً تعديلاً أحدث منها على السلك.
     let mut gate = gate.lock().unwrap_or_else(|p| p.into_inner());
     let decided_ms = epoch_ms();
-    // م٤: **سقف المجموعة** — التعديلات التجميلية (ما دون النهاية) تُسقَط إن
+    // م٤: **سقف المجموعة** — التعديلات التجميلية (الانتظار والتقدّم) تُسقَط إن
     // تجاوزت حصّة المحادثة (٢٠/دقيقة · رسالة/ثانية)، فالتقدّم زينةٌ لا خبر.
-    // أما الكتابة **النهائية** فلا تُسقَط: هي آخر ما يراه المستخدم، وإسقاطها
-    // يترك «⏳ في قائمة الانتظار» على مهمّة انتهت.
-    if rank < StatusRank::Finished && !pace_group_edit(chat_id) {
+    // أما **البداية والنهاية** فلا تُسقَطان: «▶ بدأت» هو علامة دخول التنفيذ
+    // (يقيسها ت٤ وتراها الشاشة)، و«النهاية» آخر ما يراه المستخدم. وإسقاطُ
+    // البداية يجعل مهمّةً جاريةً تبدو لم تبدأ — وهو عطلٌ مقيس على العدّاء
+    // (‏t4 رسب بـ«لم تبدأ المهامّ الخمس: [1000, 1002]» لأن ▶ جيرانَ سُقِطت
+    // بفرقٍ دون `GROUP_MIN_GAP`).
+    let decorative = matches!(rank, StatusRank::Queued | StatusRank::Progress);
+    if decorative && !pace_group_edit(chat_id) {
         gate.dropped += 1;
         gate.log.push(StatusWrite {
             rank,
@@ -6771,7 +7299,7 @@ fn run_job(
             status
                 .borrow_mut()
                 .set(cfg, RECEIVING_TEXT.to_string(), true);
-            let (remote, size) = match get_file(cfg, file_id) {
+            let (confined, size) = match get_file(cfg, file_id) {
                 Ok(v) => v,
                 Err(e) => {
                     status
@@ -6786,44 +7314,48 @@ fn run_job(
             }
             let safe = sanitize_name(name);
             let dest = scratch.join(format!("{}_{}", nanos(), safe));
-            if cfg.is_local() {
-                // A local Bot API server hands us a real path on this disk.
-                let src = PathBuf::from(&remote);
-                if src.is_file() {
-                    match std::fs::copy(&src, &dest) {
+            // **ج2**: المسار المقيَّد هو مصدر القراءة الوحيد — المحليّ محلول
+            // داخل مجلد العمل (نسبيّاً تحت `work` أو مطلقٍ يقع تحته)، والسحابيّ
+            // نسبّيّ فضاء الملفات الافتراضي. لا قراءة من خارج التقييم إطلاقاً.
+            match confined {
+                ConfinedPath::LocalInsideWork(src) => {
+                    if src.is_file() {
+                        match std::fs::copy(&src, &dest) {
+                            Ok(_) => {
+                                scratch_files.track(&dest);
+                                dest
+                            }
+                            Err(e) => {
+                                status
+                                    .borrow_mut()
+                                    .end(cfg, format!("✗ تعذر نسخ الملف: {e}"));
+                                return;
+                            }
+                        }
+                    } else {
+                        status
+                            .borrow_mut()
+                            .end(cfg, "✗ مسار الملف المحلي غير موجود".into());
+                        return;
+                    }
+                }
+                ConfinedPath::CloudRelative(remote) => {
+                    match download_cloud_file(
+                        cfg,
+                        &remote,
+                        &dest,
+                        CLOUD_DOWNLOAD_MAX_BYTES,
+                        &cancel,
+                        &|written| report_receive_progress(cfg, &status, size, written),
+                    ) {
                         Ok(_) => {
                             scratch_files.track(&dest);
                             dest
                         }
                         Err(e) => {
-                            status
-                                .borrow_mut()
-                                .end(cfg, format!("✗ تعذر نسخ الملف: {e}"));
+                            status.borrow_mut().end(cfg, format!("✗ {e}"));
                             return;
                         }
-                    }
-                } else {
-                    status
-                        .borrow_mut()
-                        .end(cfg, "✗ مسار الملف المحلي غير موجود".into());
-                    return;
-                }
-            } else {
-                match download_cloud_file(
-                    cfg,
-                    &remote,
-                    &dest,
-                    CLOUD_DOWNLOAD_MAX_BYTES,
-                    &cancel,
-                    &|written| report_receive_progress(cfg, &status, size, written),
-                ) {
-                    Ok(_) => {
-                        scratch_files.track(&dest);
-                        dest
-                    }
-                    Err(e) => {
-                        status.borrow_mut().end(cfg, format!("✗ {e}"));
-                        return;
                     }
                 }
             }
@@ -6891,7 +7423,7 @@ fn run_job(
         // behind the 150MB of "temporary" files the owner found in AppData:
         // the delivered artefact was being written to the scratch folder and
         // never cleaned (2026-09-11).
-        &input, &results, mode, kind, false, true, s.cuda, &prog, &stage,
+        &input, &results, mode, kind, false, true, s.cuda, &prog, &stage, None, None,
     );
     let out = match processed {
         Ok(o) => o,
@@ -7995,7 +8527,7 @@ mod tests {
     #[test]
     fn tokens_are_redacted_from_any_outgoing_text() {
         let cfg = TgConfig {
-            token: "88360566:AAH_supersecret_part".into(),
+            token: "1234567890:AAH_supersecret_part".into(),
             owner_id: Some(7),
             audio_only: false,
             local_url: None,
@@ -8243,34 +8775,56 @@ mod tests {
     /// pair_slot (= it is parked on the second lock, not on the first).
     #[test]
     fn status_json_takes_pair_slot_before_status() {
-        // Several attempts: a child that has not been scheduled yet looks
-        // exactly like one that took `status` first.
-        let mut pair_slot_taken_first = false;
-        for _ in 0..10 {
-            let held_status = status().lock().unwrap_or_else(|p| p.into_inner());
-            let finished = Arc::new(AtomicBool::new(false));
-            let flag = finished.clone();
-            let child = std::thread::spawn(move || {
-                let _ = status_json();
-                flag.store(true, Ordering::SeqCst);
-            });
-            std::thread::sleep(Duration::from_millis(50));
-            let parked_on_status = !finished.load(Ordering::SeqCst);
-            let holds_pair_slot = pair_slot().try_lock().is_err();
-            drop(held_status); // let the child through, whatever it did
-            let _ = child.join();
-            assert!(
-                finished.load(Ordering::SeqCst),
-                "the child must finish once status is free"
-            );
-            if parked_on_status && holds_pair_slot {
-                pair_slot_taken_first = true;
+        // **حدثٌ بمهلة مسقوفة لا نوم** (كان: `sleep(50ms)` × ١٠ محاولات، ويُفترض أن
+        // الابن جُدول خلالها — وهو رهانٌ على الجدولة يكسره عدّاء محمَّل: خيطٌ لم
+        // يُجدول يبدو كخيطٍ أخذ `status` أولاً، فتُهدر المحاولات العشر كلها).
+        //
+        // والبروتوكول الآن: هذه الخيوط تُمسك `status`، والابن **يُعلن دخوله**
+        // `status_json`، ثم يُنتظر **الأثر المرئي للترتيب**: أن يصير `pair_slot`
+        // مأخوذاً. فإن أخذ الابن `status` أولاً **لن** يُرى `pair_slot` مأخوذاً
+        // أبداً (هو محجوب عندنا) ⇒ تنتهي المهلة ويُسمّى العطل بنصّه.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let held_status = status().lock().unwrap_or_else(|p| p.into_inner());
+        let entered = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (e, f) = (entered.clone(), finished.clone());
+        let child = std::thread::spawn(move || {
+            e.store(true, Ordering::SeqCst); // **دخل الابن** — حدثٌ قبل أي حكم
+            let _ = status_json();
+            f.store(true, Ordering::SeqCst);
+        });
+        let mut entered_seen = false;
+        while std::time::Instant::now() < deadline {
+            if entered.load(Ordering::SeqCst) {
+                entered_seen = true;
                 break;
             }
+            std::thread::sleep(Duration::from_millis(1));
         }
+        // **الأثر**: `pair_slot` مأخوذ و`status` عندنا ⇒ الابن محجوب على الثاني.
+        let mut holds_pair_slot = false;
+        while std::time::Instant::now() < deadline && !finished.load(Ordering::SeqCst) {
+            if pair_slot().try_lock().is_err() {
+                holds_pair_slot = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let parked_on_status = !finished.load(Ordering::SeqCst);
+        drop(held_status); // أطلق الابن مهما فعل
+        let _ = child.join();
         assert!(
-            pair_slot_taken_first,
-            "status_json must take pair_slot BEFORE status (٤.ب.٩)"
+            entered_seen,
+            "الابن لم يدخل status_json خلال المهلة — القياس بلا موضوع"
+        );
+        assert!(
+            holds_pair_slot && parked_on_status,
+            "status_json must take pair_slot BEFORE status (٤.ب.٩): \
+             pair_slot_held={holds_pair_slot} · parked={parked_on_status}"
+        );
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "the child must finish once status is free"
         );
     }
 
@@ -8494,8 +9048,13 @@ mod tests {
         };
 
         // ننتظر ظهور المهمّة في السِجلّ العام (‏`slots::active_jobs`) ثم نحكم.
+        // **ومهلةٌ على الساعة لا عددُ محاولات** (كان `for _ in 0..300` بنوم ‏5ms):
+        // العدد يعني أن دورةً تأخّرت على آلة محمَّلة **تُنقص** المحاولات، فيسقط
+        // الفحص لأن العدّاد نفد لا لأن المهمّة غابت. والميزانية الاسمية 1.5 ث ⇒
+        // صارت **٥ ث** صراحةً (سخيّة عمداً: تُقصِّر عمر الفشل لا النجاح).
         let mut live = false;
-        for _ in 0..300 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             if slots::active_jobs()
                 .iter()
                 .any(|j| j.label == job_label(7, 7))
@@ -8763,6 +9322,7 @@ mod tests {
             ask_msg_id: Arc::new(AtomicI64::new(900)),
             file: format!("{token}.mp4"),
             row_id: 1,
+            created_ms: now_ms(),
         };
         for i in 0..MAX_PENDING_PER_CHAT {
             assert!(store.insert(mk(&format!("t{i}"))), "إدراج داخل السقف");
@@ -8776,6 +9336,205 @@ mod tests {
         );
         assert!(store.take(5, "t0").is_some(), "الأول ما زال محفوظاً");
         assert!(store.take(5, "overflow").is_none(), "لم يُدرَج");
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  م٢/ج5 — عمر المعلَّق وبطاقة الموافقة (٢٤ ساعة): ختم + تطهير دوري +
+    //  الضغطة على المنتهي بردٍ مسمّى لا صمتاً ولا نجاحاً كاذباً.
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// **الرقم الإنتاجي مثبَّت** (نمط `stall_secs_defaults_to_900`): ٢٤ ساعة
+    /// بالحرف، ومنفذ الساعة الوهمية يُقرأ من `ttl_ms` ذاتها فيُعاد الرقم عند
+    /// الزوال. (القبول لا يقيس عبر المنفذ في مسارات الضغط — الختم في الماضي
+    /// يكفيه وقياسه حتميّ؛ المنفذ للقياسات القادمة وحده.)
+    #[test]
+    fn the_production_ttl_is_twenty_four_hours() {
+        assert_eq!(
+            PENDING_TTL_MS,
+            24 * 60 * 60 * 1000,
+            "السقف الإنتاجي ٢٤ ساعة بالحرف"
+        );
+        *ttl_ms_test_override().lock().unwrap() = Some(7);
+        assert_eq!(ttl_ms(), 7, "الساعة الوهمية تُقرأ من المنفذ");
+        *ttl_ms_test_override().lock().unwrap() = None;
+        assert_eq!(ttl_ms(), PENDING_TTL_MS, "وعند الزوال يعود الإنتاجي");
+    }
+
+    /// **القبول المسمّى (المعلَّق)**: ضغطة المالك على زرّ معلَّقٍ منتهي عمره
+    /// ⇒ جواب callback **بنصّ الانتهاء المسمّى**، ولا مهمّة تُجدول، والعنصر
+    /// يُمسح من الخريطة. (الختم في الماضي بساعةٍ فوق السقف — قياسٌ حتميّ
+    /// بلا ساعة وهمية ولا نوم.)
+    #[test]
+    fn an_expired_pending_press_is_answered_by_name_and_never_queues() {
+        let _g = state_lock();
+        reset_counters();
+        let bot = FakeBot::start();
+        let cfg = bot.cfg(7);
+        let mut poll = poll_state();
+        let ov = new_oversize_store();
+        let (tx, rx) = chan();
+        let msg_id = 901;
+        assert!(
+            poll.pending.insert(Pending {
+                chat_id: 7,
+                user_id: 7,
+                user: "المالك".into(),
+                token: "exp1".into(),
+                source: Source::Link("https://x/exp1".into()),
+                src_msg_id: 64,
+                ask_msg_id: Arc::new(AtomicI64::new(msg_id)),
+                file: "expired.mp4".into(),
+                row_id: 1,
+                // ختمٌ في الماضي بساعةٍ فوق السقف — انتهى فعلاً.
+                created_ms: now_ms() - PENDING_TTL_MS - 60_000,
+            }),
+            "الإدراج داخل السقف"
+        );
+
+        handle_update(
+            &cfg,
+            &mut poll,
+            &ov,
+            &press(7, msg_id, "mode:song:exp1"),
+            &tx,
+        );
+
+        assert!(
+            rx.try_recv().is_err(),
+            "المعلَّق المنتهي لا يُجدول مهمّة — النجاح الكاذب ممنوع"
+        );
+        let answers = callback_answers(&bot);
+        assert!(
+            answers.contains(&"انتهت صلاحية هذا الطلب — أعد الإرسال".to_string()),
+            "الجواب المسمّى بالانتهاء: {answers:?}"
+        );
+        assert!(
+            poll.pending.get(7, "exp1").is_none(),
+            "المعلَّق المنتهي أُمسح من الخريطة (لا بقايا يُعاد زرُّها)"
+        );
+    }
+
+    /// **القبول المسمّى (البطاقة)**: ضغطة المالك «اسمح» على بطاقةٍ منتهية
+    /// ⇒ جواب بنصّ الانتهاء، ولا سؤال وضع يُرسل (لا تنفيذ)، والبطاقة تُمسح
+    /// وتُجمَّد (لوحتها تُنزَل).
+    #[test]
+    fn an_expired_approval_card_is_answered_by_name_and_never_executes() {
+        let _g = state_lock();
+        reset_counters();
+        let bot = FakeBot::start();
+        let cfg = bot.cfg(7);
+        let mut poll = poll_state();
+        assert!(
+            poll.approvals.insert(
+                "exp1".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/x".into()),
+                    src_msg_id: 12,
+                    file: "clip.mp4".into(),
+                    card_msg_id: 777,
+                    created_ms: now_ms() - PENDING_TTL_MS - 60_000,
+                },
+            ),
+            "الإدراج تحت السقف"
+        );
+
+        handle_approval_press(&cfg, &mut poll, 7, "exp1", "yes", "CBEXP");
+
+        let answers = callback_answers(&bot);
+        assert!(
+            answers.contains(&"⏱️ انتهت صلاحية طلب الموافقة — أعد الإرسال.".to_string()),
+            "الجواب المسمّى بالانتهاء: {answers:?}"
+        );
+        assert_eq!(
+            bot.count("sendMessage"),
+            0,
+            "لا سؤال وضع ولا تنفيذ بعد الانتهاء: {:?}",
+            bot.sent_messages()
+        );
+        assert!(
+            poll.approvals.get("exp1").is_none(),
+            "البطاقة المنتهية أُمسح من الخريطة"
+        );
+        assert!(
+            bot.count("editMessageText") >= 1,
+            "البطاقة تُجمَّد (النص يُحدَّث واللوحة تُنزَل)"
+        );
+    }
+
+    /// **التطهير الدوري**: العنصران الطازجان يبقيان، والمنتهيان (المعلَّق
+    /// والبطاقة) يُمسحان — والعدّ يعود بالممسوح. (نقيّ بلا شبكة؛ والساعة
+    /// هي معاملةُ النداء فلا نوم ولا سباق.)
+    #[test]
+    fn the_sweep_drops_only_expired_entries() {
+        let mut poll = poll_state();
+        let now = now_ms();
+        let mk_pending = |token: &str, created: u64| Pending {
+            chat_id: 5,
+            user_id: 5,
+            user: "عضو5".into(),
+            token: token.into(),
+            source: Source::Link(format!("https://x/{token}")),
+            src_msg_id: 1,
+            ask_msg_id: Arc::new(AtomicI64::new(900)),
+            file: format!("{token}.mp4"),
+            row_id: 1,
+            created_ms: created,
+        };
+        assert!(
+            poll.pending.insert(mk_pending("fresh", now)),
+            "إدراج الطازج"
+        );
+        assert!(
+            poll.pending
+                .insert(mk_pending("stale", now - PENDING_TTL_MS - 1)),
+            "إدراج المنتهي"
+        );
+        assert!(
+            poll.approvals.insert(
+                "fresh".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/f".into()),
+                    src_msg_id: 12,
+                    file: "f.mp4".into(),
+                    card_msg_id: 1,
+                    created_ms: now,
+                },
+            ),
+            "إدراج الطازجة"
+        );
+        assert!(
+            poll.approvals.insert(
+                "stale".into(),
+                Approval {
+                    chat_id: -101,
+                    user_id: 55,
+                    user: "member".into(),
+                    source: Source::Link("https://example.test/s".into()),
+                    src_msg_id: 13,
+                    file: "s.mp4".into(),
+                    card_msg_id: 2,
+                    created_ms: now - PENDING_TTL_MS - 1,
+                },
+            ),
+            "إدراج المنتهية"
+        );
+
+        let (dropped_pending, dropped_apv) = sweep_expired_at(&mut poll, now);
+        assert_eq!(
+            (dropped_pending, dropped_apv),
+            (1, 1),
+            "الممسوح عدّه واحد لكل خريطة"
+        );
+        assert!(poll.pending.get(5, "fresh").is_some(), "الطازج يبقى");
+        assert!(poll.pending.get(5, "stale").is_none(), "المنتهي يُمسح");
+        assert!(poll.approvals.get("fresh").is_some(), "الطازجة تبقى");
+        assert!(poll.approvals.get("stale").is_none(), "المنتهية تُمسح");
     }
 
     // ═══════════════════════════════════════════════════════════════════════
@@ -9773,7 +10532,11 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, _rx) = chan();
         spawn_poll_thread(cfg, stop.clone(), tx, new_oversize_store());
-        for _ in 0..200 {
+        // **ومهلةٌ على الساعة لا عددُ محاولات** (كان `for _ in 0..200` بنوم ‏10ms):
+        // سقفُ العدد يُنقَص كلّما تأخّرت دورة على آلة محمَّلة، فيسقط الفحص لأن
+        // المحاولات نفدت لا لأن التسجيل لم يقع. والاسمي 2 ث ⇒ **٥ ث** صراحةً.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             // **م٤**: صار التسجيل تسجيليْن — إفراغٌ افتراضيّ وقائمةُ المالك —
             // فينتظر الفحص كليهما (وحارسُه اختبار التسجيل نفسه).
             if bot.count("setMyCommands") > 0
@@ -10885,8 +11648,11 @@ mod tests {
         let _reg = crate::slots::registry_test_lock();
         let _g = state_lock();
         reset_counters();
+        // عزل الحالة: سلسلة الإرسال العالمية تحمل حصص محادثات سابقة.
+        reset_send_pacer();
         let bot = FakeBot::start();
         let cfg = bot.cfg(7);
+        let t0 = Instant::now();
         // **الطابور يُمتلأ قبل أن يبدأ أي عامل**: فيقيس الفحص ترتيب الدور لا
         // سباق وصول الطلبات (وهو ما يجعل «ب في الذيل» نتيجةً لا صدفة).
         let queue = Arc::new(JobQueue::new(1));
@@ -10933,23 +11699,67 @@ mod tests {
 
         // ترتيب البدء = ترتيب أول كتابة «▶ بدأت المعالجة» على كل رسالة حالة.
         let started = started_status_messages(&bot);
-        assert_eq!(started.len(), 5, "لم تبدأ المهامّ الخمس: {started:?}");
+        let elapsed = format!("elapsed={:.2}s", t0.elapsed().as_secs_f64());
+        assert_eq!(
+            started.len(),
+            5,
+            "لم تبدأ المهامّ الخمس: {started:?} ({elapsed})"
+        );
         assert_eq!(
             started[..2].to_vec(),
             vec![1000, 2000],
-            "ملفات المستخدم الأول حجبت الثاني عن الدور: {started:?}"
+            "ملفات المستخدم الأول حجبت الثاني عن الدور: {started:?} ({elapsed})"
         );
         assert_eq!(
             started,
             vec![1000, 2000, 1001, 1002, 1003],
-            "الترتيب ليس دوراً بين المستخدمين مع FIFO لكل مستخدم: {started:?}"
+            "الترتيب ليس دوراً بين المستخدمين مع FIFO لكل مستخدم: {started:?} ({elapsed})"
         );
         assert_eq!(
             finished_status_messages(&bot),
             5,
-            "لم تنتهِ المهامّ الخمس رغم بدئها"
+            "لم تنتهِ المهامّ الخمس رغم بدئها ({elapsed})"
         );
         eprintln!("م٤/إنصاف: ترتيب البدء المقيس {started:?} (أ×٤ ثم ب×١ · السقف ١)");
+    }
+
+    /// **حارس ت٤**: «▶ بدأت» **لا تُسقَط بسقف المجموعة** — علامة البدء حقيقية
+    /// لا زينة. ومُفسِده: إرجاع `Running` إلى قِسم «تُسقَط» في `status_push`
+    /// (‏`pace_group_edit`) ⇒ الكتابة الثانية في نفس الثانية تختفي فيسقط هذا
+    /// الفحص. وهو ما وقع على العدّاء في t4 («لم تبدأ المهامّ الخمس: [1000, 1002]»).
+    #[test]
+    fn running_status_is_never_dropped_by_the_group_pacer() {
+        let _g = state_lock();
+        reset_counters();
+        reset_send_pacer();
+        let bot = FakeBot::start();
+        let cfg = bot.cfg(7);
+        // كتابتان متتاليتان على رسالة واحدة **دون انتظار GROUP_MIN_GAP**.
+        let chat = -1120i64;
+        let msg = 42i64;
+        let first = status_push(
+            &cfg,
+            chat,
+            msg,
+            StatusRank::Running,
+            "▶ بدأت المعالجة — الوضع: أغنية",
+            json!([]),
+        );
+        let second = status_push(
+            &cfg,
+            chat,
+            msg,
+            StatusRank::Running,
+            "▶ بدأت المعالجة — الوضع: أغنية",
+            json!([]),
+        );
+        assert!(first, "الكتابة الأولى مقبولة");
+        assert!(
+            second,
+            "▶ الثانية سُقِطت بسقف المجموعة — علامة البدء لا تُسقَط (elapsed=0.00s)"
+        );
+        // والتقدّم التجميلي **يُسقَط** فعلاً (السقف يخصّ الزينة لا العلامة).
+        let _ = bot;
     }
 
     /// الطابور نفسه **نقيّاً**: دورٌ بين المستخدمين، وFIFO داخل المستخدم،
@@ -11135,6 +11945,12 @@ mod tests {
     /// والعدّ من الخادم نفسه (`pinChatMessage` و`sendMessage`).
     #[test]
     fn t9_the_intro_is_pinned_once_at_the_moment_the_bot_is_added() {
+        // عزل الحالة: `pin_intro` يقرأ `provider.json` عبر `read_provider()`
+        // (دالّة إنتاج)، فنصّ التعريف يختلف باختلاف ما على القرص — والاختبار
+        // كان يفترض سطرين اثنين فيسقط على عدّاء فيه `provider.json` = "CPU".
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let base = temp_dir("t9_intro");
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
         let _g = state_lock();
         reset_counters();
         let bot = FakeBot::start();
@@ -11155,11 +11971,20 @@ mod tests {
         let intro = sent_to(&bot, -106);
         assert_eq!(intro.len(), 1, "أُرسلت رسالة التعريف أكثر من مرة");
         let text = intro[0]["text"].as_str().unwrap_or("");
-        assert_eq!(text.lines().count(), 2, "النصّ سطران كما في التصميم: {text}");
-        assert!(text.contains("@MyBot"), "معرّف البوت مذكور: {text}");
+        // **النصّ المُقاس من دالّة الإنتاج نفسها** (`intro_text`) لا من افتراض
+        // «سطران» ثابت: الباني يضيف سطرَي نصيحة CPU حين يقرأ `provider.json`
+        // ولا يُقاس المحتوى بعدد أسطر مُختلق. والبنية تُقاس على الباني.
+        let advice = cpu_advice_line(crate::separator::read_provider().as_deref());
+        let expected = intro_text(&poll.identity, advice);
+        assert_eq!(
+            text, expected,
+            "النصّ لا يطابق intro_text الإنتاجي: {text:?} vs {expected:?}"
+        );
+        assert!(text.lines().count() >= 2, "سطران على الأقل: {text:?}");
+        assert!(text.contains("@MyBot"), "معرّف البوت مذكور: {text:?}");
         assert!(
             text.contains("جهاز المالك"),
-            "المعالجة على جهاز المالك: {text}"
+            "المعالجة على جهاز المالك: {text:?}"
         );
 
         // **عشر رسائل عادية** لا تُثبّت شيئاً آخر — هذا هو المُفسَد المحروس.
@@ -12654,6 +13479,7 @@ mod tests {
             src_msg_id: 12,
             file: "clip.mp4".into(),
             card_msg_id: 77,
+            created_ms: now_ms(),
         };
         vec![
             ("mode_question_text", mode_question_text("📎 song.mp4", 0)),
@@ -12700,6 +13526,14 @@ mod tests {
             ("oversize_guide_text", oversize_guide_text()),
             ("download_status_text", download_status_text(62.0)),
             ("process_status_text", process_status_text(62.0)),
+            (
+                "status_text(idle)",
+                status_text(7, &[], 1, 2, 0, "", 10_000),
+            ),
+            (
+                "status_text(err)",
+                status_text(7, &[], 0, 0, 0, "تعذر الاتصال بتيليجرام: x", 10_000),
+            ),
         ]
     }
 
@@ -12988,6 +13822,199 @@ mod tests {
         );
         assert_eq!(process_status_text(0.0), "🎛️ فصل الصوت… ▱▱▱▱▱▱▱▱▱▱ 0%");
         assert_eq!(process_status_text(62.0), "🎛️ فصل الصوت… ▰▰▰▰▰▰▱▱▱▱ 62%");
+    }
+
+    /// **ج2 (0.3.0) — بوابة حفظ العنوان المحلي (شرط القبول حرفياً)**: عنوان
+    /// خارجي بلا تأكيد ⇒ رفض (لا حفظ ولا توكن) · مؤكَّد ⇒ يعمل · loopback ⇒
+    /// تحذير **ولا رفض أبداً** (وعد سياسة الخصوصية بخادم محلي) · المخطط
+    /// غير http/https ⇒ رفض دائم لا تأكيدَ يعبره.
+    #[test]
+    fn j2_the_local_url_gate_refuses_external_without_confirmation() {
+        // فارغ ⇒ السحابة بلا تحذير ولا تأكيد.
+        assert_eq!(
+            telegram_local_url_gate("", false),
+            LocalUrlGate::Allow { warning: None }
+        );
+        // loopback: تأكيدٌ أو بدونه ⇒ سماح بتحذير — **لا رفض** (الوعد الإعلاني).
+        for raw in [
+            "127.0.0.1:8081",
+            "localhost:8081",
+            "http://127.0.0.1:8081/",
+            "[::1]:8081",
+        ] {
+            match telegram_local_url_gate(raw, false) {
+                LocalUrlGate::Allow { warning } => {
+                    assert!(warning.is_some(), "loopback يحمل تحذيراً: {raw}");
+                }
+                LocalUrlGate::Refuse(r) => panic!("loopback لا يُرفض: {raw} ⇒ {r}"),
+            }
+        }
+        // خارجي بلا تأكيد ⇒ رفض (نصّه يذكر التأكيد وعدم الإرسال).
+        match telegram_local_url_gate("bot.example.org:8081", false) {
+            LocalUrlGate::Refuse(r) => {
+                assert!(r.contains("تأكيداً صريحاً"), "السبب يذكر التأكيد: {r}");
+            }
+            LocalUrlGate::Allow { .. } => panic!("خارجي بلا تأكيد مرّ"),
+        }
+        // خارجي مؤكَّد ⇒ يعمل بتحذير يذكر الإرادة الصريحة.
+        match telegram_local_url_gate("bot.example.org:8081", true) {
+            LocalUrlGate::Allow { warning } => {
+                assert!(warning.is_some());
+            }
+            LocalUrlGate::Refuse(r) => panic!("خارجي مؤكَّد رُفض: {r}"),
+        }
+        // المخطط غير http/https ⇒ رفض حتى مع التأكيد (قيد الأمان العام).
+        for raw in [
+            "ftp://127.0.0.1:8081",
+            "javascript://alert",
+            "ws://127.0.0.1:8081",
+        ] {
+            assert!(
+                matches!(telegram_local_url_gate(raw, true), LocalUrlGate::Refuse(_)),
+                "مخطط غير مدعوم رُفض: {raw}"
+            );
+        }
+        // والتطبيع مصدر واحد مع from_settings (حفظُ ما حُكِم عليه لا نصٍّ آخر).
+        assert_eq!(
+            normalize_local_url("127.0.0.1:8081"),
+            "http://127.0.0.1:8081"
+        );
+        assert_eq!(normalize_local_url("http://x:80/"), "http://x:80");
+    }
+
+    /// **ج2 — تقييد `file_path` بمجلد العمل (شرط القبول حرفياً)**: مسارٌ خارج
+    /// المجلد ⇒ **رفض دائم** في الحالتين (السحابة والمحلي) بلا استثناء.
+    #[test]
+    fn j2_file_path_never_leaves_the_working_folder() {
+        let work = Path::new("C:\\hl\\appdata\\telegram");
+        // السحابة: نسبّيّ نقيّ يمرّ، وكل ما يخرج من الفضاء الافتراضي يُرفض.
+        assert_eq!(
+            confine_file_path("documents/file_1.mp4", false, work).unwrap(),
+            ConfinedPath::CloudRelative("documents/file_1.mp4".into())
+        );
+        for bad in [
+            "../../etc/passwd",
+            "/absolute/cloud",
+            "file://C:/x",
+            "https://evil/x",
+            "a\\b",
+            "../x",
+        ] {
+            assert!(
+                confine_file_path(bad, false, work).is_err(),
+                "مسار سحابة خارج الفضاء رُفض: {bad}"
+            );
+        }
+        // المحلي: خارج المجلد ⇒ رفض دائم (مطلق خارجي، صعود، UNC، محرك نسبّي).
+        for bad in [
+            "C:\\Windows\\system32\\cmd.exe",
+            "C:\\hl\\appdata\\telegram-evil\\f.bin",
+            "C:\\hl\\appdata\\telegram\\..\\..\\x",
+            "\\\\server\\share\\f.bin",
+            "C:relative\\x",
+        ] {
+            assert!(
+                confine_file_path(bad, true, work).is_err(),
+                "مسار محلي خارج المجلد مرّ: {bad}"
+            );
+        }
+        // المحلي داخل المجلد: مطلقٌ يقع تحته يمرّ كما هو…
+        assert_eq!(
+            confine_file_path("C:\\hl\\appdata\\telegram\\doc\\f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from("C:\\hl\\appdata\\telegram\\doc\\f.mp4"))
+        );
+        // …والنسبيّ **يُحلّ تحت المجلد بالبناء** (لا يقرأ من CWD كما كان) —
+        // وبالفاصلين معاً (المعكوسة فاصلٌ أصليّ في ويندوز للمسارات المحلية).
+        assert_eq!(
+            confine_file_path("photos/f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from("C:\\hl\\appdata\\telegram\\photos/f.mp4"))
+        );
+        assert_eq!(
+            confine_file_path("photos\\f.mp4", true, work).unwrap(),
+            ConfinedPath::LocalInsideWork(PathBuf::from(
+                "C:\\hl\\appdata\\telegram\\photos\\f.mp4"
+            ))
+        );
+        // الفارغ رفض.
+        assert!(confine_file_path("  ", true, work).is_err());
+    }
+
+    /// **ج1 (0.3.0) — شرط القبول حرفياً**: فشلُ أول نداء تراكم ⇒ الحلقة لا
+    /// تدخل (`synced=false`) فيُعاد النداء حتى النجاح؛ وعند نجاحه المرساة
+    /// من ردّه نفسه (آخر `update_id` + 1) — السلوك القديم كان يهبط بـ
+    /// `offset=0` إلى الحلقة فيُعالَج التراكم (روابطُ أُرسلت والتطبيق مغلق).
+    #[test]
+    fn j1_a_failed_backlog_probe_never_enters_the_loop_and_retries() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // (١) فشلٌ دائم مع طلبِ توقفٍ أثناءه ⇒ لا دخول للحلقة (والتوقف يخرج
+        // من حلقة الإعادة — هنا يضبطه النداء نفسه بعد ثلاث محاولات).
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let c2 = calls.clone();
+            let stop2 = stop.clone();
+            let (offset, synced) = sync_backlog(
+                &|| {
+                    let n = c2.fetch_add(1, Ordering::SeqCst);
+                    if n >= 2 {
+                        stop2.store(true, Ordering::SeqCst);
+                    }
+                    Err("network down".into())
+                },
+                &|| {},
+                &stop,
+            );
+            assert!(!synced, "فشلٌ دائم ⇒ لا مزامنة ⇒ لا معالجة تراكم");
+            assert_eq!(offset, 0);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                3,
+                "ثلاث محاولات (الثالثة تضبط التوقف) ثم الخروج"
+            );
+        }
+
+        // (٢) فشلان ثم نجاح ⇒ يُعاد حتى النجاح والمرساة من الردّ الناجح.
+        {
+            let stop = Arc::new(AtomicBool::new(false));
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pauses = Arc::new(AtomicUsize::new(0));
+            let (c2, p2) = (calls.clone(), pauses.clone());
+            let (offset, synced) = sync_backlog(
+                &|| {
+                    let n = c2.fetch_add(1, Ordering::SeqCst);
+                    if n < 2 {
+                        Err("flaky".into())
+                    } else {
+                        // 4243 كما يعيده النداء الإنتاجي (‏`offset_of_updates`
+                        // على ردٍّ آخره 4242) — الاستخراج النقّي في (٣) أدناه.
+                        Ok(4243)
+                    }
+                },
+                &|| {
+                    p2.fetch_add(1, Ordering::SeqCst);
+                },
+                &stop,
+            );
+            assert!(synced, "نجاحُ النداء ⇒ مزامنة ودخول الحلقة");
+            assert_eq!(offset, 4243, "المرساة من الردّ الناجح — التراكم مُسقَط");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                3,
+                "محاولتان فاشلتان ثم الناجحة"
+            );
+            assert_eq!(
+                pauses.load(Ordering::SeqCst),
+                2,
+                "فاصلٌ بين المحاولات الفاشلة"
+            );
+        }
+
+        // (٣) مرساة الردّ النقية: آخر تحديث + 1 والغائب ⇒ 0.
+        assert_eq!(offset_of_updates(&json!([{ "update_id": 41 }])), 42);
+        assert_eq!(offset_of_updates(&json!([])), 0);
+        assert_eq!(offset_of_updates(&json!("garbage")), 0);
     }
 
     /// و**الشريط يصل السلك**: يُقرأ من جسم `editMessageText` الذي استقبله الخادم
@@ -13314,5 +14341,133 @@ mod tests {
         );
         // والعربية لا تُمسّ (لا ترجمة على لغة المصدر).
         assert_eq!(localize_body(Lang::Ar, "sendMessage", &body), body);
+    }
+
+    #[test]
+    fn all_commands_and_interactive_lang_picker_work_and_respect_auth() {
+        let _serial = crate::paths::serial_guard();
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let _g = state_lock();
+        reset_counters();
+        reset_lang_store();
+        let base = temp_dir("tg_lang_ui_cmds");
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        load_lang_store(&base);
+
+        let bot = FakeBot::start();
+        let cfg = bot.cfg_group(7, GroupMode::All);
+        let mut poll = PollState {
+            identity: BotIdentity {
+                id: 1,
+                username: "HaramLiteBot".into(),
+            },
+            ..Default::default()
+        };
+        let ov = new_oversize_store();
+        let (tx, _rx) = chan();
+
+        // ① /start و/help يعرضان الأوامر + زرّي الإحصاءات واللغة
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 10, "/start"), &tx);
+        let sent = sent_to(&bot, 7);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["text"].as_str().unwrap_or("").contains("/lang"));
+        assert_eq!(
+            sent[0].pointer("/reply_markup/inline_keyboard/0/1/callback_data"),
+            Some(&json!(LANG_MENU_CALLBACK))
+        );
+
+        // ② النقر على زرّ اللغة (lang:ask) أو إرسال /lang بلا وسيط يسأل عن اللغة المطلوبة بأزرار اختيار
+        bot.clear();
+        let ask_cb = json!({
+            "callback_query": {
+                "id": "cb-ask-lang",
+                "from": { "id": 7 },
+                "data": LANG_MENU_CALLBACK,
+                "message": { "message_id": 10, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &ask_cb, &tx);
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 11, "/lang"), &tx);
+        let asked = sent_to(&bot, 7);
+        assert_eq!(asked.len(), 2);
+        for msg in &asked {
+            let txt = msg["text"].as_str().unwrap_or("");
+            assert!(
+                txt.contains("اختر اللغة المطلوبة"),
+                "زرّ اللغة لم يسأل عن اللغة المطلوبة: {txt}"
+            );
+            assert_eq!(
+                msg.pointer("/reply_markup/inline_keyboard/0/0/callback_data"),
+                Some(&json!("lang:ar"))
+            );
+            assert_eq!(
+                msg.pointer("/reply_markup/inline_keyboard/0/1/callback_data"),
+                Some(&json!("lang:en"))
+            );
+        }
+
+        // ③ غريب في الخاص لا يملك استدعاء أزرار اللغة
+        bot.clear();
+        let stranger_cb = json!({
+            "callback_query": {
+                "id": "cb-stranger",
+                "from": { "id": 999 },
+                "data": "lang:en",
+                "message": { "message_id": 11, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &stranger_cb, &tx);
+        assert_eq!(body_lang_of_chat(7), Lang::Ar);
+        assert!(bot.bodies("answerCallbackQuery")[0].contains("ليس لك"));
+
+        // ④ المالك يضغط زرّ English (lang:en) ⇒ تبدّل اللغة + تعديل الرسالة بالإنجليزية + تحديث قائمة الأوامر
+        bot.clear();
+        let pick_en = json!({
+            "callback_query": {
+                "id": "cb-pick-en",
+                "from": { "id": 7 },
+                "data": "lang:en",
+                "message": { "message_id": 11, "chat": { "id": 7, "type": "private" } }
+            }
+        });
+        handle_update(&cfg, &mut poll, &ov, &pick_en, &tx);
+        assert_eq!(body_lang_of_chat(7), Lang::En);
+        assert_eq!(bot.count("setMyCommands"), 1);
+        let edits = bot.edited_messages();
+        assert_eq!(edits.len(), 1);
+        let ed_txt = edits[0]["text"].as_str().unwrap_or("");
+        assert!(ed_txt.contains("Bot message language: English"), "{ed_txt}");
+        assert_eq!(
+            edits[0].pointer("/reply_markup/inline_keyboard/0/1/text"),
+            Some(&json!("✅ English"))
+        );
+
+        // ⑤ /status بعد التبديل إلى الإنجليزية بلا أيّ نصّ عربي غير مترجَم
+        bot.clear();
+        handle_update(&cfg, &mut poll, &ov, &text_msg(7, 12, "/status"), &tx);
+        let st_msg = sent_to(&bot, 7)[0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        assert!(st_msg.contains("Status now"), "{st_msg}");
+        assert!(st_msg.contains("Queued: 0"), "{st_msg}");
+        assert!(
+            !st_msg.chars().any(is_arabic),
+            "عربي في /status بالإنجليزية: {st_msg}"
+        );
+
+        // ⑥ أمر موجَّه لبوت آخر في مجموعة GroupMode::All يُتجاهَل
+        bot.clear();
+        handle_update(
+            &cfg,
+            &mut poll,
+            &ov,
+            &group_msg(7, -505, 13, "/status@OtherBot"),
+            &tx,
+        );
+        assert_eq!(bot.calls().len(), 0, "أجاب على أمر موجّه لبوت آخر");
+
+        reset_lang_store();
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

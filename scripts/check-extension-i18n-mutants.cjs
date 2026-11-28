@@ -457,6 +457,14 @@ const CASES2 = [
     withFile(K.AR, (s) => sub(s, /"message": "[^"]*"/, '"message": "' + AR_APP + ' —"')), 'pass'],
   ['ض٤ `_locales/en`: تغيير نصّ الرسالة الإنجليزية — يجب ألّا يُسقط',
     withFile(K.EN, (s) => sub(s, /"message": "[^"]*"/, '"message": "HaramLite Bridge — a bridge"')), 'pass'],
+  ['㉓ المانيفست: غياب data_collection_permissions من gecko',
+    withFile(K.M, (s) => {
+      const m = JSON.parse(s);
+      if (m.browser_specific_settings && m.browser_specific_settings.gecko) {
+        delete m.browser_specific_settings.gecko.data_collection_permissions;
+      }
+      return JSON.stringify(m, null, 2) + '\n';
+    }), 'fall'],
 
   /* ── «صفر مدخل» على الخريطة ─────────────────────────────────────────────── */
   ['㉑ ملف مُعلَن مفقود من الخريطة ⇒ فشل بصوت عالٍ',

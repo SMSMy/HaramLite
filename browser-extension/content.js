@@ -64,8 +64,14 @@
       'btn.proc.idleTitle': 'HaramLite — معالجة هذا الفيديو على جهازك',
       'btn.watch.ready': 'شاهد بعد إزالة الموسيقى ▶',
       'btn.watch.readyTitle': 'HaramLite — مشاهدة مفلترة',
-      'btn.watch.stop': '⏸ إيقاف',
-      'btn.watch.stopTitle': 'HaramLite — إيقاف المشاهدة المفلترة',
+      // طلب المالك 2026-11-24: أثناء المشاهدة الزرّ ليس إيقافاً كاملاً —
+      // بل «اسمع الأصلي لوهلة» والعودة تلقائية عند جاهزية الموضع (أو بالضغط
+      // مجدداً). (القيمة تغيّرت والاسم باقٍ كي لا تتحرك أسماء المفاتيح
+      // عند الحوارس.)
+      'btn.watch.stop': 'اسمع الأصلي لوهلة ▶',
+      'btn.watch.stopTitle': 'HaramLite — اسمع الصوت الأصلي لوهلة؛ تعود الفلترة تلقائياً عند جاهزية الموضع أو بالضغط مجدداً',
+      'btn.watch.return': 'عُد للصوت المعالج ▶',
+      'btn.watch.returnTitle': 'HaramLite — العودة إلى الصوت المعالج',
       'btn.watch.fetching': 'جارٍ الجلب…',
       'btn.watch.fetchingTitle': 'HaramLite — جلب الصوت المفلتر',
       'btn.watch.disabledTitle': 'HaramLite — يفعَّل بعد التجهيز',
@@ -98,6 +104,30 @@
       'fetch.failed': 'تعذر الجلب',
       'fetch.decodeFailed': 'تعذر قراءة الصوت المفلتر',
       'fetch.unsupported': 'صيغة غير مدعومة في المتصفح',
+      // الدفعة ب: الجلب التدريجي والطبقة
+      'fetch.stalled': 'توقّف إنتاج صوت الصفحة عن النمو — أعد المحاولة بعد قليل',
+      'watch.incremental.waiting': 'المعالجة لم تصل إلى هنا بعد',
+      'watch.incremental.priority': 'اجعل الأولوية لهذا المقطع',
+      'watch.incremental.sent': 'سيبدأ التطبيق من المقطع {n} — والباقي يليه',
+      // ج-٣-تحوّل (0.3.0): زرّ «أكمل دون فلترة» على طبقة الانتظار (§٢-2) —
+      // والعنوان هو جملة المالك الحرفية، والسطران توستا دخول الحالة وخروجها.
+      'watch.unfiltered.btn': 'أكمل دون فلترة',
+      'watch.unfiltered.title': 'أكمل الاستماع دون فلترة حتى ينتهي المقطع الحالي ثم طبّق الفلترة مباشرة',
+      'watch.unfiltered.on': '▶ صوت أصلي — تعود الفلترة تلقائياً عند جاهزية الموضع',
+      'watch.filtered.back': '✓ عاد الصوت المفلتر',
+      // ج-٣-تحوّل (§٢-1): سطور أحداث المشاهدة في **السجل المرئي للتطبيق** —
+      // لا صمت تشخيصياً بعد اليوم. كل انتقال في آلة الحالات وكل حدث جلسة
+      // (بداية · خدمة وحدة · نهاية · توقف) يمرّ منها.
+      'log.watch.start': 'مشاهدة مفلترة: بدأت الجلسة — المسار {route}',
+      'log.watch.unit': 'مشاهدة مفلترة: وُلِّدت الوحدة {k} — حتى {s} ث',
+      'log.watch.end': 'مشاهدة مفلترة: انتهى الإنتاج عند الوحدة {k} — الجلسة تسلمت ما وُلِّد كله',
+      'log.watch.endFailed': 'مشاهدة مفلترة: انتهت الجلسة بعطل — {e}',
+      'log.watch.stop': 'مشاهدة مفلترة: أوقفت الجلسة — عاد الصوت الأصلي',
+      'log.sw.pause': 'مشاهدة مفلترة: إيقاف مؤقت عند {s} ث — وحدة هذا الموضع لم تجهز بعد (الافتراضي: الانتظار)',
+      'log.sw.resume': 'مشاهدة مفلترة: استئناف عند {s} ث — وحدة الموضع جاهزة',
+      'log.sw.switch': 'مشاهدة مفلترة: تحوّل إلى الصوت المفلتر عند {s} ث — زمن التبديل {ms} مللي',
+      'log.sw.unfiltered': 'مشاهدة مفلترة: المستخدم أكمل دون فلترة عند {s} ث — يعود الفلترة تلقائياً عند الجاهزية',
+      'log.sw.enforce': 'مشاهدة مفلترة: أُعيد الإيقاف عند {s} ث — الوحدة لم تجهز والإيقاف هو الافتراضي',
       // سطر المشاهدة
       'watch.line': '▶ مشاهدة مفلترة — الصوت من المعالجة المحلية',
       'watch.lineAgo': '▶ مشاهدة مفلترة — الصوت من المعالجة المحلية (عولجت في {s} ث)',
@@ -150,8 +180,11 @@
       'btn.proc.idleTitle': 'HaramLite — process this video on your machine',
       'btn.watch.ready': 'Watch without music ▶',
       'btn.watch.readyTitle': 'HaramLite — watch filtered',
-      'btn.watch.stop': '⏸ Stop',
-      'btn.watch.stopTitle': 'HaramLite — stop filtered watching',
+      // Same semantic change as the Arabic block (owner request 2026-11-24).
+      'btn.watch.stop': 'Hear original for a moment ▶',
+      'btn.watch.stopTitle': 'HaramLite — hear the original audio for a moment; filtering returns automatically (or press again)',
+      'btn.watch.return': 'Back to filtered audio ▶',
+      'btn.watch.returnTitle': 'HaramLite — return to the filtered audio',
       'btn.watch.fetching': 'Fetching…',
       'btn.watch.fetchingTitle': 'HaramLite — fetching the filtered audio',
       'btn.watch.disabledTitle': 'HaramLite — enabled after processing',
@@ -176,6 +209,30 @@
       'fetch.failed': 'Fetch failed',
       'fetch.decodeFailed': 'Could not read the filtered audio',
       'fetch.unsupported': 'Format not supported in this browser',
+      // Batch B: incremental fetch and the priority overlay
+      'fetch.stalled': 'Page-audio production stopped growing — retry shortly',
+      'watch.incremental.waiting': 'Processing has not reached this point yet',
+      'watch.incremental.priority': 'Prioritize from here',
+      'watch.incremental.sent': 'The app will start from segment {n} — the rest follows',
+      // C-3-switch (0.3.0): the "continue unfiltered" button on the waiting
+      // overlay (owner's field note §2-2) — title carries the owner's wording.
+      'watch.unfiltered.btn': 'Continue unfiltered',
+      'watch.unfiltered.title': 'Keep listening unfiltered until this stretch ends, then apply the filter immediately',
+      'watch.unfiltered.on': '▶ Original audio — filtering resumes automatically when this position is ready',
+      'watch.filtered.back': '✓ Filtered audio is back',
+      // C-3-switch (§2-1): watch events reach the app's VISIBLE event log —
+      // no diagnostic silence. Every machine transition and session event
+      // (start · unit served · end · stop) goes through these lines.
+      'log.watch.start': 'Filtered watch: session started (route: {route})',
+      'log.watch.unit': 'Filtered watch: unit {k} served — up to {s}s',
+      'log.watch.end': 'Filtered watch: production ended at unit {k} — the session received everything served',
+      'log.watch.endFailed': 'Filtered watch: session ended with a fault — {e}',
+      'log.watch.stop': 'Filtered watch: session stopped — original audio restored',
+      'log.sw.pause': 'Filtered watch: paused at {s}s — this position\'s unit is not ready yet (default: wait)',
+      'log.sw.resume': 'Filtered watch: resumed at {s}s — the position\'s unit is ready',
+      'log.sw.switch': 'Filtered watch: switched to filtered audio at {s}s — switch took {ms}ms',
+      'log.sw.unfiltered': 'Filtered watch: user continued unfiltered at {s}s — filtering returns automatically when ready',
+      'log.sw.enforce': 'Filtered watch: paused again at {s}s — the unit is not ready and pausing is the default',
       'watch.line': '▶ Filtered watching — audio from local processing',
       'watch.lineAgo': '▶ Filtered watching — audio from local processing (processed in {s}s)',
       'watch.needMap': '✗ Build the map first — press “Process this video”',
@@ -337,7 +394,12 @@
   let toastTimer = 0;
   let BUSY = false;
   let LAST = null;
+  let LAST_STATE = null;
   let WATCH = null;
+  // طلب المالك 2026-11-24 (الحقن التلقائي): علم طيران واحد يمنع جلسةً مزدوجة
+  // حين تنادي نبضتا poll المتتاليتان startWatch قبل أن تُسند الجلسة (الجلب
+  // يستغرق ثوانٍ وWATCH يُسند بعد اكتماله).
+  let autoWatchInFlight = false;
   let SENT_URL = null;
   /* حالة الأزرار المعروضة **مسجَّلة** لا مشتقّة: مبدّل اللغة (بند ٤) يحتاج إعادة
    * رسم ما هو معروض الآن بمفاتيح اللغة الجديدة، ولو أُعيد الرسم من `BUSY`/`LAST`
@@ -516,6 +578,31 @@
     });
   }
 
+  /* ── §٢-١ (ج-٣-تحوّل): قناة السجل المرئي ────────────────────────────────────
+   * كل حدث مشاهدة (بداية · خدمة وحدة · نهاية بسبب runDone أو انحدار أو
+   * fetch.stalled · توقف · كل انتقال في آلة الحالات) يصل **سجل أحداث التطبيق
+   * المرئي** عبر نوع رسالة `log` للجسر (المضيف يكتبها ملفَ طلبٍ والتطبيق
+   * يمرّرها إلى سجلّه المرئي) — **لا صمت تشخيصياً بعد اليوم** (بلاغ المالك
+   * الحيّ 2026-11-06: توقفت المشاهدة بنصف المقطع والسجل لا يظهر شيئاً).
+   * الإرسال fire-and-forget: فشل القناة (جسر ميت، صفحة تُغلق) لا يُسقط
+   * السكربت ولا يقفز في وجه المشاهدة — التشخيص لا يتقدم على الوظيفة. */
+  function hlLog(msg) {
+    try {
+      native({ type: 'log', level: 'info', message: msg }).catch(() => {});
+    } catch { /* لا قناة أصلاً — لا سجل */ }
+  }
+
+  /** تشغيل عنصر وسائط بحصانة: الوعد قد لا يكون موجوداً في بيئات القياس،
+   * ورفضُ سياسة التشغيل التلقائي لا يُسقط المستدعي — انتقالُ الآلة (استئناف
+   * أو تبديل) لا يجعل رفض `play` عطلاً: المستخدم يضغط تشغيلاً ويكمل المسار
+   * القائم (معالج `play` ⇒ kickAudio) شأنه شأن باقي مسارات البدء. */
+  function playMedia(el) {
+    try {
+      const p = el.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* gone */ }
+  }
+
   /* ── fading toast ──────────────────────────────────────────────── */
   function toast(msg, ms) {
     let el = document.getElementById(TOAST_ID);
@@ -571,7 +658,7 @@
     btn.id = BTN_PROC;
     btn.type = 'button';
     btn.className = 'ytp-button';
-    btn.setAttribute('aria-label', 'HaramLite: download and process');
+    btn.setAttribute('aria-label', t('btn.proc.idleTitle'));
     btn.style.cssText = barBtnBase();
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -668,20 +755,24 @@
         chrome.storage.local.set({ 'hl.popup.mode': MODE });
       }
     } catch (e) { /* بلا تخزين: يبقى الوضع للجلسة الحالية */ }
-    // الوضع المختار صراحةً ⇒ **مسار الحفظ** (ناتج في مجلد المستخدم).
-    if (!BUSY) void startFull('save');
+    // الوضع المختار من شريط المشغّل ⇒ **مسار المشاهدة الصوتي السريع** (بلا تنزيل فيديو 1080p كامل)؛
+    // أمّا الحفظ الكامل في مجلد المستخدم فمساره الصريح «↻ معالجة كاملة» أو النافذة.
+    if (!BUSY) void startFull('watch');
   }
   function makeWatchBtn() {
     const btn = document.createElement('button');
     btn.id = BTN_WATCH;
     btn.type = 'button';
     btn.className = 'ytp-button';
-    btn.setAttribute('aria-label', 'HaramLite: watch filtered');
+    btn.setAttribute('aria-label', t('btn.watch.disabledTitle'));
     btn.style.cssText = barBtnBase();
     btn.addEventListener('click', (ev) => {
       ev.stopPropagation();
       ev.preventDefault();
-      if (WATCH) stopWatch();
+      // طلب المالك 2026-11-24: أثناء الجلسة الزرّ = **تبديل السماع** (معالج ⇄
+      // أصلي لوهلة) لا إيقافاً كاملاً — «أوقِف سماع الصوت المعالج لوهلة ثم
+      // عُد له». والإيقاف الكامل يبقى بانتهاء التنقّل أو انهيار المضخّة.
+      if (WATCH && typeof WATCH.toggleHear === 'function') WATCH.toggleHear();
       else void startWatch();
     });
     // Options live on right-click: full reprocess (gap-skip is mandatory).
@@ -720,6 +811,7 @@
       procBtn.textContent = t('btn.proc.idle');
       procBtn.title = t('btn.proc.idleTitle');
     }
+    procBtn.setAttribute('aria-label', procBtn.title);
   }
   function setWatchBtn(state) {
     WATCH_VIEW = state || 'disabled';
@@ -740,6 +832,15 @@
       watchBtn.style.color = '#fff';
       watchBtn.textContent = t('btn.watch.stop');
       watchBtn.title = t('btn.watch.stopTitle');
+    } else if (state === 'unfiltered') {
+      // طلب المالك 2026-11-24: حالة «أصلي لوهلة» — الزرّ يعرض العودة.
+      watchBtn.disabled = false;
+      watchBtn.style.opacity = '';
+      watchBtn.style.background = 'rgba(21,19,17,.94)';
+      watchBtn.style.borderColor = T.accent;
+      watchBtn.style.color = '#d8d2cc';
+      watchBtn.textContent = t('btn.watch.return');
+      watchBtn.title = t('btn.watch.returnTitle');
     } else if (state === 'fetching') {
       watchBtn.disabled = true;
       watchBtn.style.opacity = '0.75';
@@ -748,7 +849,12 @@
       watchBtn.textContent = t('btn.watch.fetching');
       watchBtn.title = t('btn.watch.fetchingTitle');
     } else {
-      watchBtn.disabled = true;
+      // **لا `disabled = true` هنا** (مُقاس حيّاً 2026-10-07): الزرّ المعطَّل
+      // يبتلع نقرات المستخدم فلا سبيل لإعادة فحص الحال بعد سباق إقلاع
+      // المضيف — ومهمّةٌ مكتملة للفيديو تبقى ميتةً أمام الزرّ. يبقى المظهر
+      // خافتاً والعنوان يشرح، **والنقر يعيد الفحص** (startWatch يعيد فحص
+      // الحال حين LAST فارغة) فيتعافى الزرّ بذاته متى اكتملت مهمّة الفيديو.
+      watchBtn.disabled = false;
       watchBtn.style.opacity = '0.55';
       watchBtn.style.background = 'rgba(21,19,17,.94)';
       watchBtn.style.borderColor = '#5a544f';
@@ -756,6 +862,7 @@
       watchBtn.textContent = t('btn.watch.ready');
       watchBtn.title = t('btn.watch.disabledTitle');
     }
+    watchBtn.setAttribute('aria-label', watchBtn.title);
   }
   function resetBar() {
     BUSY = false;
@@ -819,13 +926,13 @@
   /* **مدخلان للمعالجة بعقدين مختلفين** (قرار المالك 2026-09-23، بعد إفصاح
    * «لا كنس للنواتج · وناتج لكل ضغطة يتراكم»):
    *
-   *   • `'watch'` — **زرّ المعالجة/المشاهدة** (‏`makeProcBtn`، وهو المدخل الذي
-   *     يليه زرّ «شاهد بعد إزالة الموسيقى»): يرسل **علم مشاهدة صريحاً**
+   *   • `'watch'` — **زرّ المعالجة/المشاهدة** (‏`makeProcBtn`) و**قائمة الوضع في المشغّل**
+   *     («🎵 أغنية»/«🎬 مقطع»): يرسل **علم مشاهدة صريحاً**
    *     `{type:'link', url, watch:true, mode:MODE}` ⇒ التطبيق يأخذ
-   *     **المسار المؤقّت** (`bridge.rs:1067-1071`: `page_audio_dir()` — صوتي فقط،
+   *     **المسار المؤقّت** (`bridge.rs`: `page_audio_dir()` — صوتي فقط،
    *     ولا شيء في مجلد المستخدم) **بالوضع المعروض نفسه**. فلا تتراكم ملفات في
-   *     `~/Videos/HaramLite` من زرّ المشاهدة، **ولا يخالف المُرسَل المعروض**.
-   *   • `'save'` — **مدخلَا الوضع** («🎵 أغنية»/«🎬 مقطع») و**«معالجة كاملة»**:
+   *     `~/Videos/HaramLite` من شريط المشغّل، **ولا يخالف المُرسَل المعروض**.
+   *   • `'save'` — **«معالجة كاملة»** (والنافذة):
    *     `mode:'song'|'clip'` **بلا علم مشاهدة** ⇒ مسار الحفظ الكامل (من يطلب
    *     ناتجاً يجده في مجلده).
    *
@@ -910,8 +1017,20 @@
     toast('⚠ ' + t('foreign.bar'), 6000);
   }
 
+  function canProbeFirstChunkAutoWatch(run, pageUrl, alreadyWatching, inFlight, chunkStarted) {
+    return !!run
+      && run.watch === true
+      && (run.mode === 'clip' || run.mode === 'song')
+      && run.stage !== 'download'
+      && runMatchesVideo(run, pageUrl)
+      && !alreadyWatching
+      && !inFlight
+      && !chunkStarted;
+  }
+
   function poll() {
     let sawRunning = false; // never show an OLD job's terminal state
+    let autoWatchChunkTried = false;
     let fails = 0;
     pollTimer = setInterval(async () => {
       try {
@@ -919,13 +1038,28 @@
         fails = 0; // healthy again
         const st = (r && r.state) || {};
         if (!BUSY) return; // foreign jobs never touch our buttons
-        if (st.running) {
+        const activeUrl = SENT_URL || location.href;
+        if (st.running && (!st.running.url || runMatchesVideo(st.running, activeUrl))) {
           sawRunning = true;
           setProc('working', (st.running && st.running.pct) || 0);
-        } else if (st.last && (sawRunning || sameVideo(SENT_URL, st.last.url))) {
+          // فور جهوز المقطع الأول (chunk 0 في clip أو أول وحدة في song) تبدأ المشاهدة تلقائياً بلا انتظار بقية الفيديو.
+          if (canProbeFirstChunkAutoWatch(st.running, activeUrl, !!WATCH, autoWatchInFlight, autoWatchChunkTried)) {
+            const wantMode = st.running.mode;
+            autoWatchInFlight = true;
+            (async () => {
+              try {
+                const ready = wantMode === 'clip' ? await clipRouteReady() : await unitsRouteReady();
+                if (!ready || !BUSY || WATCH) return;
+                autoWatchChunkTried = true;
+                await startWatch();
+              } finally {
+                autoWatchInFlight = false;
+              }
+            })();
+          }
+        } else if (st.last && ((sawRunning && !st.last.url) || sameVideo(activeUrl, st.last.url))) {
           // Fast jobs can finish between 1.5s polls unseen — the recorded
           // request URL (not the title-derived filename) proves ownership.
-          stopPoll();
           stopPoll();
           BUSY = false;
           if (st.last.ok) {
@@ -933,8 +1067,20 @@
               seconds: st.last.seconds || 0,
               kept: Array.isArray(st.last.kept) ? st.last.kept : null,
             };
+            if (WATCH && typeof WATCH.onJobDone === 'function') WATCH.onJobDone(LAST);
             setProc('done');
-            setWatchBtn('ready');
+            // ج-٣-تحوّل: اكتمال المهمّة لا يوقف الجلسة القائمة — الزرّ يبقى
+            // «إيقاف» حتى تُوقف المشاهدة فعلاً (والنقر عليه يوقفها كما هو).
+            // **طلب المالك 2026-11-24 — الحقن التلقائي**: اكتمال المعالجة ⇒
+            // المشاهدة تبدأ وحدها، لا ضغطاً على «شاهد». علم الطيران (واحد)
+            // يمنع جلسةً مزدوجة من نبضتَي poll المتتاليتين، والجلسة القائمة
+            // لا تُمسّ.
+            if (!WATCH && !autoWatchInFlight) {
+              autoWatchInFlight = true;
+              const p = startWatch();
+              if (p && typeof p.finally === 'function') p.finally(() => { autoWatchInFlight = false; });
+              else autoWatchInFlight = false;
+            } else if (!WATCH) setWatchBtn('ready');
             toast(t('poll.ok'));
           } else {
             resetBar();
@@ -1161,35 +1307,1219 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     } catch { /* gone */ }
   }
 
-  async function fetchPageAudio(onProg) {
-    const parts = [];
-    let offset = 0;
-    let total = 0;
-    for (;;) {
-      const r = await native({ type: 'result_file', offset, len: 262144 });
-      /* **ردّ فشل مسمّى** (`{ok:false, code, error}`) — يُرمى بخطأ يحمل رمزه ليترجمه
-       * `errText`؛ وهذا هو العطل الميداني المقيس (بلاغ المالك 2026-09-23): التطبيق
-       * يردّ `engine_error` («لا يوجد صوت صفحة مكتمل بعد» — `bridge.rs:433-440`) فكان
-       * يُعرض «رد فارغ من التطبيق — أعد المحاولة»، وهو نصّ يصف **غياب** الردّ لا سببه،
-       * ويُخفي الرمز الذي يحمله الردّ فعلاً. و`native()` لا يرمي هنا: `ok` التي يفحصها
-       * هي `ok` **النقل** (`background.js` يمرّر حمولة المضيف كما هي في `resp`)،
-       * فحمولة المضيف الفاشلة تصل مُحلَّلة لا مرميَّة. */
-      if (r && r.ok === false) throw bridgeError(r);
-      const f = r && r.file;
-      // و`fetch.emptyReply` لا يبقى إلّا لغياب `file` فعلاً (لا ردّ)، وسِواه «ملف ناقص».
-      if (!f) throw new Error(t('fetch.emptyReply'));
-      if (typeof f.data !== 'string') throw new Error(t('fetch.partialFile'));
+  /* ── الدفعة ب: الجلب التدريجي — ملف نامٍ يُخدَم وهو يُكتب ──────────────────
+   * **السبب الجذري المقيس**: لا يُخدَم بايت واحد قبل اكتمال المعالجة كاملة.
+   * هنا طرفا العميل:
+   *   (١) حلقة الجلب **لا تتوقف عند `total` المتنامي** ولا ترمي `partialFile`
+   *       على النموّ — `done` هو الحاسم وحده، والصمت الطويل (كاتب متوقف)
+   *       سقفُه **مُعلَن** (`FETCH_LIMITS`) بمفتاح مسمّى (`fetch.stalled`).
+   *   (٢) ملف نامٍ (`done:false` من النداء الأول) + MediaSource ⇒ إلحاق كل
+   *       شريحة عند وصولها بالترتيب (`audio/mpeg`)، و`QuotaExceededError`
+   *       يُعالج بحذف ما شُوّت قبل موضع التشغيل بهامش مُعلَن. وأي فشل ⇒
+   *       العودة للسلوك القديم (انتظار الكامل) — **بلا استثناء يفلت**.
+   * المسار المكتمل (`done:true` من النداء الأول) هو سلوك اليوم حرفياً:
+   * الميزة ساكنة حتى يُشحن مُنتِج المقاطع (المرحلة ٤ — راجع التدقيق). */
+  const PAGE_SLICE_LEN = 262144;       // نفس سقف الجسر (PAGE_SLICE_MAX)
+  const FETCH_LIMITS = { polls: 150, ms: 2000 }; // 150 × 2s ⇒ خمس دقائق صمت
+  const SEGMENT_SECS = 300;            // قرار المالك: مقاطع خمس دقائق
+  const OVERLAY_AHEAD_SECS = 2;        // هامش «لم يصل هنا بعد» قبل الحدّ المخدوم
+  const OVERLAY_KEEP_BEHIND_SECS = 30; // هامش حذف الأمام عند امتلاء مخزن MSE
+  // بلاغ المالك 2026-11-24 (عطل «appendBuffer: SourceBuffer is full» على >5 د):
+  // الإلحاق الأمامي **غير المحدود** يملأ المخزن الواحد بينما الصوت لم يبدأ
+  // (لا موضع تشغيل يُفرَّغ خلفه، فلا مكان لكروم أن يحرره) — فالإلحاق محدود
+  // الأمام بمعلَم، والانتظار على الاستهلاك لا على الحجم.
+  const AHEAD_MAX_SECS = 90;           // سقف الإلحاق أمام موضع التشغيل
+  const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+  const onceEvent = (el, ev) => new Promise((resolve) => el.addEventListener(ev, resolve, { once: true }));
+
+  async function sliceAt(offset) {
+    const r = await native({ type: 'result_file', offset, len: PAGE_SLICE_LEN });
+    /* **ردّ فشل مسمّى** (`{ok:false, code, error}`) — يُرمى بخطأ يحمل رمزه ليترجمه
+     * `errText`؛ وهذا هو العطل الميداني المقيس (بلاغ المالك 2026-09-23): التطبيق
+     * يردّ `engine_error` («لا يوجد صوت صفحة مكتمل بعد») فكان يُعرض «رد فارغ
+     * من التطبيق»، وهو نصّ يصف غياب الردّ لا سببه. و`native()` لا يرمي هنا:
+     * `ok` التي يفحصها هي `ok` **النقل**، فحمولة المضيف الفاشلة تصل مُحلَّلة. */
+    if (r && r.ok === false) throw bridgeError(r);
+    const f = r && r.file;
+    // و`fetch.emptyReply` لا يبقى إلّا لغياب `file` فعلاً (لا ردّ)، وسِواه «ملف ناقص».
+    if (!f) throw new Error(t('fetch.emptyReply'));
+    if (typeof f.data !== 'string') throw new Error(t('fetch.partialFile'));
+    return f;
+  }
+
+  /** حلقة التجميع إلى Blob — تقبل أن `total` ينمو بين النداءات: `done` هو
+   * الحاسم وحده، وشبكة الأمان القديمة (`offset >= total` ⇒ كسر) كانت هي
+   * العلّة نفسها: تكسر على ملف نامٍ فيرمي الفحص الأخير `partialFile`. */
+  async function collectToBlob(first, onProg) {
+    const parts = [first.data];
+    let offset = first.offset + first.data.length / 2;
+    let total = first.total || 0;
+    let done = !!first.done;
+    let quiet = 0;
+    while (!done) {
+      const f = await sliceAt(offset);
       total = f.total || 0;
+      done = !!f.done;
+      if (!f.data.length && !done) {
+        // وصل العدّاد إلى المكتوب حالياً والكاتب ما يزال يعمل: انتظار محدود.
+        if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+        await sleepMs(FETCH_LIMITS.ms);
+        continue;
+      }
+      quiet = 0;
       parts.push(f.data);
       offset = f.offset + f.data.length / 2;
-      if (onProg) onProg(total > 0 ? offset / total : 0);
-      if (f.done) break;
-      if (total > 0 && offset >= total) break; // safety net
+      if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
     }
     const flat = parts.join('');
     if (total > 0 && flat.length / 2 !== total) throw new Error(t('fetch.partialFile'));
     return URL.createObjectURL(new Blob([hexToBytes(flat)], { type: 'audio/mpeg' }));
   }
+
+  /** المسار القديم (سلوك اليوم): تجميع كامل إلى Blob — **محمّل للنموّ** الآن. */
+  async function fetchPageAudio(onProg) {
+    return collectToBlob(await sliceAt(0), onProg);
+  }
+
+  /** نقية (ضابط sync): هل يلزم الانتظار قبل إلحاق المزيد؟ نهاية المخزن
+   * تبتعد عن موضع التشغيل أكثر من السقف المعلن ⇒ انتظر استهلاكاً حقيقياً
+   * (بلاغ المالك 2026-11-24 — امتلاء المخزن الواحد على >5 د). */
+  function aheadRoomNeeded(endSecs, playSecs, maxAhead) {
+    return (endSecs || 0) - (playSecs || 0) > maxAhead;
+  }
+  /** نقية: هدف الاقتطاع عند الامتلاء — خلف التشغيل بهامش **يُمرَّر نقياً**
+   * (لا ثابت وحدة: الدالة تُبنى وحدها في الحارس)، **ولا هدم لما لم يُسمع
+   * بعد من البداية** (play ≤ الهامش ⇒ صفر: حذف الأمام حين لا موضع تشغيل
+   * كان يدمّر الصوت الذي سيبدأ منه المستخدم). */
+  function quotaTrimTarget(playSecs, endSecs, keepBehind) {
+    // الهامش **صريح أو لا اقتطاع**: هامش غائب لا يُقرأ صفراً (صفر يعني
+    // الاقتطاع عند موضع التشغيل نفسه — سقوط خطر) بل يعني «لا قرار».
+    if (keepBehind === null || keepBehind === undefined) return 0;
+    const cut = (playSecs || 0) - keepBehind;
+    return (cut > 0 && cut < (endSecs || 0)) ? cut : 0;
+  }
+  function bufferedEndSecs(sb) {
+    try { return sb && sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { return 0; }
+  }
+  /** طلب المالك 2026-11-24 (>15 د) — نقية: هل تقدّمت المهمّة الجارية بما
+   * يكفي لإعادة عدّاد الصمت؟ تقدّم حقيقي = رقمٌ يرتفع على مهمّة الصفحة نفسها —
+   * فالتنزيل الكامل لفيديو طويل قد يفوق سقف الصمت قبل أول وحدة/شريحة،
+   * والتجمد (لا وحدة ولا تقدّم) يبقى هو العطل وحده. */
+  function runProgressAdvances(pct, lastPct, sameUrl) {
+    return typeof pct === 'number' && !!sameUrl && pct > lastPct;
+  }
+  /** **بوابة الاستهلاك**: تنتظر حتى يتقدّم التشغيل فيتاح مكان أمامي — تحل
+   * محل «الإلحاق بلا حدّ» الذي ملأ المخزن الواحد (بلاغ المالك 2026-11-24). */
+  async function waitForAheadRoom(sb, frontSecs) {
+    while (sb && aheadRoomNeeded(bufferedEndSecs(sb), frontSecs(), AHEAD_MAX_SECS)) {
+      await sleepMs(FETCH_LIMITS.ms);
+    }
+  }
+
+  /** **إلحاق واحد بحارس الامتلاء**: `QuotaExceededError` ⇒ حذف
+   * `[0, التشغيل − الهامش]` ثم إعادة إلحاق واحدة — ما عدا ذلك يُرمى. */
+  async function appendWithQuotaGuard(sb, bytes, frontSecs, onEvict) {
+    if (sb.updating) await onceEvent(sb, 'updateend');
+    try {
+      sb.appendBuffer(bytes);
+    } catch (e) {
+      if (!e || e.name !== 'QuotaExceededError') throw e;
+      let end = 0;
+      try { end = sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { /* gone */ }
+      // هدف الاقتطاع نقية (ضابط sync): خلف التشغيل بهامش معلن، ولا اقتطاع
+      // حين لا موضع تشغيل — وإلا أعاد الإلحاق الرمي نفسه (بلاغ المالك).
+      const cutTo = quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS);
+      if (cutTo > 0) {
+        try { sb.remove(0, cutTo); } catch { /* gone */ }
+        if (sb.updating) await onceEvent(sb, 'updateend');
+        if (typeof onEvict === 'function') {
+          try { onEvict(cutTo); } catch { /* ignore */ }
+        }
+      }
+      sb.appendBuffer(bytes);
+    }
+    await onceEvent(sb, 'updateend');
+  }
+
+  /** **المضخّة التدريجية**: تفتح `MediaSource('audio/mpeg')` وتلحق الشريحة
+   * الأولى بعد `sourceopen` (فتُطلق `loadedmetadata` عند المستدعي)، ثم تكمل
+   * في الخلفية حتى `done` فتُنهي القناة. وحدّ مُعلَن: مدة الصوت على MSE تبقى
+   * تقديرية حتى النهاية (تُضبط من مدة الفيديو عند الالتحاق) — تفاعل آلة
+   * المزامنة مع ملف نامٍ يُختبَر حياً مع المنتج (المرحلة ٤، غير مشحونة). */
+  async function pumpMediaSource(first, onProg, frontSecs, estimateSecs) {
+    const ms = new MediaSource();
+    const url = URL.createObjectURL(ms);
+    const sourceOpen = onceEvent(ms, 'sourceopen');
+    let aborted = false;
+    const abort = () => { aborted = true; };
+    const pump = (async () => {
+      await sourceOpen;
+      if (aborted) return;
+      const sb = ms.addSourceBuffer('audio/mpeg');
+      try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
+      let offset = first.offset + first.data.length / 2;
+      let total = first.total || 0;
+      let done = !!first.done;
+      await appendWithQuotaGuard(sb, hexToBytes(first.data), frontSecs);
+      if (aborted) return;
+      if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
+      let quiet = 0;
+      let lastRunPct = 0;
+      while (!done) {
+        if (aborted) return;
+        const f = await sliceAt(offset);
+        if (aborted) return;
+        total = f.total || 0;
+        done = !!f.done;
+        if (!f.data.length && !done) {
+          if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+          // طلب المالك 2026-11-24 (>15 د): نفس منطق مضخّة الوحدات — مضيّ
+          // تقدّم المهمّة يعيد عدّاد الصمت والتجمد يبقى هو العطل.
+          try {
+            const s = await native({ type: 'status' });
+            const run = (s && s.state && s.state.running) || null;
+            if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+              quiet = 0;
+              lastRunPct = run.pct;
+            }
+          } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
+          await sleepMs(FETCH_LIMITS.ms);
+          continue;
+        }
+        quiet = 0;
+        await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+        if (aborted) return;
+        await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs);
+        offset = f.offset + f.data.length / 2;
+        if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
+      }
+      if (aborted) return;
+      if (ms.readyState === 'open') {
+        try { ms.endOfStream(); } catch { /* gone */ }
+      }
+    })();
+    return { url, pump, ms, abort };
+  }
+
+  /* ── وضع الوحدات (الخطوة ٤أ/٣) ─────────────────────────────────────────
+   * وحدات خطوة على الشبكة المطلقة: الوحدة k (واحد-أساس) تغطّي العيّنات
+   * [(k−1)·UNIT_SAMPLES, k·UNIT_SAMPLES) ومرساتها الزمنية (k−1)·UNIT_SECS.
+   * **وممنوع اشتقاق أي موضع من نهاية وحدة سابقة** — كل مرساة تُحسب من k
+   * وحده ⇒ التراكم مستحيل بالبناء. وحشوُ نهاية إطار mp3 (~20.8ms مُقيس)
+   * يُقتطع بـappendWindowEnd = مرساة الوحدة التالية (وصفة مقيسة)، وتأخيرُ
+   * وسم LAME يعوّضه المتصفح كاملاً (delaySamples = 0 مُقيس على محرّكنا). */
+  const UNIT_SAMPLES = 195840;            // DEMIX_STEP في segments.rs
+  const UNIT_SR = 44100;                  // معدّل شبكة demix الذي عُرِّفت عليه
+  const UNIT_SECS = UNIT_SAMPLES / UNIT_SR; // ‏4.440816... ث
+  const STREAM_CHUNK_SECS = (41 * UNIT_SAMPLES) / UNIT_SR; // ~182.07 ث (STREAM_CHUNK_STEPS)
+  const unitAnchorSecs = (k) => (k - 1) * UNIT_SECS;
+  const unitAt = (t) => Math.floor((t || 0) * UNIT_SR / UNIT_SAMPLES) + 1;
+
+  function foreignPageMedia(reply, pageUrl) {
+    return !!reply && ('url' in reply) && (!reply.url || !sameVideo(pageUrl, reply.url));
+  }
+
+  async function unitsList() {
+    const r = await native({ type: 'page_units' });
+    if (r && r.ok === false) throw bridgeError(r);
+    if (!r || !Array.isArray(r.units)) throw new Error(t('fetch.emptyReply'));
+    if (foreignPageMedia(r, location.href)) {
+      return { units: [], runDone: true, url: r.url || null, foreign: true };
+    }
+    return { units: r.units, runDone: !!r.runDone, url: r.url || null, foreign: false };
+  }
+
+  async function unitSlice(k, offset) {
+    const r = await native({ type: 'page_unit', k, offset, len: PAGE_SLICE_LEN });
+    if (r && r.ok === false) throw bridgeError(r);
+    const u = r && r.unit;
+    if (!u) throw new Error(t('fetch.emptyReply'));
+    return u;
+  }
+
+  async function clipChunksList() {
+    const r = await native({ type: 'page_clip_chunks' });
+    if (r && r.ok === false) throw bridgeError(r);
+    if (!r || !Array.isArray(r.chunks)) throw new Error(t('fetch.emptyReply'));
+    if (foreignPageMedia(r, location.href)) {
+      return { chunks: [], kept: [], degraded: null, runDone: true, url: r.url || null, foreign: true };
+    }
+    return {
+      chunks: r.chunks,
+      kept: Array.isArray(r.kept) ? r.kept : [],
+      degraded: r.degraded || null,
+      runDone: !!r.runDone,
+      url: r.url || null,
+      foreign: false,
+    };
+  }
+
+  async function clipChunkSlice(k, offset) {
+    const r = await native({ type: 'page_clip_chunk', k, offset, len: PAGE_SLICE_LEN });
+    if (r && r.ok === false) throw bridgeError(r);
+    const c = r && r.chunk;
+    if (!c) throw new Error(t('fetch.emptyReply'));
+    return c;
+  }
+
+  async function collectFromSlices(sliceFn, onProg, isAborted) {
+    const parts = [];
+    let offset = 0;
+    let total = 0;
+    let done = false;
+    let quiet = 0;
+    while (!done) {
+      if (isAborted && isAborted()) return new Uint8Array(0);
+      const u = await sliceFn(offset);
+      if (isAborted && isAborted()) return new Uint8Array(0);
+      total = u.total || 0;
+      done = !!u.done;
+      if (!u.data.length && !done) {
+        if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+        await sleepMs(FETCH_LIMITS.ms);
+        continue;
+      }
+      quiet = 0;
+      if (u.data.length) {
+        parts.push(u.data);
+        offset = u.offset + u.data.length / 2;
+      }
+      if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
+    }
+    return hexToBytes(parts.join(''));
+  }
+
+  /** يجلب وحدة كاملة بشرائحها حتى `done` **الوحدة نفسها** (لا الملف كله):
+   * الوحدة ~178KB مُقيسة فغالباً شريحة واحدة، والاستطلاع الهادئ
+   * (`total:0 · data:"" · done:false`) يحمل حدود `FETCH_LIMITS` كما الناميّ. */
+  async function collectUnit(k, onProg, isAborted) {
+    return collectFromSlices((offset) => unitSlice(k, offset), onProg, isAborted);
+  }
+
+  async function collectClipChunk(k, onProg, isAborted) {
+    return collectFromSlices((offset) => clipChunkSlice(k, offset), onProg, isAborted);
+  }
+
+  /** **مضخّة الوحدات**: تفتح `MediaSource('audio/mpeg')` وتلحق الوحدات
+   * تصاعدياً بدءاً من وحدة موضع الفيديو الحالي، كلٌّ على **مرساتها
+   * المطلقة** (`timestampOffset` من الشبكة لا من نهاية سابقة) و`appendWindow`
+   * عند حدود الوحدة ليقتطع حشو نهاية الإطار، وتنهي القناة عند `runDone`.
+   * وحدّها المعلَن: فجوةُ وحدةٍ لم تكتمل بعد تُنتظر بالاستطلاع (الأولوية
+   * القادمة تُقرّب وصولها)، وانحدارُ الإصدار يُنهي القناة بما وُصل. */
+  async function pumpUnits(video, onProg, frontSecs, estimateSecs) {
+    const ms = new MediaSource();
+    const url = URL.createObjectURL(ms);
+    const sourceOpen = onceEvent(ms, 'sourceopen');
+    const startUnit = unitAt(video.currentTime || 0);
+    let sb = null;
+    const appended = new Set();   // ما أُلحق فعلاً — مرجع seekServe لا التخمين
+    const readyUnits = new Set(); // الوحدات الجاهزة على القرص لمنع وميض الانتظار أثناء seekServe
+    let knownRunDone = false;
+    let seekCb = null;
+    let marchK = startUnit;       // وحدة الإلحاق الأمامي القادمة
+    let serving = false;
+    let aborted = false;
+    let resolveReady = null;
+    let rejectReady = null;
+    const ready = new Promise((res, rej) => { resolveReady = res; rejectReady = rej; });
+    ready.catch(() => {});        // منع رفضٍ غير معالَج إن سقطت المضخّة قبل awaitMeta
+    const markReady = () => { if (resolveReady) { resolveReady(); resolveReady = null; rejectReady = null; } };
+    const failReady = (err) => { if (rejectReady) { rejectReady(err); resolveReady = null; rejectReady = null; } };
+    const abort = () => { aborted = true; markReady(); };
+    const refreshUnits = async () => {
+      const res = await unitsList();
+      knownRunDone = knownRunDone || !!res.runDone;
+      for (const u of res.units) {
+        if (u && u.done) readyUnits.add(u.k);
+      }
+      return res;
+    };
+    const diskReadyAt = (t) => knownRunDone || readyUnits.has(unitAt(t));
+    // **ج-٣ (0.3.0)**: كل الإلحاقات تمرّ بسلسلة واحدة — خصائص النافذة/الإزاحة
+    // تُقرأ لحظة تنفيذ الإلحاق، فتداخلُ الإلحاق الأمامي مع خدمة القفز كان
+    // سيُرسى وحدةً على مرساة غيرها.
+    let appendChain = Promise.resolve();
+    const appendUnit = (k, bytes) => {
+      const job = appendChain.then(async () => {
+        if (!sb || aborted) return;
+        const anchor = unitAnchorSecs(k);
+        // توسيع النافذة قبل تضييقها يحفظ قيد W3C MSE (0 <= appendWindowStart < appendWindowEnd) أماماً وعكساً
+        sb.appendWindowStart = 0;
+        sb.appendWindowEnd = Infinity;
+        sb.appendWindowStart = anchor;
+        sb.appendWindowEnd = anchor + UNIT_SECS;
+        sb.timestampOffset = anchor;
+        await appendWithQuotaGuard(sb, bytes, frontSecs, (cutTo) => {
+          for (const ek of [...appended]) {
+            if (unitAnchorSecs(ek) + UNIT_SECS <= cutTo) appended.delete(ek);
+          }
+        });
+        appended.add(k);
+        markReady();
+        // §٢-1 (ج-٣-تحوّل): خدمة وحدة تصل السجل المرئي — وحدةٌ كل ~4.44 ث،
+        // وهي **أثر الإنتاج الحيّ**: حين توقفت المشاهدة والسجل لا يقول شيئاً
+        // كان آخر سطر هنا هو الحدّ المُخدَم حينها.
+        hlLog(fill(t('log.watch.unit'), { k, s: (anchor + UNIT_SECS).toFixed(1) }));
+      });
+      appendChain = job.catch(() => { /* انحدار وحدة لا يوقف السلسلة */ });
+      return job;
+    };
+    /** **ج-٣ (0.3.0) — وعي القفز**: قفزةٌ إلى موضع لا يغطيه المخزن (للخلف
+     * فوق ما حذفه حارس الامتلاء، أو فوق ما لم يصل الإلحاق الأمامي بعد)
+     * كانت تهبط في فجوة بلا صوت حتى يلحق الإلحاق — إن لحق. هذه تخدم الموضع
+     * فوراً: الجاهزة تُقرأ من القرص بلا انتظار، من وحدة الهدف حتى حدود
+     * المخزن الحالي فتُسدّ الفجوة كلها، والإلحاق الأمامي يمضي كما هو.
+     * والوحدة غير الجاهزة تُترك: الطبقة (ج-٢) وطلب الأولوية طريقهما. */
+    const seekServe = async (t) => {
+      if (serving || !sb || aborted) return;
+      serving = true;
+      try {
+        const k0 = unitAt(t || 0);
+        const stopK = Math.max(marchK, k0 + 1);
+        const { units } = await refreshUnits();
+        for (let k = k0; k < stopK; k++) {
+          if (aborted) break;
+          if (appended.has(k)) continue;
+          if (!units.some((u) => u.k === k && u.done)) continue;
+          await appendUnit(k, await collectUnit(k, null, () => aborted));
+        }
+        if (seekCb && !aborted) seekCb();
+      } catch { /* انحدار: الفجوة تبقى والطبقة تُعلن */ }
+      finally { serving = false; }
+    };
+    const pump = (async () => {
+      try {
+        await sourceOpen;
+        if (aborted) return;
+        sb = ms.addSourceBuffer('audio/mpeg');
+        try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
+        let quiet = 0;
+        let lastRunPct = 0;
+        for (let k = startUnit; ; k++) {
+          let bytes = null;
+          while (bytes === null) {
+            if (aborted) return;
+            const { units, runDone } = await refreshUnits();
+            if (aborted) return;
+            const readyU = units.find((u) => u.k === k && u.done);
+            if (readyU) {
+              bytes = await collectUnit(k, onProg, () => aborted);
+              if (aborted) return;
+              break;
+            }
+            if (runDone) {
+              markReady();
+              // المهمّة اكتملت وقائمة الوحدات اكتملت بلا هذه: نهاية ما وُصل
+              // (انحدارٌ مُعلَن أو نهاية الملف) — القناة تُنهى بما أُلحق،
+              // والمشاهدة التالية تسلك الملف الكامل (بوابة الطريق تقلبها).
+              try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* gone */ }
+              // §٢-1 (ج-٣-تحوّل): نهاية الإنتاج حدثٌ مُسمّى في السجل المرئي —
+              // آخر وحدة أُلحقت هي `k−1` (ما قبل الوحدة الغائبة نفسها).
+              hlLog(fill(t('log.watch.end'), { k: Math.max(k - 1, 0) }));
+              return;
+            }
+            if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+            // طلب المالك 2026-11-24 (>15 د): التنزيل الكامل قد يفوق سقف الصمت
+            // قبل أول وحدة — مضيّ تقدّم المهمّة نفسها يعيد العدّاد، والتجمد
+            // (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
+            try {
+              const s = await native({ type: 'status' });
+              const run = (s && s.state && s.state.running) || null;
+              if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+                quiet = 0;
+                lastRunPct = run.pct;
+              }
+            } catch { /* فحص التقدّم لا يوقف الاستطلاع ولا يرمي */ }
+            await sleepMs(FETCH_LIMITS.ms);
+          }
+          if (aborted) return;
+          await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+          if (aborted) return;
+          await appendUnit(k, bytes);
+          marchK = k + 1;
+          quiet = 0;
+        }
+      } catch (err) {
+        failReady(err);
+        throw err;
+      }
+    })();
+    return {
+      url,
+      pump,
+      ms,
+      seekServe,
+      abort,
+      ready,
+      markDone: () => { knownRunDone = true; },
+      diskReadyAt,
+      setOnSeekReady: (cb) => { seekCb = cb; },
+    };
+  }
+
+  /** نقي (مُصدَّر): البحث عن المقطع الذي يغطي موضع الفيديو `tFull`. */
+  function chunkIndexForTime(chunks, tFull) {
+    if (!Array.isArray(chunks) || !chunks.length) return null;
+    const t = typeof tFull === 'number' && isFinite(tFull) ? tFull : 0;
+    for (let i = 0; i < chunks.length; i++) {
+      const c = chunks[i];
+      if (!c) continue;
+      if (t >= c.fullStart - 0.05 && t < c.fullEnd) return c;
+    }
+    const last = chunks[chunks.length - 1];
+    if (last && t >= last.fullStart - 0.05 && t <= last.fullEnd + 0.05) return last;
+    return null;
+  }
+
+  /** نقي (مُصدَّر): رقم مقطع الأولوية (واحد-أساس) لموضع `tFull` بالثواني. */
+  function chunkPrioritySegment(tFull) {
+    return Math.floor(Math.max(0, tFull || 0) / STREAM_CHUNK_SECS) + 1;
+  }
+
+  /** نقي (مُصدَّر): تحديد المفاتيح الأقدم للإخلاء عند تجاوز سقف التخزين المؤقّت مع حماية النشط والتالي. */
+  function evictChunkCacheKeys(lruOrder, keepKeys, maxEntries) {
+    if (!Array.isArray(lruOrder) || !(maxEntries > 0)) return [];
+    const keep = new Set(Array.isArray(keepKeys) ? keepKeys : []);
+    const drop = [];
+    let live = lruOrder.length;
+    for (let i = 0; i < lruOrder.length && live > maxEntries; i++) {
+      const k = lruOrder[i];
+      if (keep.has(k)) continue;
+      drop.push(k);
+      live -= 1;
+    }
+    return drop;
+  }
+
+  /** نقي (مُصدَّر): تحويل موضع الفيديو `tFull` إلى الموضع الافتراضي داخل المقطع المخزَّن فقط، وإلا NaN لمنع الاستئناف الكاذب. */
+  function clipChunkMapTime(entries, tFull) {
+    if (!entries || typeof tFull !== 'number' || !isFinite(tFull)) return NaN;
+    for (const c of entries) {
+      if (!c) continue;
+      if (tFull >= c.fullStart - 0.05 && tFull <= c.fullEnd + 0.05) {
+        return c.fullStart + mapFullToCut(tFull, c.chunkKept);
+      }
+    }
+    return NaN;
+  }
+
+  /** نقي (مُصدَّر): بناء خريطة المقاطع الجاهزة مع سدّ فجوات المقاطع غير المعالَجة حتى لا تُعدّ صمتاً. */
+  function clipDeckActiveKept(chunks, totalDur, runDone) {
+    if (!Array.isArray(chunks) || !chunks.length) return [];
+    const sorted = chunks.slice().filter((c) => c && c.fullEnd > c.fullStart).sort((a, b) => a.k - b.k);
+    const out = [];
+    let cursor = 0;
+    for (const c of sorted) {
+      if (c.fullStart > cursor + 0.05) out.push([cursor, c.fullStart]);
+      const ranges = Array.isArray(c.chunkKept) && c.chunkKept.length ? c.chunkKept : [[c.fullStart, c.fullEnd]];
+      for (const r of ranges) {
+        if (r && r[1] > r[0]) out.push([r[0], r[1]]);
+      }
+      if (c.fullEnd > cursor) cursor = c.fullEnd;
+    }
+    if (!runDone && typeof totalDur === 'number' && isFinite(totalDur) && totalDur > cursor + 0.05) {
+      out.push([cursor, totalDur]);
+    }
+    return out;
+  }
+
+  const CLIP_CACHE_MAX = 4;
+  const AUTO_PRIO_DEBOUNCE_MS = 400;
+
+  /** خيار أ — مشغّل مقاطع مزدوج (`ClipChunkDeck` بلا `MediaSource` / `SourceBuffer`):
+   *  ذاكرة محدودة بـ 4 مقاطع LRU، إخلاء ذري عبر `revokeObjectURL`، توحيد الطلبات
+   *  بـ`inFlight`، تبديل سلس بين عنصري `<audio>`، وطلب أولوية تلقائي عند التقديم. */
+  function createClipChunkDeck(vidEl, onProg, estimateSecs, keptOut) {
+    const slotA = new Audio();
+    const slotB = new Audio();
+    slotA.preload = 'auto';
+    slotB.preload = 'auto';
+    let activeSlot = slotA;
+    let standbySlot = slotB;
+    let passthrough = false;
+    let activeK = null;
+    let prefetchedK = null;
+    let deckPaused = true;
+    let deckMuted = false;
+    let deckRate = 1;
+    let deckVol = 1;
+    let firstMetaFired = false;
+    let seekEpoch = 0;
+    let prioTimer = 0;
+    let lastAutoPrioSeg = 0;
+    let activeSeekKey = null;
+    let activeSeekPromise = null;
+    let aborted = false;
+    let knownRunDone = false;
+    let latestChunks = [];
+    let targetKept = Array.isArray(keptOut) ? keptOut : [];
+    let seekCb = null;
+    const cache = new Map();
+    const lruOrder = [];
+    const inFlight = new Map();
+    const slotChunk = new WeakMap();
+    const listeners = { loadedmetadata: new Set(), seeked: new Set(), ended: new Set() };
+
+    let resolveReady = null;
+    let rejectReady = null;
+    const ready = new Promise((res, rej) => { resolveReady = res; rejectReady = rej; });
+    ready.catch(() => {});
+    const markReady = () => { if (resolveReady) { resolveReady(); resolveReady = null; rejectReady = null; } };
+    const failReady = (err) => { if (rejectReady) { rejectReady(err); resolveReady = null; rejectReady = null; } };
+
+    const writeDeckTime = (deckEl, t) => { try { deckEl.currentTime = t; } catch { /* gone */ } };
+    const writeDeckRate = (deckEl, r) => { try { deckEl.playbackRate = r; } catch { /* gone */ } };
+    const writeDeckMuted = (deckEl, m) => { try { deckEl.muted = m; } catch { /* gone */ } };
+    const writeDeckVol = (deckEl, v) => { try { deckEl.volume = v; } catch { /* gone */ } };
+
+    const emitDeck = (ev) => {
+      const set = listeners[ev];
+      if (!set) return;
+      for (const fn of [...set]) {
+        if (fn && fn._hlOnce) set.delete(fn);
+        try { fn({ type: ev }); } catch { /* ignore */ }
+      }
+    };
+
+    const touchLru = (k) => {
+      const idx = lruOrder.indexOf(k);
+      if (idx >= 0) lruOrder.splice(idx, 1);
+      lruOrder.push(k);
+    };
+
+    const evictFarChunks = () => {
+      const keep = [];
+      if (activeK !== null) { keep.push(activeK); keep.push(activeK + 1); }
+      if (prefetchedK !== null) keep.push(prefetchedK);
+      const drop = evictChunkCacheKeys(lruOrder, keep, CLIP_CACHE_MAX);
+      for (const dk of drop) {
+        const entry = cache.get(dk);
+        cache.delete(dk);
+        const i = lruOrder.indexOf(dk);
+        if (i >= 0) lruOrder.splice(i, 1);
+        if (entry && entry.blobUrl) {
+          try { URL.revokeObjectURL(entry.blobUrl); } catch { /* gone */ }
+        }
+      }
+    };
+
+    const loadSlot = (slot, entry, localT) => {
+      const prev = slotChunk.get(slot);
+      if (prev && prev.k === entry.k && prev.blobUrl === entry.blobUrl) {
+        if (typeof localT === 'number') {
+          if (entry.loadedMeta || (isFinite(slot.duration) && slot.duration > 0)) writeDeckTime(slot, localT);
+          else prev.pendingLocalT = localT;
+        }
+        return;
+      }
+      slotChunk.set(slot, {
+        k: entry.k,
+        blobUrl: entry.blobUrl,
+        pendingLocalT: typeof localT === 'number' ? localT : null,
+      });
+      slot.src = entry.blobUrl;
+      writeDeckRate(slot, deckRate);
+      writeDeckVol(slot, deckVol);
+      writeDeckMuted(slot, deckMuted);
+    };
+
+    const refreshManifest = async () => {
+      const res = await clipChunksList();
+      knownRunDone = knownRunDone || !!res.runDone;
+      latestChunks = res.chunks;
+      if (Array.isArray(targetKept)) {
+        const nextRanges = clipDeckActiveKept(latestChunks, estimateSecs() || 0, knownRunDone);
+        targetKept.length = 0;
+        for (const r of nextRanges) targetKept.push(r);
+      }
+      return res;
+    };
+
+    const ensureChunk = (k, checkCancel) => {
+      if (cache.has(k)) { touchLru(k); return Promise.resolve(cache.get(k)); }
+      if (inFlight.has(k)) return inFlight.get(k);
+      const p = (async () => {
+        const bytes = await collectClipChunk(k, onProg, checkCancel);
+        if (aborted || (checkCancel && checkCancel())) return null;
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
+        const info = latestChunks.find((c) => c.k === k) || {
+          k,
+          fullStart: k * STREAM_CHUNK_SECS,
+          fullEnd: (k + 1) * STREAM_CHUNK_SECS,
+          cutDur: STREAM_CHUNK_SECS,
+          chunkKept: [[k * STREAM_CHUNK_SECS, (k + 1) * STREAM_CHUNK_SECS]],
+        };
+        const entry = { k, chunk: info, blobUrl, duration: info.cutDur || 0, loadedMeta: false };
+        cache.set(k, entry);
+        touchLru(k);
+        evictFarChunks();
+        return entry;
+      })().finally(() => { inFlight.delete(k); });
+      inFlight.set(k, p);
+      return p;
+    };
+
+    const activateEntry = (entry, localT) => {
+      if (activeK !== null && activeK !== entry.k) {
+        const oldSlot = activeSlot;
+        const nextSlot = standbySlot;
+        try { oldSlot.pause(); } catch { /* gone */ }
+        activeSlot = nextSlot;
+        standbySlot = oldSlot;
+      }
+      activeK = entry.k;
+      touchLru(entry.k);
+      loadSlot(activeSlot, entry, localT);
+      if (!deckPaused) activeSlot.play().catch(() => {});
+    };
+
+    const prefetchNext = (k, checkCancel) => {
+      const nextChunk = latestChunks.find((c) => c.k === k + 1);
+      if (!nextChunk) return;
+      void ensureChunk(nextChunk.k, checkCancel).then((ne) => {
+        if (!ne || aborted || standbySlot === activeSlot || ne.k === activeK) return;
+        prefetchedK = ne.k;
+        loadSlot(standbySlot, ne, 0);
+      }).catch(() => {});
+    };
+
+    const bindSlot = (slot) => {
+      slot.addEventListener('loadedmetadata', () => {
+        const meta = slotChunk.get(slot);
+        const entry = meta ? cache.get(meta.k) : null;
+        if (entry) {
+          entry.loadedMeta = true;
+          if (isFinite(slot.duration) && slot.duration > 0) entry.duration = slot.duration;
+          if (meta && typeof meta.pendingLocalT === 'number') {
+            const targetLocal = meta.pendingLocalT;
+            meta.pendingLocalT = null;
+            writeDeckTime(slot, targetLocal);
+          }
+          if (slot === activeSlot && !deckPaused && slot.paused) slot.play().catch(() => {});
+        }
+        if (slot === activeSlot && (!firstMetaFired || passthrough)) {
+          firstMetaFired = true;
+          emitDeck('loadedmetadata');
+        }
+      });
+      slot.addEventListener('seeked', () => {
+        if (slot === activeSlot) emitDeck('seeked');
+      });
+      slot.addEventListener('ended', () => {
+        if (slot !== activeSlot) return;
+        if (passthrough) { emitDeck('ended'); return; }
+        const endedK = activeK;
+        const nextK = typeof endedK === 'number' ? endedK + 1 : null;
+        if (nextK !== null && cache.has(nextK)) {
+          activateEntry(cache.get(nextK), 0);
+          prefetchNext(nextK, () => aborted);
+          if (seekCb && !aborted) seekCb();
+          return;
+        }
+        if (nextK !== null) {
+          void ensureChunk(nextK, () => aborted).then((ne) => {
+            if (ne && !aborted && activeK === endedK) {
+              activateEntry(ne, 0);
+              prefetchNext(nextK, () => aborted);
+              if (seekCb && !aborted) seekCb();
+            }
+          }).catch(() => {});
+        }
+        const lastChunk = latestChunks.length ? latestChunks[latestChunks.length - 1] : null;
+        if (knownRunDone && lastChunk && endedK >= lastChunk.k) emitDeck('ended');
+      });
+    };
+    bindSlot(slotA);
+    bindSlot(slotB);
+
+    const cachedChunksList = () => {
+      const out = [];
+      for (const e of cache.values()) {
+        const dur = Math.max(e.duration || e.chunk.cutDur || 0, 0.1);
+        out.push({
+          start: e.chunk.fullStart,
+          end: e.chunk.fullStart + dur,
+          fullStart: e.chunk.fullStart,
+          fullEnd: e.chunk.fullEnd,
+          chunkKept: e.chunk.chunkKept,
+        });
+      }
+      out.sort((a, b) => a.start - b.start);
+      return out;
+    };
+
+    const abort = () => {
+      if (aborted) return;
+      aborted = true;
+      if (prioTimer) { clearTimeout(prioTimer); prioTimer = 0; }
+      try { slotA.pause(); } catch { /* gone */ }
+      try { slotB.pause(); } catch { /* gone */ }
+      for (const entry of cache.values()) {
+        if (entry && entry.blobUrl) { try { URL.revokeObjectURL(entry.blobUrl); } catch { /* gone */ } }
+      }
+      cache.clear();
+      lruOrder.length = 0;
+      inFlight.clear();
+      markReady();
+    };
+
+    const seekServe = (tVal) => {
+      if (aborted || passthrough) return Promise.resolve();
+      const targetT = typeof tVal === 'number' && isFinite(tVal) ? tVal : (vidEl.currentTime || 0);
+      const existing = chunkIndexForTime(latestChunks, targetT);
+      const seg = chunkPrioritySegment(targetT);
+      const seekKey = existing ? `k:${existing.k}` : `s:${seg}`;
+      if (activeSeekPromise && activeSeekKey === seekKey) return activeSeekPromise;
+      const myEpoch = ++seekEpoch;
+      if (prioTimer) { clearTimeout(prioTimer); prioTimer = 0; }
+      activeSeekKey = seekKey;
+      const p = (async () => {
+        try {
+          const res = await refreshManifest();
+          if (aborted || myEpoch !== seekEpoch) return;
+          const targetChunk = chunkIndexForTime(res.chunks, targetT);
+          if (targetChunk) {
+            const entry = await ensureChunk(targetChunk.k, () => aborted || myEpoch !== seekEpoch);
+            if (!entry || aborted || myEpoch !== seekEpoch) return;
+            const maxLocal = Math.max((entry.duration || entry.chunk.cutDur || 0) - 0.05, 0);
+            const localT = Math.min(Math.max(mapFullToCut(targetT, entry.chunk.chunkKept), 0), maxLocal);
+            activateEntry(entry, localT);
+            hlLog(fill(t('log.watch.unit'), { k: targetChunk.k + 1, s: targetChunk.fullEnd.toFixed(1) }));
+            markReady();
+            prefetchNext(targetChunk.k, () => aborted || myEpoch !== seekEpoch);
+            if (seekCb && !aborted) seekCb();
+            return;
+          }
+          if (!res.runDone) {
+            prioTimer = setTimeout(() => {
+              prioTimer = 0;
+              if (aborted || myEpoch !== seekEpoch || knownRunDone) return;
+              if (seg !== lastAutoPrioSeg) {
+                lastAutoPrioSeg = seg;
+                native({ type: 'prioritize_page_audio', segment: seg }).catch(() => {});
+              }
+            }, AUTO_PRIO_DEBOUNCE_MS);
+          }
+        } catch { /* الفجوة تبقى */ }
+        finally {
+          if (activeSeekKey === seekKey) { activeSeekKey = null; activeSeekPromise = null; }
+        }
+      })();
+      activeSeekPromise = p;
+      return p;
+    };
+
+    const audioDeck = {
+      get preload() { return activeSlot.preload; },
+      set preload(v) { slotA.preload = v; slotB.preload = v; },
+      get src() { return passthrough ? activeSlot.src : 'hl-clip-deck:'; },
+      set src(v) {
+        if (!v || v === 'hl-clip-deck:') return;
+        passthrough = true;
+        activeK = null;
+        try { slotB.pause(); } catch { /* gone */ }
+        activeSlot = slotA;
+        slotA.src = v;
+      },
+      get currentTime() {
+        if (passthrough) return activeSlot.currentTime || 0;
+        const entry = activeK !== null ? cache.get(activeK) : null;
+        if (!entry) return 0;
+        return entry.chunk.fullStart + (activeSlot.currentTime || 0);
+      },
+      set currentTime(val) {
+        if (passthrough) { writeDeckTime(activeSlot, val); return; }
+        const target = typeof val === 'number' && isFinite(val) ? val : 0;
+        let best = null;
+        for (const e of cache.values()) {
+          const dur = Math.max(e.duration || e.chunk.cutDur || 0, 0.1);
+          if (target >= e.chunk.fullStart - 0.05 && target <= e.chunk.fullStart + dur + 0.05) {
+            best = e; break;
+          }
+        }
+        if (!best && activeK !== null) best = cache.get(activeK) || null;
+        if (!best) return;
+        const maxLocal = Math.max((best.duration || best.chunk.cutDur || 0) - 0.05, 0);
+        const localT = Math.min(Math.max(target - best.chunk.fullStart, 0), maxLocal);
+        activateEntry(best, localT);
+      },
+      get duration() {
+        if (passthrough) return activeSlot.duration;
+        const maxEnd = latestChunks.length ? latestChunks[latestChunks.length - 1].fullEnd : 0;
+        return Math.max(estimateSecs() || 0, maxEnd, 0.1);
+      },
+      get buffered() {
+        if (passthrough) return activeSlot.buffered;
+        const ranges = cachedChunksList();
+        return {
+          get length() { return ranges.length; },
+          start: (i) => (ranges[i] ? ranges[i].start : 0),
+          end: (i) => (ranges[i] ? ranges[i].end : 0),
+        };
+      },
+      get paused() { return passthrough ? activeSlot.paused : deckPaused; },
+      get muted() { return passthrough ? activeSlot.muted : deckMuted; },
+      set muted(m) { deckMuted = !!m; writeDeckMuted(slotA, deckMuted); writeDeckMuted(slotB, deckMuted); },
+      get volume() { return passthrough ? activeSlot.volume : deckVol; },
+      set volume(v) { deckVol = Number(v); writeDeckVol(slotA, deckVol); writeDeckVol(slotB, deckVol); },
+      get playbackRate() { return passthrough ? activeSlot.playbackRate : deckRate; },
+      set playbackRate(r) { deckRate = Number(r) || 1; writeDeckRate(slotA, deckRate); writeDeckRate(slotB, deckRate); },
+      play() {
+        deckPaused = false;
+        return activeSlot.play().catch((e) => { if (!passthrough) throw e; });
+      },
+      pause() {
+        deckPaused = true;
+        try { slotA.pause(); } catch { /* gone */ }
+        try { slotB.pause(); } catch { /* gone */ }
+      },
+      addEventListener(ev, fn, opts) {
+        const set = listeners[ev];
+        if (!set || typeof fn !== 'function') return;
+        if (opts && opts.once) fn._hlOnce = true;
+        set.add(fn);
+        if (ev === 'loadedmetadata' && firstMetaFired) {
+          queueMicrotask(() => {
+            if (!set.has(fn)) return;
+            if (fn._hlOnce) set.delete(fn);
+            try { fn({ type: ev }); } catch { /* ignore */ }
+          });
+        }
+      },
+      removeEventListener(ev, fn) {
+        const set = listeners[ev];
+        if (set) set.delete(fn);
+      },
+    };
+
+    const pump = (async () => {
+      try {
+        let quiet = 0;
+        let lastRunPct = 0;
+        while (!aborted) {
+          const res = await refreshManifest();
+          if (aborted) return;
+          const curT = vidEl.currentTime || 0;
+          const targetChunk = chunkIndexForTime(res.chunks, curT)
+            || (!res.chunks.length ? null : (curT < 0.1 ? res.chunks[0] : null));
+          if (targetChunk) {
+            const needActivate = activeK === null
+              || (targetChunk.k === activeK && !cache.has(targetChunk.k));
+            const needCache = !cache.has(targetChunk.k);
+            if (needCache || needActivate) {
+              const entry = await ensureChunk(targetChunk.k, () => aborted);
+              if (!entry || aborted) return;
+              if (needActivate) {
+                const maxLocal = Math.max((entry.duration || entry.chunk.cutDur || 0) - 0.05, 0);
+                const localT = Math.min(Math.max(mapFullToCut(curT, entry.chunk.chunkKept), 0), maxLocal);
+                activateEntry(entry, localT);
+                hlLog(fill(t('log.watch.unit'), { k: targetChunk.k + 1, s: targetChunk.fullEnd.toFixed(1) }));
+                markReady();
+                if (seekCb && !aborted) seekCb();
+              }
+            }
+            const nextChunk = res.chunks.find((c) => c.k === targetChunk.k + 1);
+            if (nextChunk && !cache.has(nextChunk.k) && !inFlight.has(nextChunk.k)) {
+              const ne = await ensureChunk(nextChunk.k, () => aborted);
+              if (ne && !aborted && standbySlot !== activeSlot && ne.k !== activeK) {
+                prefetchedK = ne.k;
+                loadSlot(standbySlot, ne, 0);
+              }
+            }
+            quiet = 0;
+            if (res.runDone) {
+              markReady();
+              hlLog(fill(t('log.watch.end'), { k: res.chunks.length }));
+              return;
+            }
+            await sleepMs(FETCH_LIMITS.ms);
+            continue;
+          }
+          if (res.runDone) {
+            markReady();
+            hlLog(fill(t('log.watch.end'), { k: res.chunks.length }));
+            return;
+          }
+          if (++quiet > FETCH_LIMITS.polls) throw new Error(t('fetch.stalled'));
+          try {
+            const s = await native({ type: 'status' });
+            const run = (s && s.state && s.state.running) || null;
+            if (runProgressAdvances(run && run.pct, lastRunPct, !!run && sameVideo(run.url, location.href))) {
+              quiet = 0;
+              lastRunPct = run.pct;
+            }
+          } catch { /* استمرار */ }
+          await sleepMs(FETCH_LIMITS.ms);
+        }
+      } catch (err) {
+        failReady(err);
+        throw err;
+      }
+    })();
+
+    return {
+      url: 'hl-clip-deck:',
+      audioDeck,
+      pump,
+      seekServe,
+      abort,
+      ready,
+      markDone: () => { knownRunDone = true; },
+      diskReadyAt: (tFull) => knownRunDone || !!chunkIndexForTime(latestChunks, tFull),
+      mapTime: (tFull) => clipChunkMapTime(cachedChunksList(), tFull),
+      setKeptTarget: (arr) => {
+        if (Array.isArray(arr)) {
+          targetKept = arr;
+          const nextRanges = clipDeckActiveKept(latestChunks, estimateSecs() || 0, knownRunDone);
+          targetKept.length = 0;
+          for (const r of nextRanges) targetKept.push(r);
+        }
+      },
+      setOnSeekReady: (cb) => { seekCb = cb; },
+    };
+  }
+
+  /** مضخّة مقاطع `clip` (~3 دقائق لكل مقطع) عبر `ClipChunkDeck` بلا `MediaSource`. */
+  async function pumpClipChunks(vidEl, onProg, _frontSecs, estimateSecs, keptOut) {
+    return createClipChunkDeck(vidEl, onProg, estimateSecs, keptOut);
+  }
+
+  /** **بوابة الوحدات**: تبدأ المشاهدة بوضع الوحدات iff وحداتٌ جاهزة
+   * **والمهمّة لم تكتمل** — أما بعد الاكتمال فالملف الكامل أوفى (مسار
+   * اليوم: ملف واحد بلا درزات) والوحدات لا تُفضَّل عليه. وفشلُ الاستطلاع
+   * (لا جسر/لا وحدات) يعود بالطرق القائمة كما هي. */
+  async function unitsRouteReady() {
+    try {
+      const { units, runDone, foreign } = await unitsList();
+      return !foreign && units.length > 0 && !runDone;
+    } catch { return false; }
+  }
+
+  async function clipRouteReady() {
+    try {
+      const { chunks, degraded, runDone, foreign } = await clipChunksList();
+      return !foreign && !degraded && chunks.length > 0 && !runDone;
+    } catch { return false; }
+  }
+
+  /** توفّر مقاطع clip على القرص (أثناء المعالجة أو بعد اكتمالها) لفتح `ClipChunkDeck` مباشرةً. */
+  async function clipChunksAvailable() {
+    try {
+      if (!allowFallbackRoutes(LAST_STATE, location.href)) return false;
+      const { chunks, degraded, foreign } = await clipChunksList();
+      return !foreign && !degraded && chunks.length > 0;
+    } catch { return false; }
+  }
+
+  function allowFallbackRoutes(state, pageUrl) {
+    if (!state) return true;
+    const run = state.running;
+    if (run && (!runMatchesVideo(run, pageUrl) || run.watch === false)) return false;
+    if (!run && state.last && state.last.ok === false) return false;
+    return true;
+  }
+
+  /** **باب ج-٣-تحوّل (0.3.0)** — نقية (ضابط jsdom ⑬): هل مهمّة هذا الفيديو
+   * تجري الآن وتُنتج بثّاً متدرّجاً (`song` وحدات أو `clip` مقاطع ~3 دقائق)؟ */
+  function gateOpen(run, pageUrl) {
+    return !!run && run.watch === true && (run.mode === 'song' || run.mode === 'clip') && sameVideo(pageUrl, run.url);
+  }
+  /** إ10 (فرضية 5): نقية — مطابقة مهمّة جارية بـ`running.url` (الذي يبقى
+   *  ثابتاً بعد إعادة تسمية `running.name` إلى عنوان الفيديو)، مع السقوط إلى
+   *  `running.name` إن غاب الحقل في مضيف أقدم. */
+  function runMatchesVideo(run, pageUrl) {
+    const target = run && (typeof run.url === 'string' && run.url ? run.url : run.name);
+    return typeof target === 'string' && sameVideo(pageUrl, target);
+  }
+  async function gateModeForPage() {
+    try {
+      const r = await native({ type: 'status' });
+      const run = (r && r.state && r.state.running) || null;
+      return gateOpen(run, location.href) ? run.mode : null;
+    } catch { return null; }
+  }
+  async function gateForPage() {
+    return !!(await gateModeForPage());
+  }
+
+  /** **بوابة الطريق**: الشريحة الأولى تحسم — مكتمل ⇒ مسار اليوم (Blob)؛ نامٍ
+   * ⇒ MediaSource إن توفّر وإلّا تجميعاً كاملاً متحمّلاً للنموّ. */
+  async function openPageAudio(onProg, frontSecs, estimateSecs) {
+    const first = await sliceAt(0);
+    if (first.done) return { url: await collectToBlob(first, onProg), mode: 'full' };
+    const supported = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function' &&
+      MediaSource.isTypeSupported('audio/mpeg');
+    if (!supported) return { url: await collectToBlob(first, onProg), mode: 'full' };
+    const p = await pumpMediaSource(first, onProg, frontSecs, estimateSecs);
+    return { url: p.url, mode: 'mse', pump: p.pump, abort: p.abort };
+  }
+
+  /** قرار الطبقة (نقية — ضابط jsdom ⑨): أين يجب أن تكون طبقة «لم يصل الإنتاج»
+   * الآن؟ `want` موضع الصفحة بعد الخريطة بالثواني، `frontier` الحدّ المخدوم
+   * (نهاية المخزن)، `current` رقم مقطع الطبقة المعروضة (null إن لا طبقة).
+   * الإظهار عند تجاوز الهامش، و**الثبات** على المقطع نفسه (لا إعادة بناء كل
+   * نبضة فيُعاد تدوير الأيقونة)، والإزالة عند اللحاق — **ج-٢ (0.3.0)**:
+   * كانت الإزالة معلّقة على حدث بحثٍ لاحق لا يأتي إن جلس المستخدم مكانه
+   * بينما يلحق الإنتاج بموضعه (العطل الميداني 2026-10-07). */
+  function overlayDecide(want, frontier, current) {
+    const seg = Math.floor(want / SEGMENT_SECS) + 1;
+    if (want > frontier + OVERLAY_AHEAD_SECS) {
+      return { action: current === seg ? 'keep' : 'show', segment: seg };
+    }
+    return { action: current != null ? 'remove' : 'idle', segment: null };
+  }
+
+  /* ── ج-٣-تحوّل (0.3.0): آلة المواضع غير المفلترة — القرار النقي ─────────────
+   * ثلاث دول (يقيسها ضابط jsdom ⑪، ولكلٍّ مُفسِّد):
+   *   'filtered'   — الجلسة العادية: صوت مفلتر وصورة مكتومة.
+   *   'paused'     — الافتراضي عند موضع وحدته غير جاهزة (§٢-3): **إيقاف
+   *                  المقطع مؤقتاً حتى تُفلتر — لا استمرار بالتشغيل الصامت**.
+   *   'unfiltered' — بضغط زرّ «أكمل دون فلترة» (§٢-2): صوت أصلي بلا كتم،
+   *                  والعودة إلى الفلترة تلقائية عند جاهزية الموضع.
+   * و«الجاهزية» هنا **المخزن يغطي الموضع** (وحدة الموضع أُلحقت فعلاً لا
+   * وُلِّدت على القرطاس وحدها) — فلا تسليم قبل ما يُسمَع بلا فرقعة.
+   */
+  /** هل يغطي المخزن الموضع `t` بهامش تشغيل آمن (50ms قبل حدّ النطاق —
+   *  التشغيل عند الحدّ نفسه كان سيتهيأ فيلملم الآلة إيقافاً كاذباً)؟ نقية. */
+  function bufferedCovers(buffered, t) {
+    if (!buffered || !buffered.length) return false;
+    for (let i = 0; i < buffered.length; i++) {
+      if (t >= buffered.start(i) - 0.05 && t <= buffered.end(i) - 0.05) return true;
+    }
+    return false;
+  }
+  /** قرار انتقال واحد — نقية، بلا حالة ولا عناصر: الحالة الحالية وجاهزية
+   *  الموضع، والناتج `{ next, action }`. كل حالة تُختبر جدولياً في الحارس،
+   *  ولكل فرع مُفسِّد م8/م9/م10 (check-extension-mutants عبر selfcheck). */
+  function switchDecide(state, covered, origin) {
+    if (state === 'unfiltered' && origin === 'button') {
+      return covered
+        ? { next: 'unfiltered', action: 'none' }
+        : { next: 'paused', action: 'pause' };
+    }
+    if (state === 'unfiltered') {
+      return covered
+        ? { next: 'filtered', action: 'switch' }
+        : { next: 'unfiltered', action: 'none' };
+    }
+    if (state === 'paused') {
+      return covered
+        ? { next: 'filtered', action: 'resume' }
+        : { next: 'paused', action: 'none' };
+    }
+    return covered
+      ? { next: 'filtered', action: 'none' }
+      : { next: 'paused', action: 'pause' };
+  }
+  /** إ10 (فرضية 3): نقية — العودة من الصوت الأصلي بعد انتهاء المعالجة الأولى
+   *  (`!firstRunUnits`، حيث لا تعمل `machineTick` ولا تتطابق أزمنة أغنية
+   *  مقصوصة مع `video.currentTime`) تعود دوماً إلى `filtered` بلا طبقة عالقة. */
+  function returnDecide(firstRunUnits, covered) {
+    if (!firstRunUnits || covered) return { next: 'filtered', action: 'switch' };
+    return { next: 'paused', action: 'pause' };
+  }
+  /** إ10 (فرضية 4ب): نقية — مهلة فك الترميز لا تبدأ قبل وصول الوحدة الأولى
+   *  (حتى لا يسقط `firstRun` على تنزيل/فصل يفوق 15 ثانية قبل أول إلحاق). */
+  function awaitMeta(a, waitReady, timeoutMs) {
+    const limit = typeof timeoutMs === 'number' ? timeoutMs : 15000;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let to = 0;
+      const finish = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        if (to) clearTimeout(to);
+        fn(arg);
+      };
+      const armTimer = () => {
+        if (!settled && !to) to = setTimeout(() => finish(reject, new Error(t('fetch.decodeFailed'))), limit);
+      };
+      a.addEventListener('loadedmetadata', () => finish(resolve), { once: true });
+      a.addEventListener('error', () => finish(reject, new Error(t('fetch.unsupported'))), { once: true });
+      if (waitReady && typeof waitReady.then === 'function') {
+        waitReady.then(armTimer, () => finish(reject, new Error(t('fetch.decodeFailed'))));
+      } else {
+        armTimer();
+      }
+    });
+  }
+
+  /** **الطبقة (المرحلة ٣)**: يقفز المشاهد إلى ما لم تُعالجه بعد ⇒ طبقة شبه
+   * شفافة بأيقونة التطبيق دوّارة ونصّ الحال وزرّ «اجعل الأولوية» — الضغط
+   * يرسل `prioritize_page_audio` برقم المقطع (خمس دقائق) ويخفي الطبقة.
+   * والقيمة تُحسم من الموضع الحالي نحو الأمام في طابور التطبيق
+   * (`segqueue`: من هنا فصاعداً ثم المتخطّاة لاحقاً).
+   * **ج-٣-تحوّل (§٢-2)**: و`opts.allowUnfiltered` يضيف زرّ «أكمل دون
+   * فلترة» بجواره — ضغطه ينادي `opts.onUnfiltered` (الذي يعيش في نطاق
+   * الجلسة حيث الحالة والعناصر) ويخفي الطبقة؛ فالطبقة **حاملة الزرّين**
+   * المطلوبين عند موضع غير مفلتر: الأولوية (القائمة) والإكمال بلا فلترة. */
+  function showPriorityOverlay(video, segment, opts) {
+    const rect = video.getBoundingClientRect();
+    const ov = document.createElement('div');
+    ov.id = 'haramlite-priority-overlay';
+    ov.style.cssText = 'position:fixed;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(15,15,14,0.85);color:#F5F2ED;font:500 13px sans-serif;text-align:center;padding:16px;border:1px solid #DA7756;border-radius:12px;';
+    ov.style.top = rect.top + 'px';
+    ov.style.left = rect.left + 'px';
+    ov.style.width = rect.width + 'px';
+    ov.style.height = rect.height + 'px';
+    const style = document.createElement('style');
+    style.textContent = '@keyframes hl-priority-spin{to{transform:rotate(360deg)}}';
+    ov.appendChild(style);
+    const icon = document.createElement('img');
+    try { icon.src = chrome.runtime.getURL('icon128.png'); } catch { icon.alt = ''; }
+    icon.alt = 'HaramLite';
+    icon.style.cssText = 'width:44px;height:44px;animation:hl-priority-spin 1.6s linear infinite;';
+    const txt = document.createElement('div');
+    txt.textContent = t('watch.incremental.waiting');
+    const btnCss = 'background:#DA7756;color:#141413;border:0;border-radius:8px;padding:8px 14px;font:700 13px sans-serif;cursor:pointer;';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = t('watch.incremental.priority');
+    btn.style.cssText = btnCss;
+    ov.append(icon, txt, btn);
+    document.body.appendChild(ov);
+    const remove = () => { try { ov.remove(); } catch { /* gone */ } };
+    btn.addEventListener('click', () => {
+      remove();
+      native({ type: 'prioritize_page_audio', segment })
+        .then(() => toast(fill(t('watch.incremental.sent'), { n: segment }), 2500))
+        .catch((e) => toast('✗ ' + errText(e, t('fetch.failed')), 4000));
+    });
+    if (opts && opts.allowUnfiltered && typeof opts.onUnfiltered === 'function') {
+      const btn2 = mkNode('button', btnCss, t('watch.unfiltered.btn'));
+      btn2.type = 'button';
+      btn2.title = t('watch.unfiltered.title');
+      ov.appendChild(btn2);
+      btn2.addEventListener('click', () => {
+        remove();
+        opts.onUnfiltered();
+      });
+    }
+    return remove;
+  }
+
+  /* سطح قياس حارس الدفعة ب (jsdom): أسماء مساحة محدودة لا واجهة مستخدم. */
+  /** بلاغ المالك 2026-11-24 (عطل «المؤشر جارٍ الجلب لا يتوقف») — نقية
+   * (ضابط sync): هل يُعرض تقدّمُ الجلب على الزرّ؟ المضخّة تُبلّغ التقدّم
+   * طوال عملها، والجلسة تبدأ وتضبط الزرّ «⏸ إيقاف» بينما المضخّة ما تزال
+   * تلحق الوحدات — بلا هذه البوابة كان النداء التالي يعيد كتابة الزرّ
+   * «جارٍ الجلب… X%» فوق حالته الصحيحة فيبدو عالقاً حتى انتهاء المعالجة.
+   * فالتقدّم يُعرض في حالة الجلب وحدها، وسواه لا يُمسّ. */
+  function fetchProgressVisible(view) {
+    return view === 'fetching';
+  }
+
+  window.__hlIncremental = {
+    fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
+    pumpUnits, pumpClipChunks, createClipChunkDeck, pumpMediaSource, unitsList, clipChunksList, unitAt,
+    unitsRouteReady, clipRouteReady, clipChunksAvailable, foreignPageMedia, allowFallbackRoutes, collectUnit, collectClipChunk, overlayDecide,
+    chunkIndexForTime, chunkPrioritySegment, evictChunkCacheKeys, clipChunkMapTime, clipDeckActiveKept,
+    gateOpen, gateModeForPage, runMatchesVideo, canProbeFirstChunkAutoWatch, switchDecide, returnDecide, awaitMeta, bufferedCovers, fetchProgressVisible,
+    aheadRoomNeeded, quotaTrimTarget, runProgressAdvances,
+    PAGE_SLICE_LEN, SEGMENT_SECS, STREAM_CHUNK_SECS, CLIP_CACHE_MAX, FETCH_LIMITS, OVERLAY_AHEAD_SECS,
+    AHEAD_MAX_SECS, OVERLAY_KEEP_BEHIND_SECS,
+    UNIT_SAMPLES, UNIT_SR, UNIT_SECS,
+  };
 
   function watchLine() {
     return LAST && LAST.seconds
@@ -1197,11 +2527,41 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       : t('watch.line');
   }
 
+  let watchSeq = 0;
+  let pendingAbortInc = null;
+
   async function startWatch() {
     if (WATCH) return;
+    const mySeq = ++watchSeq;
+    /* **باب ج-٣-تحوّل (0.3.0)**: `firstRun` — جلسة أول معالجة (لا خريطة بعد)
+     * ووحدات/مقاطع ممكنة (جاهزة الآن أو مهمّة هذا الفيديو تُنتجها)، و`gate` — باب
+     * الانتظار قبل أول وحدة/مقطع. */
+    let gate = false;
+    let gateMode = null;
+    let clipReady = false;
+    let firstRun = false;
     if (!LAST) {
-      toast(t('watch.needMap'), 4000);
-      return;
+      // **سباق إقلاع المضيف — مُقاس حيّاً 2026-10-07**: فحصُ الحال عند تحميل
+      // الصفحة قد يسبق جهوزية قناة الـnative فيسقط صامتاً فتبقى LAST فارغة
+      // والمشاهدة ميتة رغم وجود مهمّة مكتملة لهذا الفيديو. أعِد الفحص الآن —
+      // الرفض إن لم يُسفر الفحصُ الثاني.
+      await checkStatusForCurrentVideo();
+    }
+    const deckAvailable = await clipChunksAvailable();
+    if (deckAvailable) {
+      clipReady = true;
+      firstRun = true;
+    } else if (!LAST) {
+      gateMode = await gateModeForPage();
+      gate = !!gateMode;
+      const canFallback = !gate && allowFallbackRoutes(LAST_STATE, location.href);
+      const unitsReady = canFallback && await unitsRouteReady();
+      clipReady = canFallback && !unitsReady && await clipRouteReady();
+      if (!gate && !unitsReady && !clipReady) {
+        toast(t('watch.needMap'), 4000);
+        return;
+      }
+      firstRun = true;
     }
     const video = pageVideo();
     if (!video) {
@@ -1210,36 +2570,111 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     }
     setWatchBtn('fetching');
     let url = null;
+    let inc = null;          // وضع mse أو ClipChunkDeck
+    const audioRef = { current: null }; // موضع التشغيل لِحارس امتلاء المخزن
+    // مرجع الجلسة يُسنَد بعد إنشاء كائنها — فشلٌ مبكر للمضخّة (قبل `const w`)
+    // يجد المرجع null فينحصر في السجل والتوست ولا يلمس الجلسة (لا TDZ).
+    let sessionRef = null;
+    const onProg = (p) => {
+      // بلاغ المالك 2026-11-24: الجلسة تضبط الزرّ «⏸ إيقاف» (setWatchBtn('watching'))
+      // بينما المضخّة ما تزال تلحق الوحدات فتنداء onProg — بلا بوابة الحالة
+      // كان النداء يعيد كتابة النصّ «جارٍ الجلب… X%» فوق حالته فيبدو الزرّ
+      // عالقاً بالجلب حتى انتهاء المعالجة. التقدّم في حالة الجلب وحدها.
+      if (!fetchProgressVisible(WATCH_VIEW)) return;
+      if (watchBtn) watchBtn.textContent = fill(t('btn.watch.fetchingPct'), { pct: Math.round(p * 100) });
+    };
     try {
-      url = await fetchPageAudio((p) => {
-        if (watchBtn) watchBtn.textContent = fill(t('btn.watch.fetchingPct'), { pct: Math.round(p * 100) });
-      });
+      // بوابة الوحدات/مقاطع clip (song: وحدات 4.44ث · clip: ClipChunkDeck ~3د بلا MSE)
+      if (firstRun) {
+        const frontFn = () => (audioRef.current ? audioRef.current.currentTime : 0);
+        const estFn = () => { try { return video.duration || 0; } catch { return 0; } };
+        const p = (clipReady || gateMode === 'clip')
+          ? await pumpClipChunks(video, onProg, frontFn, estFn, [])
+          : await pumpUnits(video, onProg, frontFn, estFn);
+        url = p.url;
+        inc = p;
+      } else {
+        const opened = await openPageAudio(onProg,
+          () => (audioRef.current ? audioRef.current.currentTime : 0),
+          () => { try { return video.duration || 0; } catch { return 0; } });
+        url = opened.url;
+        if (opened.mode === 'mse') inc = opened;
+      }
+      pendingAbortInc = inc && typeof inc.abort === 'function' ? inc.abort : null;
     } catch (e) {
       setWatchBtn('ready');
       toast('✗ ' + errText(e, t('fetch.failed')), 4000);
       return;
     }
-    const audio = new Audio();
-    audio.preload = 'auto';
-    audio.src = url;
+    const audio = (inc && inc.audioDeck) ? inc.audioDeck : new Audio();
+    if (!(inc && inc.audioDeck)) {
+      audio.preload = 'auto';
+      audio.src = url;
+    }
+    audioRef.current = audio;
     try {
-      await new Promise((resolve, reject) => {
-        const to = setTimeout(() => reject(new Error(t('fetch.decodeFailed'))), 15000);
-        audio.addEventListener('loadedmetadata', () => { clearTimeout(to); resolve(); }, { once: true });
-        audio.addEventListener('error', () => { clearTimeout(to); reject(new Error(t('fetch.unsupported'))); }, { once: true });
-      });
+      await awaitMeta(audio, inc && inc.ready);
     } catch (e) {
-      URL.revokeObjectURL(url);
-      setWatchBtn('ready');
-      toast('✗ ' + errText(e), 4000);
+      // ‏MSE / Deck فشل قبل الجاهزية ⇒ **العودة للقديم مرة واحدة**: انتظار الكامل
+      // (السلوك الحالي) — بلا استثناء يفلت؛ وفشل القديم نفسه ⇒ خروج كما كان.
+      if (inc) {
+        if (typeof inc.abort === 'function') inc.abort();
+        pendingAbortInc = null;
+        if (!(inc && inc.audioDeck)) { try { URL.revokeObjectURL(url); } catch { /* gone */ } }
+        try {
+          url = await fetchPageAudio(onProg);
+        } catch (e2) {
+          setWatchBtn('ready');
+          toast('✗ ' + errText(e2, t('fetch.failed')), 4000);
+          return;
+        }
+        inc = null;
+        audio.src = url;
+        try {
+          await awaitMeta(audio);
+        } catch (e3) {
+          try { URL.revokeObjectURL(url); } catch { /* gone */ }
+          setWatchBtn('ready');
+          toast('✗ ' + errText(e3), 4000);
+          return;
+        }
+      } else {
+        try { URL.revokeObjectURL(url); } catch { /* gone */ }
+        setWatchBtn('ready');
+        toast('✗ ' + errText(e), 4000);
+        return;
+      }
+    }
+    if (mySeq !== watchSeq || WATCH) {
+      if (inc && typeof inc.abort === 'function') inc.abort();
+      pendingAbortInc = null;
+      if (!(inc && inc.audioDeck)) { try { URL.revokeObjectURL(url); } catch { /* gone */ } }
       return;
+    }
+    if (inc && inc.pump && typeof inc.pump.catch === 'function') {
+      // فشل المضخّة بعد الالتحاق لا يُترك استثناءً بلا التقاط (لا unhandled):
+      // السطح الحيّ يُبلغ. **ج-٣-تحوّل (§٢-1)**: النهاية بعطل (`fetch.stalled`
+      // أو انحدار) **حدثٌ مُسمّى في السجل المرئي** ثم تنتهي الجلسة — الصمتُ
+      // «المشاهدة توقفت والسجل لا يقول شيئاً» هو بلاغ المالك نفسه.
+      inc.pump.catch((e) => {
+        try { console.warn('[HaramLite Bridge] incremental pump failed:', errText(e, 'pump failed')); } catch { /* gone */ }
+        hlLog(fill(t('log.watch.endFailed'), { e: errText(e, 'pump failed') }));
+        if (WATCH && WATCH === sessionRef) {
+          toast('✗ ' + errText(e, t('fetch.failed')), 4000);
+          stopWatch(true);
+        }
+      });
     }
     // Duration gate: song outputs mirror silence cuts (mapped via kept);
     // without kept-ranges the timelines must coincide.
-    const kept = LAST.kept;
-    if ((!kept || !kept.length) && video.duration && audio.duration &&
+    // **ج-٣-تحوّل**: جلسة أول معالجة لا `LAST` لها ⇒ الخريطة **هوية** —
+    // الوحدات تجري على الخط الزمني الكامل بمراسٍ مطلقة، فـ`kept=[]` يعني
+    // لا قفزات فجوات ولا إرساء مقصوص حتى الاكتمال (تصميم §٣-2 حرفياً).
+    const kept = (LAST && Array.isArray(LAST.kept)) ? LAST.kept : [];
+    if (inc && typeof inc.setKeptTarget === 'function') inc.setKeptTarget(kept);
+    if (!inc && (!kept || !kept.length) && video.duration && audio.duration &&
         Math.abs(video.duration - audio.duration) > 2) {
-      URL.revokeObjectURL(url);
+      try { URL.revokeObjectURL(url); } catch { /* gone */ }
       setWatchBtn('ready');
       toast(t('watch.mapMissing'), 4000);
       return;
@@ -1265,12 +2700,27 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // القطع). وprevRate **لا يُكتب فيه معدّل التسريع أبداً**: يُلتقط عند بدء المراقبة
       // وتستعيده stopWatch.
       pace: null, paceTimer: 0, selfRate: null,
+      // ── ج-٣-تحوّل (0.3.0): آلة المواضع غير المفلترة ──────────────────────────
+      // swState: الحالة الحالية ('filtered' | 'paused' | 'unfiltered') — القرار
+      // نقّي (switchDecide) والنبضة 250ms تنفّذه وكل انتقال يُسجَّل في السجل
+      // المرئي (§٢-1). firstRun: جلسة أول معالجة (وحدات بلا خريطة) وحدها تديرها
+      // الآلة. swUserPause: وقفة المستخدم يُحترَم — الآلة لا تستأنف فوقها
+      // (الطبقة تُزال وحدها عند الجاهزية).
+      swState: 'filtered', swOrigin: 'overlay', firstRun, swUserPause: false, swTimer: 0,
+      abortInc: inc && typeof inc.abort === 'function' ? inc.abort : null,
+      onJobDone: () => { if (inc && typeof inc.markDone === 'function') inc.markDone(); },
     };
+    pendingAbortInc = null;
+    sessionRef = w;
     const SELF_SEEK_MS = 1200; // كان 600؛ مشغّل ثقيل قد يتأخّر play أكثر من ذلك
     const on = (el, ev, fn) => { el.addEventListener(ev, fn); w.handlers.push([el, ev, fn]); };
+    const rawAudioPos = (tFull) => (inc && inc.mapTime)
+      ? inc.mapTime(tFull)
+      : (inc ? tFull : mapFullToCut(tFull, kept));
     const audioPos = () => {
-      const t = mapFullToCut(video.currentTime || 0, kept);
-      return Math.min(Math.max(t, 0), Math.max(audio.duration - 0.05, 0));
+      const t = rawAudioPos(video.currentTime || 0);
+      const d = audio.duration;
+      return isFinite(d) && d > 0 ? Math.min(Math.max(t, 0), Math.max(d - 0.05, 0)) : Math.max(t, 0);
     };
     const slog = (() => { try { return localStorage.getItem('hl.synclog') === '1'; } catch { return false; } })();
     const trace = (site, extra) => {
@@ -1329,7 +2779,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // المحذوف (كلمة مكررة) ثم يعود فجأة. الهدف يُحسب من الهدف المقصود لا من
     // video.currentTime، لأن قراءته بعد الإسناد غير موثوقة (القفز غير متزامن).
     const reanchorAudio = (fullT) => {
-      const want = Math.min(Math.max(mapFullToCut(fullT, kept), 0), Math.max(audio.duration - 0.05, 0));
+      const mapped = rawAudioPos(fullT);
+      if (typeof mapped !== 'number' || !isFinite(mapped)) return;
+      const want = Math.min(Math.max(mapped, 0), Math.max(audio.duration - 0.05, 0));
       if (!(Math.abs(audio.currentTime - want) > 0.05)) return;
       let done = false;
       const unmute = () => {
@@ -1354,6 +2806,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // خروج التسريع إلى الدرزة ⇒ كلمة مكررة. والشرط **فعّال** (w.paceTimer) لا مجرّد
       // قرار مُسلَّح: القرار يُسلَّح حتى 1.5s قبل الحدّ والصوت فيها يعمل طبيعياً.
       if (w.pace && w.paceTimer) { trace('kick-skip', 'pace'); return; }
+      // **ج-٣-تحوّل (§٢-2)**: حالة «بلا فلترة» تملك الصوت — الصوت الأصلي يجري
+      // وعنصر الفلتر يجب أن يبقى صامتاً واقفاً، وإلا صوتان معاً.
+      if (w.swState === 'unfiltered') { trace('kick-skip', 'unfiltered'); return; }
       if (Date.now() - (w.selfSeek || 0) < SELF_SEEK_MS) {
         trace('kick-skip', 'selfSeek');
       } else if (audio.paused) {
@@ -1445,7 +2900,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     };
     on(video, 'play', () => {
       // The page player fights mute — pin it on every play.
-      if (video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
+      // **ج-٣-تحوّل**: إلا في حالة «بلا فلترة» — الصوت الأصلي مقصود فيها
+      // (§٢-2) فالتثبيت يلغي قرار المستخدم كل نقرة.
+      if (w.swState !== 'unfiltered' && video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
       trace('play', audio.paused ? 'paused' : 'playing');
       kickAudio();
       gapTick();   // فجوة أمامية (فيديو يبدأ بموسيقى): اقلبها فوراً لا بعد 250ms
@@ -1529,7 +2986,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     });
     on(video, 'volumechange', () => {
       // Volume gestures unmute the page player — pin it, then mirror.
-      if (video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
+      // **ج-٣-تحوّل**: وتثبيت الكتم يُلغى في حالة «بلا فلترة» (§٢-2) —
+      // هو حرفياً «فك تثبيت الكتم في volumechange» من تصميم §٣-3.
+      if (w.swState !== 'unfiltered' && video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
       audio.volume = video.volume;
     });
     on(audio, 'ended', () => {
@@ -1538,6 +2997,58 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       try { video.pause(); } catch { /* gone */ }
       stopWatch();
     });
+    // المرحلة ٣ (الصفحة): قفزة إلى ما لم يُخدَم بعد ⇒ طبقة الأولوية. الحدّ
+    // المخدوم = نهاية ما أُلحق فعلاً (MSE buffered) — والوضع الكامل (اليوم)
+    // بلا طبقة أصلاً لأن الملف كامل من النداء الأول.
+    let overlayRemove = null;
+    let overlaySegment = null;
+    // **ج-٢ (0.3.0)**: قرار الطبقة دالةٌ نقية واحدة (`overlayDecide`) تستدعيها
+    // نقطةُ البحث **ونبضةٌ دورية** — كان الإظهار يولّده حدثُ `seeking` وحده،
+    // والإزالة معلّقة على حدث بحثٍ لاحق لا يأتي أبداً إن جلس المستخدم مكانه
+    // بينما يلحق الإنتاج بموضعه (العطل الميداني 2026-10-07: الطبقة باقية
+    // بعد سماع الصوت المفلتر). والنبضة في `w.drift` أسفل.
+    const overlayEval = () => {
+      try {
+        const want = mapFullToCut(video.currentTime || 0, kept);
+        const b = audio.buffered;
+        const frontier = b && b.length ? b.end(b.length - 1) : 0;
+        const d = overlayDecide(want, frontier, overlaySegment);
+        if (d.action === 'show') {
+          if (overlayRemove) overlayRemove();
+          overlaySegment = d.segment;
+          overlayRemove = showPriorityOverlay(video, d.segment);
+          w.overlayRemove = overlayRemove;
+        } else if (d.action === 'remove') {
+          overlayRemove();
+          overlayRemove = null;
+          overlaySegment = null;
+          w.overlayRemove = null;
+        }
+        // 'keep' و'idle': لا تغيير — الثبات يمنع إعادة بناء كل نبضة.
+      } catch { /* gone */ }
+    };
+    if (inc) {
+      // **ج-٣-تحوّل**: جلسة أول معالجة تدير طبقتها الآلة (إيقافٌ مع الطبقة
+      // بزرّيها عند كل موضع غير جاهز — لا حدث بحثٍ وحده)، فقرار ج-٢ يبقى
+      // لجلسات الخريطة القائمة. وseekServe (ج-٣-صمت) يعمل في الحالتين.
+      if (!firstRun) on(video, 'seeking', overlayEval);
+      // **ج-٣ (0.3.0)**: وعي القفز في وضع الوحدات — قفزةٌ إلى موضع لا يغطيه
+      // المخزن تُخدَم فوراً من القرص (الجاهزة) فلا صمت ينتظر الإلحاق الأمامي.
+      if (inc.seekServe) {
+        on(video, 'seeking', () => {
+          try {
+            const t = video.currentTime || 0;
+            const wantT = rawAudioPos(t);
+            const b = audio.buffered;
+            for (let i = 0; i < b.length; i++) {
+              if (wantT >= b.start(i) - 0.05 && wantT <= b.end(i) + 0.05) return; // يغطيه المخزن
+            }
+            if (inc.diskReadyAt && inc.diskReadyAt(t)) removeOverlay();
+            void inc.seekServe(t);
+          } catch { /* gone */ }
+        });
+      }
+    }
     on(video, 'ended', () => { stopWatch(); });
     // Declared mute + 1x clamp on both sides (+ player API guard).
     video.muted = true;
@@ -1546,10 +3057,148 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     audio.playbackRate = 1;
     audio.volume = video.volume;
     WATCH = w;
+    /* ── ج-٣-تحوّل (0.3.0): آلة المواضع غير المفلترة — التنفيذ ────────────────── */
+    const removeOverlay = () => {
+      if (overlayRemove) { try { overlayRemove(); } catch { /* gone */ } }
+      overlayRemove = null;
+      overlaySegment = null;
+      w.overlayRemove = null;
+    };
+    const overlayForPosition = (want) => {
+      const seg = Math.floor(want / STREAM_CHUNK_SECS) + 1;
+      if (overlayRemove && overlaySegment === seg) return;   // الثبات لا إعادة بناء
+      if (overlayRemove) { try { overlayRemove(); } catch { /* gone */ } }
+      overlaySegment = seg;
+      overlayRemove = showPriorityOverlay(video, seg, { allowUnfiltered: true, onUnfiltered: () => enterUnfiltered('overlay') });
+      w.overlayRemove = overlayRemove;
+    };
+    const enterUnfiltered = (origin) => {
+      if (!WATCH || w.swState === 'unfiltered') return;
+      const wantOrigin = origin === 'button' && bufferedCovers(audio.buffered, rawAudioPos(video.currentTime || 0)) ? 'button' : 'overlay';
+      w.swState = 'unfiltered';
+      w.swOrigin = wantOrigin;
+      removeOverlay();
+      try { audio.pause(); } catch { /* gone */ }
+      try { video.muted = false; } catch { /* gone */ }
+      playMedia(video);
+      hlLog(fill(t('log.sw.unfiltered'), { s: (video.currentTime || 0).toFixed(1) }));
+      toast(t('watch.unfiltered.on'), 3000);
+      trace('sw-unfiltered', '');
+      setWatchBtn('unfiltered');
+    };
+    /** طلب المالك 2026-11-24 — **العودة للصوت المعالج** بالضغط الثاني:
+     * موضعٌ مغطى ⇒ التبديل الفوري نفسه الذي تديره النبضة (كتم + إرساء +
+     * إقلاع بلا فرقعة)؛ موضعٌ غير مغطى ⇒ الافتراضي المعتمد (إيقاف المقطع حتى
+     * الجاهزية — النبضة تُدير البقية وتُظهر الطبقة). والجلسة لا تُوقف. */
+    const returnToFiltered = () => {
+      if (!WATCH || w.swState !== 'unfiltered') return;
+      const now = video.currentTime || 0;
+      const covered = bufferedCovers(audio.buffered, rawAudioPos(now));
+      const d = returnDecide(!!(w.firstRun && inc), covered);
+      w.swState = d.next;
+      w.swOrigin = 'overlay';
+      try { video.muted = true; } catch { /* gone */ }
+      if (d.action === 'switch') {
+        setAudioTime('sw-return', audioPos(), true);
+        removeOverlay();
+        hlLog(fill(t('log.sw.switch'), { s: now.toFixed(1), ms: 0 }));
+        toast(t('watch.filtered.back'), 2500);
+        trace('sw-return', covered ? 'covered' : 'mapped');
+        if (!video.paused) playMedia(audio);
+      } else {
+        if (!video.paused) { try { video.pause(); } catch { /* gone */ } }
+        hlLog(fill(t('log.sw.pause'), { s: now.toFixed(1) }));
+        trace('sw-return', 'frontier');
+        overlayForPosition(now);
+      }
+      setWatchBtn('watching');
+    };
+    /** الزرّ أثناء الجلسة (طلب المالك 2026-11-24): تبديل السماع لا إيقاف. */
+    const toggleHear = () => {
+      if (w.swState === 'unfiltered') returnToFiltered();
+      else enterUnfiltered('button');
+    };
+    w.toggleHear = toggleHear;
+    const machineTick = () => {
+      try {
+        if (!WATCH || !w.firstRun || !inc) return;
+        const now = video.currentTime || 0;
+        const covered = bufferedCovers(audio.buffered, rawAudioPos(now));
+        const diskReady = !covered && !!(inc.diskReadyAt && inc.diskReadyAt(now));
+        const d = switchDecide(w.swState, covered, w.swOrigin);
+        if (d.action === 'pause') {
+          const wasUnfiltered = w.swState === 'unfiltered';
+          w.swState = d.next;
+          w.swOrigin = 'overlay';
+          w.swUserPause = video.paused;
+          if (!video.paused) { try { video.pause(); } catch { /* gone */ } }
+          if (wasUnfiltered) { try { video.muted = true; } catch { /* gone */ } setWatchBtn('watching'); }
+          if (!diskReady) overlayForPosition(now);
+          else removeOverlay();
+          if (diskReady && inc.seekServe) void inc.seekServe(now);
+          hlLog(fill(t('log.sw.pause'), { s: now.toFixed(1) }));
+          trace('sw-pause', covered ? 'covered' : (diskReady ? 'disk-fetch' : 'frontier'));
+        } else if (d.action === 'resume') {
+          w.swState = d.next;
+          removeOverlay();
+          hlLog(fill(t('log.sw.resume'), { s: now.toFixed(1) }));
+          trace('sw-resume', '');
+          setAudioTime('sw-resume', audioPos(), true);
+          if (!w.swUserPause && video.paused) playMedia(video);
+          w.swUserPause = false;
+        } else if (d.action === 'switch') {
+          const t0 = Date.now();
+          w.swState = d.next;
+          w.swOrigin = 'overlay';
+          try { video.muted = true; } catch { /* gone */ }
+          setAudioTime('sw-switch', audioPos(), true);
+          removeOverlay();
+          setWatchBtn('watching');
+          hlLog(fill(t('log.sw.switch'), { s: now.toFixed(1), ms: Date.now() - t0 }));
+          toast(t('watch.filtered.back'), 2500);
+          trace('sw-switch', `ms=${Date.now() - t0}`);
+          if (!video.paused) playMedia(audio);
+        } else if (d.action === 'none' && w.swState === 'paused') {
+          if (diskReady) removeOverlay();
+          if (diskReady && inc.seekServe) void inc.seekServe(now);
+          if (!video.paused) {
+            try { video.pause(); } catch { /* gone */ }
+            hlLog(fill(t('log.sw.enforce'), { s: now.toFixed(1) }));
+            trace('sw-enforce', '');
+          }
+        }
+      } catch { /* النبضة لا تسقط الجلسة أبداً */ }
+    };
+    w.swTimer = setInterval(machineTick, 250);
+    if (inc && typeof inc.setOnSeekReady === 'function') inc.setOnSeekReady(machineTick);
+    // **سطح التشخيص الحي (0.3.0)**: لقطة قابلة للقياس للجلسة الحية تُقرأ من
+    // سياق السكربت المعزول عبر CDP — تشخيصُ التشغيل بقياسٍ لا بتخمين (شكوى
+    // المالك الحية 2026-11-05: «يقسم ولا يشغل بشكل سريع وبطيء بشكل غريب»).
+    window.__hlIncremental.liveWatch = () => ({
+      videoT: +(video.currentTime || 0).toFixed(2),
+      audioT: +(audio.currentTime || 0).toFixed(2),
+      muted: video.muted,
+      videoPaused: !!video.paused,
+      audioPaused: !!audio.paused,
+      buffered: (() => { try { const b = audio.buffered; const out = []; for (let i = 0; i < b.length; i++) out.push([+b.start(i).toFixed(2), +b.end(i).toFixed(2)]); return out; } catch { return []; } })(),
+      rate: video.playbackRate,
+      route: inc ? (inc.seekServe ? 'units' : 'mse') : 'full',
+      sw: w.swState,
+      swOrigin: w.swOrigin,
+      overlay: !!document.getElementById('haramlite-priority-overlay'),
+    });
+    // §٢-1 (ج-٣-تحوّل): بداية الجلسة حدثٌ مُسمّى في السجل المرئي — بمساره.
+    hlLog(fill(t('log.watch.start'), { route: inc ? (inc.seekServe ? 'units' : 'mse') : 'full' }));
     w.drift = setInterval(() => {
       if (!WATCH) return;
+      // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاقُ الإنتاج يُخفيها كل ثانية
+      // بلا حدث بحث جديد (كانت الإزالة معلّقة على `seeking` لا يأتي).
+      // **ج-٣-تحوّل**: جلسة أول معالجة طبتقتها الآلة — النبضة لجلسات الخريطة.
+      if (inc && !w.firstRun) overlayEval();
       // The page player fights mute — pin it every tick.
-      if (video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
+      // **ج-٣-تحوّل (§٢-2)**: التثبيت معلَّق في حالة «بلا فلترة» — ثانية
+      // بثانية كان يعيد كتم الصوت الأصلي المقصود.
+      if (w.swState !== 'unfiltered' && video.muted === false) { try { video.muted = true; } catch { /* gone */ } }
       // التخطي إجباريّ (لا خيار للمستخدم): لا فرع «احتجاز عند الدرزة» — كان مخصّصاً
       // لحالة إطفاء الخيار. وw.held يبقى حيّاً: قفزة المستخدم داخل فجوة تُحتجزه
       // (معالج seeking)، فيُرسى هنا عند الاستئناف.
@@ -1694,12 +3343,16 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
 
   function stopWatch(quiet) {
+    watchSeq += 1;
+    if (pendingAbortInc) { try { pendingAbortInc(); } catch { /* gone */ } pendingAbortInc = null; }
     const w = WATCH;
     WATCH = null;
     if (!w) return;
+    if (w.abortInc) { try { w.abortInc(); } catch { /* gone */ } w.abortInc = null; }
     if (w.drift) clearInterval(w.drift);
     if (w.gap) clearInterval(w.gap);
     if (w.tracePulse) clearInterval(w.tracePulse);
+    if (w.swTimer) clearInterval(w.swTimer);   // ج-٣-تحوّل: نبضة الآلة لا تعيش جلسةً ميتة
     if (w.gapTimer) clearTimeout(w.gapTimer);
     // مؤقّت الخروج من التسريع في حقل منفصل، ويُصفَّر هنا أيضاً مع مسح قراره: الإيقاف
     // لا يترك مؤقّتاً حيّاً يُعيد معدّلاً بعد أن عاد الصوت الأصلي. وإعادة المعدّل إلى
@@ -1708,6 +3361,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     w.paceTimer = 0;
     w.pace = null;
     w.selfRate = null;
+    if (w.overlayRemove) { try { w.overlayRemove(); } catch { /* gone */ } w.overlayRemove = null; }
+    try { delete window.__hlIncremental.liveWatch; } catch { /* gone */ }
     for (const [el, ev, fn] of w.handlers) {
       try { el.removeEventListener(ev, fn); } catch { /* gone */ }
     }
@@ -1718,6 +3373,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     try { URL.revokeObjectURL(w.url); } catch { /* gone */ }
     if (LAST) setWatchBtn('ready');
     else setWatchBtn('disabled');
+    // §٢-1 (ج-٣-تحوّل): التوقف حدثٌ مُسمّى في السجل المرئي — آخر ما يقوله
+    // السجل عن جلسة لم يُشرح توقفها كان «لا شيء».
+    hlLog(t('log.watch.stop'));
     if (!quiet) toast(t('watch.stopped'));
   }
 
@@ -1735,11 +3393,18 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   // bar buttons alive, so tryInject's early-return used to skip the check
   // forever (watch stayed disabled on every navigated video). This runs on
   // every distinct URL whether the buttons persisted or were just created.
-  function checkStatusForCurrentVideo() {
+  // **وتُعيد true إن امتلأت LAST** — ليعيد startWatch الفحص عند الطلب بدل
+  // الرفض الصامت (قياس حيّ 2026-10-07: فحصُ التحميل يسبق جهوزية قناة
+  // الـnative فتسقط الحالة والزرّ ميت رغم وجود مهمّة مكتملة للفيديو).
+  async function checkStatusForCurrentVideo() {
+    LAST = null;
+    LAST_STATE = null;
     setProc('idle');
     setWatchBtn('disabled');
-    native({ type: 'status' }).then((r) => {
+    try {
+      const r = await native({ type: 'status' });
       const st = r && r.state;
+      LAST_STATE = st || null;
       const last = st && st.last;
       if (last && last.ok && sameVideo(location.href, last.url)) {
         LAST = {
@@ -1748,17 +3413,22 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         };
         setProc('done');
         setWatchBtn('ready');
-        return;
+        return true;
       }
-      // A download-phase job of THIS video still running → track it (the
-      // running name is the request URL there; later phases rename it).
+      // A job of THIS video still running → track it by request URL (`run.url`),
+      // with fallback to `run.name` for older hosts (since `name` becomes the title later).
       const run = st && st.running;
-      if (run && typeof run.name === 'string' && sameVideo(location.href, run.name) && !BUSY) {
+      if (run && runMatchesVideo(run, location.href) && !BUSY) {
         BUSY = true;
+        SENT_URL = run.url || location.href;
         setProc('working', run.pct || 0);
         poll();
       }
-    }).catch(() => {});
+      return false;
+    } catch {
+      // القناة لم تُجهَّز بعد (سباق إقلاع المضيف) — الرفض ليس قراراً نهائياً.
+      return false;
+    }
   }
 
   /* ── موضعا الحقن — **مقيسان حيّاً** (كروم 153.0.8010.53، تبويبان حقيقيان) ────
@@ -1789,6 +3459,11 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // الزرّ موجود ولا نملكه ⇒ نسخة أخرى حقنت قبلاً (التعليل في تعليق FOREIGN_BAR).
       if (!procBtn) noteForeignBar();
       if (isNewVideo) {
+        if (currentVideoUrl !== null) {
+          stopPoll();
+          stopWatch(true);
+          resetBar();
+        }
         currentVideoUrl = location.href;
         checkStatusForCurrentVideo();
       }

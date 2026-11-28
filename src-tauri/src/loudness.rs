@@ -65,6 +65,10 @@ pub fn integrated_lufs(l: &[f32], r: &[f32], sr: u32) -> f32 {
         start += hop;
     }
 
+    gated_lufs(&blocks)
+}
+
+fn gated_lufs(blocks: &[f64]) -> f32 {
     if blocks.is_empty() {
         return -70.0;
     }
@@ -88,6 +92,59 @@ pub fn integrated_lufs(l: &[f32], r: &[f32], sr: u32) -> f32 {
     let final_z = rel_gated.iter().sum::<f64>() / rel_gated.len().max(1) as f64;
 
     (-0.691 + 10.0 * final_z.log10()) as f32
+}
+
+/// Streaming ITU-R BS.1770 integrated loudness meter (constant small memory over arbitrary chunk splits).
+pub(crate) struct StreamingLufs {
+    kl: KWeight,
+    kr: KWeight,
+    fl: Vec<f32>,
+    fr: Vec<f32>,
+    block: usize,
+    hop: usize,
+    blocks: Vec<f64>,
+}
+
+impl StreamingLufs {
+    pub(crate) fn new(sr: u32) -> Self {
+        Self {
+            kl: KWeight::new(sr),
+            kr: KWeight::new(sr),
+            fl: Vec::new(),
+            fr: Vec::new(),
+            block: (sr as usize * 2) / 5,
+            hop: (sr as usize / 10).max(1),
+            blocks: Vec::new(),
+        }
+    }
+
+    pub(crate) fn push(&mut self, l: &[f32], r: &[f32]) {
+        let n = l.len().min(r.len());
+        if n == 0 || self.block == 0 {
+            return;
+        }
+        self.fl.reserve(n);
+        self.fr.reserve(n);
+        for i in 0..n {
+            self.fl.push(self.kl.process(l[i]));
+            self.fr.push(self.kr.process(r[i]));
+        }
+        let mut start = 0usize;
+        while start + self.block <= self.fl.len() {
+            let z = block_ms(&self.fl[start..start + self.block])
+                + block_ms(&self.fr[start..start + self.block]);
+            self.blocks.push(z.max(1e-20));
+            start += self.hop;
+        }
+        if start > 0 {
+            self.fl.drain(..start);
+            self.fr.drain(..start);
+        }
+    }
+
+    pub(crate) fn finish(self) -> f32 {
+        gated_lufs(&self.blocks)
+    }
 }
 
 /// Apply gain so integrated loudness == target; returns applied gain in dB.
@@ -198,6 +255,32 @@ mod tests {
         assert!(
             (measured as f64 - expected).abs() < 1e-6,
             "integrated_lufs diverged from continuous filtering: {measured} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn streaming_lufs_matches_integrated_across_chunk_splits() {
+        let sr = 44100u32;
+        let mut l = tone(sr, 440.0, 3.0, 0.3);
+        let mut r = tone(sr, 660.0, 3.0, 0.2);
+        l.extend(tone(sr, 880.0, 2.0, 0.08));
+        r.extend(tone(sr, 330.0, 2.0, 0.12));
+
+        let expected = integrated_lufs(&l, &r, sr);
+        let mut meter = StreamingLufs::new(sr);
+        let splits = [100usize, 17640, 333, 44100, 19, 50000];
+        let mut pos = 0usize;
+        let mut si = 0usize;
+        while pos < l.len() {
+            let take = splits[si % splits.len()].min(l.len() - pos);
+            meter.push(&l[pos..pos + take], &r[pos..pos + take]);
+            pos += take;
+            si += 1;
+        }
+        let got = meter.finish();
+        assert!(
+            (got - expected).abs() < 1e-6,
+            "streaming LUFS diverged: got {got} vs expected {expected}"
         );
     }
 }

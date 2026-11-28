@@ -100,6 +100,10 @@ const SUB_CLASSIFIER = 'engine_subcode';
 const UNTRANSLATED_KEY = 'err.engine_untranslated';
 /** مواضع بناء حمولة الخطأ — الوحيدان المسموحان بهما. */
 const CALL_NAMES = ['err_last', 'reply_err'];
+/** موضع وسيط الرمز لكل نداء (صفر الأصل): `err_last` يبدأ بالرمز، و`reply_err`
+ * بعد هـ1 (1.1.10) يبدأ بمعرّف الطلب `Option<u64>` ثم الرمز — والمُفسَّد في
+ * check-guards-selfcheck يعيد قياس هذا الموضع لا يفترضه. */
+const CODE_ARG_INDEX = { err_last: 0, reply_err: 1 };
 
 /** خطأ بنية/استعمال: يُطبع بـ`✗` ويرجع 2 (لا صفر، ولا انهيار بـstack). */
 class GuardError extends Error {
@@ -173,11 +177,13 @@ function rustFnBody(src, name) {
   return null;
 }
 
-/** الوسيط الأول لنداء يبدأ قوسه عند `openIdx` (تجاوز النصوص والأقواس المتداخلة). */
-function firstArg(text, openIdx) {
+/** الوسيط ذو الرقم `n` (صفر الأصل) لنداء يبدأ قوسه عند `openIdx` (تجاوز النصوص
+ * والأقواس المتداخلة). */
+function nthArg(text, openIdx, n) {
   let i = openIdx + 1;
   let depth = 0;
-  const start = i;
+  let seen = 0;
+  let start = i;
   while (i < text.length) {
     const c = text[i];
     if (c === '"' || c === "'") {
@@ -190,7 +196,11 @@ function firstArg(text, openIdx) {
     if (c === '(' || c === '[' || c === '{') depth++;
     else if (c === ')' ) { if (depth === 0) break; depth--; }
     else if (c === ']' || c === '}') depth--;
-    else if (c === ',' && depth === 0) break;
+    else if (c === ',' && depth === 0) {
+      if (seen === n) break;
+      seen++;
+      start = i + 1;
+    }
     i++;
   }
   return text.slice(start, i).trim();
@@ -234,11 +244,13 @@ function readBridgeCodes(src) {
     const re = new RegExp('\\b' + fn + '\\s*\\(', 'g');
     let c;
     while ((c = re.exec(clean)) !== null) {
-      // تعريف الدالّة نفسه ليس موضع إصدار: `fn reply_err(code: &str, msg: &str) {`
+      // تعريف الدالّة نفسه ليس موضع إصدار: `fn reply_err(rid: Option<u64>, code: &str, msg: &str) {`
       const head = clean.slice(Math.max(0, c.index - 4), c.index);
       if (/\bfn\s$/.test(head)) continue;
       const open = c.index + c[0].length - 1;
-      sites.push({ fn, arg: firstArg(clean, open), line: lineOf(src, c.index) });
+      // هـ1 (1.1.10): reply_err يبدأ بمعرّف الطلب Option<u64> فيكون الرمز وسيطه
+      // الثاني — وerr_last يبدأ بالرمز. الموضع معلَن لكل نداء لا مُخمَّن.
+      sites.push({ fn, arg: nthArg(clean, open, CODE_ARG_INDEX[fn]), line: lineOf(src, c.index) });
     }
   }
   return { declared, order, sites, subDeclared, subOrder, subReturned };
@@ -471,12 +483,12 @@ function audit(root, log) {
   const dupValues = values.filter((v, i) => values.indexOf(v) !== i);
   ok('لا قيمة رمز مكرَّرة بين ثابتين', dupValues.length === 0, dupValues.join(' · '));
 
-  /* ② كل موضع خطأ يمرّر رمزاً معلَناً بوسيطه الأول (لا نصّاً ولا متغيّراً). */
+  /* ② كل موضع خطأ يمرّر رمزاً معلَناً في موضع رمزه المعلَن (لا نصّاً ولا متغيّراً). */
   const literals = sites.filter((s) => !/^E_[A-Z0-9_]+$/.test(s.arg));
   ok(
-    `كل موضع خطأ يمرّر رمزاً بوسيطه الأول (${sites.length} موضعاً)`,
+    `كل موضع خطأ يمرّر رمزاً في موضع رمزه (${sites.length} موضعاً)`,
     literals.length === 0,
-    literals.map((s) => `${s.fn}(…) سطر ${s.line}: الوسيط الأول «${s.arg}»`).join(' · ')
+    literals.map((s) => `${s.fn}(…) سطر ${s.line}: وسيط الرمز «${s.arg}»`).join(' · ')
   );
   const undeclaredUse = sites.filter((s) => /^E_[A-Z0-9_]+$/.test(s.arg) && !declared.has(s.arg));
   ok(

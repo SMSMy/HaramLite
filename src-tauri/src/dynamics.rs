@@ -56,6 +56,7 @@ pub struct Limiter {
     ceiling: f32,
     gain_smooth: f32,
     sr: f32,
+    pos: usize,
 }
 
 impl Limiter {
@@ -67,6 +68,7 @@ impl Limiter {
             ceiling: 10f32.powf(ceiling_db / 20.0),
             gain_smooth: 1.0,
             sr: sr as f32,
+            pos: 0,
         }
     }
 
@@ -75,8 +77,8 @@ impl Limiter {
         let rel = (-1.0 / (0.06 * self.sr)).exp();
         let n = l.len().min(r.len());
         for i in 0..n {
-            // Window = last (look_len + 1) samples [i-look_len, i] — exactly
-            // what the old full-buffer scan + current sample computed.
+            let idx = self.pos + i;
+            // Window = last (look_len + 1) samples [idx-look_len, idx] — continuous across chunks.
             // NaN never affects the max (f32::max ignores NaN), so skip it.
             let m = l[i].abs().max(r[i].abs());
             if !m.is_nan() {
@@ -87,11 +89,11 @@ impl Limiter {
                         break;
                     }
                 }
-                self.win.push_back((i, m));
+                self.win.push_back((idx, m));
             }
             // expire samples that fell out of the window
             while let Some(&(j, _)) = self.win.front() {
-                if j + self.look_len < i {
+                if j + self.look_len < idx {
                     self.win.pop_front();
                 } else {
                     break;
@@ -114,6 +116,7 @@ impl Limiter {
             l[i] *= self.gain_smooth;
             r[i] *= self.gain_smooth;
         }
+        self.pos += n;
     }
 }
 

@@ -14,6 +14,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -966,9 +967,26 @@ fn write_state(st: &UpdateState) -> Result<(), YtError> {
     crate::atomic::write_atomic_str(&p, &body, "json").map_err(|e| YtError::Io(e.to_string()))
 }
 
+/// **أ4 (0.3.0)**: مهلة نداءَي `--version` — أمرٌ يفترض أنه يعود في ثوانٍ
+/// (بدء بايثون + طبع سطر)، والثنائي المعلّق كان يمسك خيطَ المستدعي إلى الأبد
+/// بـ`.output()` الحاجبة بلا سقف. ومهلةٌ سخيّةٌ للآلات البطيئة، قاطعةٌ
+/// للمعلّق: ‏٢٠ ث.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+
 pub fn local_version() -> Option<String> {
     let exe = resolve_ytdlp()?;
-    let out = make_cmd(&exe).arg("--version").output().ok()?;
+    // أ4: النداء بمهلة عبر `run_cancellable_with_cap_timeout` — المعلّق يُقتل
+    // ويُعاد خطأ مهلة فيصير `None` (كما كان فشلُ النداء)، ولا تغييراً في
+    // سلوك النجاح: مخرجاتُه نفسها تُقرأ كما كانت.
+    let out = crate::proc::run_cancellable_with_cap_timeout(
+        &exe,
+        &[],
+        &["--version"],
+        None,
+        64 * 1024,
+        VERSION_TIMEOUT,
+    )
+    .ok()?;
     String::from_utf8_lossy(&out.stdout)
         .trim()
         .to_string()
@@ -1060,9 +1078,6 @@ fn download_verified(
     expected: &str,
     progress: &dyn Fn(f32),
 ) -> Result<(), YtError> {
-    use sha2::{Digest, Sha256};
-    use std::io::Write;
-
     let resp = ureq::get(url)
         .timeout(std::time::Duration::from_secs(30))
         .set("User-Agent", USER_AGENT)
@@ -1074,11 +1089,31 @@ fn download_verified(
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
 
+    let reader = resp.into_reader();
+    write_verify_stream(reader, dest, total, expected, progress)
+}
+
+/// **أ3 (0.3.0)**: جسم التنزيل بلا شبكة — مفصولة لتُختبَر بلا اتصال (نمط
+/// `write_verified` في cuda_runtime.rs). والجزئيّ `<dest>.download` متتبَّع
+/// بحرس [`ScratchGuard`](crate::scratch::ScratchGuard) فحذفُه على **كل** مسار
+/// خطأ — القراءة المنقطعة والكتابة الفاشلة وفشل الترقية كانت تتركه (`?`
+/// يتخطّى أي تنظيف يدوي) — والنجاح أعاد التسمية فالإفلات يجد المفقود ولا
+/// يتجاوب (المفقود ليس خطأً).
+fn write_verify_stream(
+    mut reader: impl std::io::Read,
+    dest: &Path,
+    total: u64,
+    expected: &str,
+    progress: &dyn Fn(f32),
+) -> Result<(), YtError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
     let tmp = dest.with_extension("download");
+    let _scratch = crate::scratch::ScratchGuard::new(&tmp);
     let mut file =
         std::fs::File::create(&tmp).map_err(|e| YtError::Io(format!("{}: {e}", tmp.display())))?;
     let mut hasher = Sha256::new();
-    let mut reader = resp.into_reader();
     let mut gotten: u64 = 0;
     let mut chunk = [0u8; 64 * 1024];
     loop {
@@ -1149,6 +1184,24 @@ pub const U_SWAP_FAILED: &str = "swap_failed";
 pub const U_UPDATED: &str = "updated";
 /// النسخة الجديدة فشلت في فحص `--version` فاستُرجعت السابقة.
 pub const U_PROBE_ROLLBACK: &str = "probe_rollback";
+/// V-1 (م٣): التحديث مشغول بغيره — رمز عاشر في جرد `cli.rs` (مجموعته تُحدَّث
+/// في الالتزام نفسه) ومفتاحه `u.busy` في الواجهة.
+pub const U_BUSY: &str = "busy";
+
+/// V-1 (م٣): حجز الحقّ الوحيد في تحديث yt-dlp على مستوى العملية. المسارات الثلاثة
+/// (الزرّ اليدوي `force=true` · خيط الإقلاع `force=false` · CLI `--update-ytdlp`)
+/// تجلس كلها على `ensure_updated` نفسها، وبلا حجز كان سباقُ تنزيلين وترقيتين
+/// على الملف نفسه ممكناً (قِيس بالقراءة: لا قفل على المسار — الـMutex الوحيد
+/// قبله كان اختبارياً). `try_lock` لا `lock`: المحتكر الثاني يُجاب `U_BUSY`
+/// مسمّى **قبل أي شبكة أو كتابة حالة**، فلا انتظار صامت بلا أحداث تقدّم في
+/// الواجهة ولا تنزيل مزدوج.
+pub(crate) static UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `Some(guard)` = الحقّ محجوز لك حتى الأفلات · `None` = تحديث آخر قيد التنفيذ
+/// (أجب `U_BUSY`). والاختبار يحكم الاتجاهين على الدالّة نفسها.
+pub(crate) fn try_begin_ytdlp_update() -> Option<std::sync::MutexGuard<'static, ()>> {
+    UPDATE_LOCK.try_lock().ok()
+}
 
 /// **نتيجة محاولة تحديث واحدة** — الرمز للترجمة والمنطق، والتفصيل للسبب.
 ///
@@ -1178,6 +1231,18 @@ impl UpdateOutcome {
 /// the bundled fallback keeps working regardless. Returns `UpdateOutcome`
 /// (the raw `detail` is unchanged; `code` is what callers must branch on).
 pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
+    // V-1 (م٣): الحجز قبل كل شيء — فحص الموعد والشبكة والتنزيل كلها تحت القفل
+    // الواحد، فالمتزامن الثاني يخرج هنا بلا أن يلمس شبكة أو حالة أو ملفاً.
+    let _update_guard = match try_begin_ytdlp_update() {
+        Some(g) => g,
+        None => {
+            return UpdateOutcome::new(
+                false,
+                U_BUSY,
+                "تحديث yt-dlp قيد التنفيذ بالفعل — انتظر انتهاءه",
+            );
+        }
+    };
     if !is_check_due(force) {
         return UpdateOutcome::new(false, U_NOT_DUE, "لم يحن موعد فحص التحديث");
     }
@@ -1261,7 +1326,16 @@ pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
         tracing::warn!(target: "ytdlp", "{msg}");
         return UpdateOutcome::new(false, U_SWAP_FAILED, msg);
     }
-    let probe = make_cmd(&target).arg("--version").output();
+    // أ4: فحصُ السلامة بعد التثبيت بمهلة أيضاً — ثنائيٌّ جديدٌ معلّق لا يُمسك
+    // الخيطَ إلى الأبد بل يُقتل ويُعاد خطأ المهلة ⇒ مسار الاسترجاع القائم يشتغل.
+    let probe = crate::proc::run_cancellable_with_cap_timeout(
+        &target,
+        &[],
+        &["--version"],
+        None,
+        64 * 1024,
+        VERSION_TIMEOUT,
+    );
     match probe {
         Ok(o) if o.status.success() => {
             let ver = String::from_utf8_lossy(&o.stdout).trim().to_string();
@@ -1313,7 +1387,7 @@ pub fn download_media(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     source: Source,
 ) -> Result<PathBuf, YtError> {
-    download_media_inner(url, out_dir, progress, cancel, false, source)
+    download_media_inner(url, out_dir, progress, cancel, false, source, None)
 }
 
 /// Watch-temp download: audio only (`ba/b`, small + fast) for in-page
@@ -1325,7 +1399,23 @@ pub fn download_audio(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     source: Source,
 ) -> Result<PathBuf, YtError> {
-    download_media_inner(url, out_dir, progress, cancel, true, source)
+    download_media_inner(url, out_dir, progress, cancel, true, source, None)
+}
+
+/// تنزيل **مدخل واحد** من قائمة تشغيل (طلب المالك 2026-11-24/٩): نفس خطّ
+/// الرابط بالحرف (خانة آمنة بمعرّف، تحقق الحاوية، إلغاء قابل، إعادة عابرة
+/// واحدة) مع `--playlist-items i` و`--yes-playlist` — فكلُّ مدخلٍ يمرّ
+/// بكل ضمانات الرابط الواحد ويُتتبَّع كمصدر مؤقت (يُحذف بعد نجاح معالجته
+/// بقاعدة `remember_downloaded` القائمة).
+pub fn download_playlist_item(
+    url: &str,
+    index: u32,
+    out_dir: &Path,
+    progress: &dyn Fn(f32) -> bool,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: Source,
+) -> Result<PathBuf, YtError> {
+    download_media_inner(url, out_dir, progress, cancel, false, source, Some(index))
 }
 
 /// Pure format selector (unit-tested): temp listens take audio only.
@@ -1335,6 +1425,115 @@ pub fn format_selector(audio_only: bool) -> &'static str {
     } else {
         "bv*+ba/b"
     }
+}
+
+/// أعلام اختيار المدخل — **نقية (مُختبرة)**: رابطٌ واحد ⇒ `--no-playlist`
+/// كما هو حرفياً؛ مدخل قائمة ⇒ `--yes-playlist` + `--playlist-items i`
+/// (طلب المالك 2026-11-24/٩ — تحميل قائمة التشغيل كاملة بمداخلاتها).
+/// فتُستخدم في استطلاع البيانات الوصفية **و**في أمر التنزيل معاً كي يطابق
+/// المُستطلَعُ المُنزَّلَ (استطلاعٌ بلا هذه الأعلام على رابط قائمة يعيد
+/// أول مدخل دوماً فتُنزَّل وحدةً واحدة بخانة معرّف خاطئ).
+fn playlist_item_flags(item: Option<u32>) -> Vec<String> {
+    match item {
+        Some(i) => vec![
+            "--yes-playlist".to_string(),
+            "--playlist-items".to_string(),
+            i.to_string(),
+        ],
+        None => vec!["--no-playlist".to_string()],
+    }
+}
+
+/// مدخل قائمة تشغيل (معرّف + عنوان للعرض) — نتيجة listing المسطّح.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaylistEntry {
+    pub id: String,
+    pub title: String,
+}
+
+/// **محلّل listing المسطّح — نقية (مُختبرة)**: كل سطر مدخل بصيغة
+/// `id\ttitle` (فاصل `splitn(2)` فالعنوان بحرف جدولة لا يقتل البقية)،
+/// وسطر بلا فاصل = معرّف وحده (العنوان = المعرّف)، والأسطر الفارغة
+/// تُتخطَّى، والمعرّف الغريب (ليس `[A-Za-z0-9_-]+` — عقدُ `fetch_meta`
+/// نفسه) **يُتخطى لا يُفشِل**: سطر غريب واحد لا يقتل قائمة سليمة.
+pub(crate) fn parse_flat_playlist(stdout: &str) -> Vec<PlaylistEntry> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (id, title) = match line.split_once('\t') {
+            Some((id, title)) => (id.trim(), title.trim()),
+            None => (line, line),
+        };
+        let valid = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !valid {
+            continue;
+        }
+        out.push(PlaylistEntry {
+            id: id.to_string(),
+            title: if title.is_empty() {
+                id.to_string()
+            } else {
+                title.to_string()
+            },
+        });
+    }
+    out
+}
+
+/// سردُ إدخالات قائمة التشغيل **بلا تنزيل أي بايت وسائط** (طلب المالك
+/// 2026-11-24/٩): `--flat-playlist --print "id\ttitle"` — استطلاع سريع
+/// (~ثوانٍ) يُغذّي نافذة التأكيد بالعدّ، وقابل للقتل مثل بقية الاستطلاعات.
+/// وسياسة الرابط تتبع المصدر ([`validate_download_url`]) كالتنزيل نفسه.
+pub fn playlist_listing(
+    url: &str,
+    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    source: Source,
+) -> Result<Vec<PlaylistEntry>, YtError> {
+    validate_download_url(url, source).map_err(YtError::Rejected)?;
+    let exe = resolve_ytdlp().ok_or(YtError::NotFound)?;
+    let token = crate::proc::CancelToken::from_flag(cancel.clone());
+    let out = crate::proc::run_cancellable_with_cap(
+        &exe,
+        &[("PYTHONIOENCODING", "utf-8")],
+        &[
+            "--flat-playlist",
+            "--print",
+            "%(id)s\t%(title)s",
+            "--socket-timeout",
+            "20",
+            url,
+        ],
+        Some(&token),
+        META_CAP,
+    )
+    .map_err(|e| {
+        if e == crate::proc::CANCELLED {
+            YtError::Process(e)
+        } else {
+            YtError::Net(e)
+        }
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = stderr.lines().collect();
+        let start = lines.len().saturating_sub(5);
+        return Err(YtError::Net(format!(
+            "تعذّر سرد قائمة التشغيل: {}",
+            lines[start..].join(" | ")
+        )));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let entries = parse_flat_playlist(&text);
+    if entries.is_empty() {
+        return Err(YtError::Net("قائمة التشغيل فارغة أو غير معروفة".into()));
+    }
+    Ok(entries)
 }
 
 /// How long a download may go without a single stdout line before it is
@@ -1392,21 +1591,31 @@ fn fetch_meta(
     exe: &Path,
     url: &str,
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    playlist_item: Option<u32>,
 ) -> Result<VideoMeta, YtError> {
     let token = crate::proc::CancelToken::from_flag(cancel.clone());
+    // أعلام المدخل نفسها هنا (نقية مشتركة): استطلاعُ رابط قائمة بلا
+    // `--playlist-items i` كان يعيد بيانات أول مدخل دوماً.
+    let item_flags = playlist_item_flags(playlist_item);
+    let mut args: Vec<String> = item_flags
+        .iter()
+        .map(|s| s.as_str())
+        .chain([
+            "--skip-download",
+            "--socket-timeout",
+            "20",
+            "--dump-single-json",
+        ])
+        .map(|s| s.to_string())
+        .collect();
+    args.push(url.to_string());
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let out = crate::proc::run_cancellable_with_cap(
         exe,
         // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
         // console codepage (cp1256 on this machine) — keeps logs exact.
         &[("PYTHONIOENCODING", "utf-8")],
-        &[
-            "--no-playlist",
-            "--skip-download",
-            "--socket-timeout",
-            "20",
-            "--dump-single-json",
-            url,
-        ],
+        &arg_refs,
         Some(&token),
         META_CAP,
     )
@@ -1789,6 +1998,7 @@ fn download_media_inner(
     cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     audio_only: bool,
     source: Source,
+    playlist_item: Option<u32>,
 ) -> Result<PathBuf, YtError> {
     use std::sync::atomic::Ordering;
     // و-٨: رفض الرابط قبل أي اتصال، برسالته العربية كما هي (بلا غلاف
@@ -1842,7 +2052,7 @@ fn download_media_inner(
     tracing::info!(target: "ytdlp", "download start: {}", url);
 
     // 1) metadata first: no id → no safe slot → fail loudly before downloading.
-    let meta = fetch_meta(&exe, url, cancel)?;
+    let meta = fetch_meta(&exe, url, cancel, playlist_item)?;
 
     // 2) fast paths with zero network beyond metadata: a usable slot from an
     // earlier run, or a legacy title-named file from the pre-slot era.
@@ -1881,35 +2091,41 @@ fn download_media_inner(
         let mut cmd = make_cmd(&exe);
         // NOTE: no `--windows-filenames` and no title in `-o` anymore — the slot
         // is id-safe by construction, so yt-dlp's sanitizer has nothing to mangle.
-        let args: Vec<String> = vec![
-            "--newline".into(),
-            // **`--no-quiet` ليس تزييناً — وهو عطل مقيس (م٣/إصلاح٢)**:
-            // `--print` في yt-dlp **يعني `--quiet`**، فكان stdout فارغاً تماماً
-            // طوال التنزيل. قِيس على هذه الآلة بنفس الأمر ونفس الرابط ونفس المدة
-            // (٤٥ ث): **٠ سطراً** بالأمر الإنتاجي مقابل **٢٥٨ سطراً** بـ`--no-quiet`،
-            // ومنها ١٩٨ سطر `[download]  x%` في ٤٠ ث. وأثره ثلاثة:
-            //   (أ) رسالة الحالة تبقى «📥 جارٍ التنزيل… 0%» **طوال التنزيل** (وهو
-            //       بعينه ما رصده المدقّق)، والواجهة لا يصلها `dl-progress`؛
-            //   (ب) فرع الإلغاء داخل قراءة التقدّم (`if !progress(p)`) لا يُنفَّذ أبداً؛
-            //   (ج) حارس الجمود يقيس «آخر مخرج» ⇒ لا يرى مخرجاً **إطلاقاً** فيقتل
-            //       تنزيلاً سليماً بعد `STALL_SECS` (١٥ دقيقة) كجمود كاذب —
-            //       وذيل الفشل الذي من أجله أُضيف `--print` يصير فارغاً أيضاً.
-            "--no-quiet".into(),
-            "--no-playlist".into(),
-            "-f".into(),
-            format_selector(audio_only).into(),
-            "--merge-output-format".into(),
-            "mp4".into(),
-            "--socket-timeout".into(),
-            "20".into(),
-            "-o".into(),
-            tmpl.to_string_lossy().into_owned(),
-            // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
-            // the failure tail, never trusted for identification).
-            "--print".into(),
-            "after_move:HARAMLITE_OUT:%(filepath)s".into(),
-            url.to_string(),
-        ];
+        let args: Vec<String> = {
+            let mut a: Vec<String> = vec![
+                "--newline".into(),
+                // **`--no-quiet` ليس تزييناً — وهو عطل مقيس (م٣/إصلاح٢)**:
+                // `--print` في yt-dlp **يعني `--quiet`**، فكان stdout فارغاً تماماً
+                // طوال التنزيل. قِيس على هذه الآلة بنفس الأمر ونفس الرابط ونفس المدة
+                // (٤٥ ث): **٠ سطراً** بالأمر الإنتاجي مقابل **٢٥٨ سطراً** بـ`--no-quiet`،
+                // ومنها ١٩٨ سطر `[download]  x%` في ٤٠ ث. وأثره ثلاثة:
+                //   (أ) رسالة الحالة تبقى «📥 جارٍ التنزيل… 0%» **طوال التنزيل** (وهو
+                //       بعينه ما رصده المدقّق)، والواجهة لا يصلها `dl-progress`؛
+                //   (ب) فرع الإلغاء داخل قراءة التقدّم (`if !progress(p)`) لا يُنفَّذ أبداً؛
+                //   (ج) حارس الجمود يقيس «آخر مخرج» ⇒ لا يرى مخرجاً **إطلاقاً** فيقتل
+                //       تنزيلاً سليماً بعد `STALL_SECS` (١٥ دقيقة) كجمود كاذب —
+                //       وذيل الفشل الذي من أجله أُضيف `--print` يصير فارغاً أيضاً.
+                "--no-quiet".into(),
+            ];
+            // أعلام المدخل — نقية مشتركة مع الاستطلاع (طلب المالك ٢٠٢٦-١١-٢٤/٩).
+            a.extend(playlist_item_flags(playlist_item));
+            a.extend([
+                "-f".to_string(),
+                format_selector(audio_only).to_string(),
+                "--merge-output-format".to_string(),
+                "mp4".to_string(),
+                "--socket-timeout".to_string(),
+                "20".to_string(),
+                "-o".to_string(),
+                tmpl.to_string_lossy().into_owned(),
+                // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
+                // the failure tail, never trusted for identification).
+                "--print".to_string(),
+                "after_move:HARAMLITE_OUT:%(filepath)s".to_string(),
+                url.to_string(),
+            ]);
+            a
+        };
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         cmd.args(&arg_refs);
         // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
@@ -2137,6 +2353,10 @@ fn download_media_inner(
                             kill_now();
                             let _ = c.wait();
                         }
+                        // **ج3 (0.3.0)**: الإلغاءُ/الفشلُ لا يترك جزئيّ الخانة في
+                        // مجلد النتائج — الكنس كان عند رأس كل محاولة لا على أبواب
+                        // الخطأ، فالجزئيّ من **هذه** المحاولة كان يبقى.
+                        clear_slots(out_dir, &meta.id);
                         return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
                     }
                 }
@@ -2145,9 +2365,15 @@ fn download_media_inner(
 
         let status = child
             .lock()
-            .map_err(|e| YtError::Process(format!("فشل انتظار yt-dlp: {e}")))?
+            .map_err(|e| {
+                clear_slots(out_dir, &meta.id);
+                YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
+            })?
             .wait()
-            .map_err(|e| YtError::Process(format!("فشل انتظار yt-dlp: {e}")))?;
+            .map_err(|e| {
+                clear_slots(out_dir, &meta.id);
+                YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
+            })?;
 
         // ── **قاعدة الإلغاء: يُفحَص أولاً ولا يُفسَّر نجاحاً** ────────────────────
         //
@@ -2166,6 +2392,8 @@ fn download_media_inner(
                 target: "ytdlp",
                 "انتهت عمليّة yt-dlp ({status}) **بعد إلغاء المستخدم** ({url}) — لا يُسلَّم ما في الخانة ولا يُعاد"
             );
+            // ج3: و«لا يُسلَّم» تشمل عدم بقاءه بقايا — تُكنَس الخانة.
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
         }
         if stalled.load(Ordering::SeqCst) {
@@ -2180,6 +2408,7 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "توقف التنزيل لانقطاع التقدم ({url}) — ذيل المخرجات:\n{tail_txt}");
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(format!(
                 "توقف التنزيل: لا تقدم منذ {} دقيقة — قد يكون الاتصال متجمداً\n{}",
                 STALL_SECS / 60,
@@ -2214,6 +2443,7 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "yt-dlp خرج بـ{status} لـ {url} — ذيل المخرجات:\n{tail_txt}");
+            clear_slots(out_dir, &meta.id);
             return Err(YtError::Process(format!(
                 "yt-dlp خرج بـ{status}\n{}",
                 failure_tail(&tail, &mut stderr_tail, 12)
@@ -2228,6 +2458,7 @@ fn download_media_inner(
         }
         let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
         tracing::warn!(target: "ytdlp", "نجح yt-dlp دون ملف صالح في الخانة ({url}) — ذيل المخرجات:\n{tail_txt}");
+        clear_slots(out_dir, &meta.id);
         return Err(YtError::Process(format!(
             "yt-dlp نجح دون ملف ناتج صالح — أعد المحاولة\n{}",
             failure_tail(&tail, &mut stderr_tail, 12)
@@ -2262,6 +2493,135 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// مالك 2026-11-24/٩ — أعلام المدخل النقية: رابطٌ واحد يحمل `--no-playlist`
+    /// **حرفياً كما كان** (لا انجراف في مسار اليوم)، ومدخل القائمة يحمل
+    /// `--yes-playlist` + `--playlist-items i` بالترتيب.
+    #[test]
+    fn playlist_item_flags_split_single_url_from_playlist_entry() {
+        assert_eq!(playlist_item_flags(None), vec!["--no-playlist".to_string()]);
+        assert_eq!(
+            playlist_item_flags(Some(7)),
+            vec![
+                "--yes-playlist".to_string(),
+                "--playlist-items".to_string(),
+                "7".to_string(),
+            ]
+        );
+    }
+
+    /// مالك 2026-11-24/٩ — محلّل listing المسطّح: صفّ `id\ttitle` · سطر بلا
+    /// فاصل = معرّف وحده · عنوان يحمل جدولة لا يقتل البقية (splitn) · فارغ
+    /// يتخطى · معرّف غريب يتخطى (لا يُفشِل قائمة سليمة) · عنوان فارغ = المعرّف.
+    #[test]
+    fn flat_playlist_parser_measures_each_shape() {
+        let out = parse_flat_playlist(
+            "abc123\tفيديو أول\n\nxyz_-99\tعنوان فيه\tجدولة\nbare_id\nbad id!\n\t\ne9\t",
+        );
+        assert_eq!(out.len(), 4, "أربعة مداخيل سليمة من ستة أسطر: {out:?}");
+        assert_eq!(
+            out[0],
+            PlaylistEntry {
+                id: "abc123".into(),
+                title: "فيديو أول".into()
+            }
+        );
+        // العنوان بحرف جدولة يبقى كاملاً (splitn لا يقسمه).
+        assert_eq!(
+            out[1],
+            PlaylistEntry {
+                id: "xyz_-99".into(),
+                title: "عنوان فيه\tجدولة".into()
+            }
+        );
+        // بلا فاصل: العنوان = المعرّف.
+        assert_eq!(
+            out[2],
+            PlaylistEntry {
+                id: "bare_id".into(),
+                title: "bare_id".into()
+            }
+        );
+        // «e9\t» — معرّف بعنوان فارغ ⇒ مدخل سليم بعنوان = المعرّف
+        // (سقوط fetch_meta نفسه: عنوان فارغ ⇒ المعرّف).
+        assert_eq!(
+            out[3],
+            PlaylistEntry {
+                id: "e9".into(),
+                title: "e9".into()
+            }
+        );
+        // و«bad id!» (بمسافة) سقط، والسطر الفارغ والجدوليّ الفارغ سقطا.
+        assert!(!out.iter().any(|e| e.id == "bad" || e.id.is_empty()));
+    }
+
+    /// مالك 2026-11-24/٩ — قائمة فارغة أو ردّ لا مداخيل فيه ⇒ رسالة مسمّاة
+    /// («فارغة أو غير معروفة») لا عدّ صفر يفتح نافذة تأكيد بلا معنى.
+    /// (المحلّل نفسه — النتيجة الفارغة تُرفض في `playlist_listing`.)
+    #[test]
+    fn empty_flat_playlist_yields_no_entries_and_listing_rejects_it() {
+        assert!(parse_flat_playlist("").is_empty());
+        assert!(parse_flat_playlist("\n  \n").is_empty());
+    }
+
+    /// **V-1 (م٣)**: التحديث المتزامن يُجاب `busy` **قبل أي شبكة أو كتابة حالة**
+    /// — يُمسك الحجز في الاختبار نفسه فمسرح الدالّة كله محجوز: `force=true`
+    /// (الزرّ اليدوي) لا يصل `is_check_due` ولا `fetch_release` إطلاقاً. حتميّ:
+    /// بلا شبكة ولا نوم ولا تزاحم. **والاتجاه الآخر**: بعد الأفلات الحجز يعود
+    /// متاحاً (`Some`) — فلا قفل سليم أبداً.
+    #[test]
+    fn a_concurrent_ytdlp_update_is_answered_busy_before_any_network_or_state() {
+        let held = try_begin_ytdlp_update().expect("الحجز الأول ينجح على عملية ساكنة");
+        let outcome = ensure_updated(true, &|_| {});
+        assert_eq!(
+            outcome.code, U_BUSY,
+            "النتيجة تسمّي الانشغال لا غيره: {:?}",
+            outcome.code
+        );
+        assert!(!outcome.updated, "لا تحديث ينفّذ تحت انشغال غيره");
+        drop(held);
+        let again = try_begin_ytdlp_update().expect("بعد الأفلات الحجز يعود متاحاً");
+        drop(again);
+    }
+
+    /// **أ3 (0.3.0)**: انقطاعُ التدفّق في وسطه (قارئٌ محقون يكتب بايتات ثم
+    /// يفشل) ⇒ لا بقايا `<dest>.download` — كان الجزئيّ يبقى لأن `?` يتخطّى
+    /// أي تنظيفٍ يدوي (مسارا القراءة والكتابة)، والتحقق البصمي وحده كان ينظّف.
+    #[test]
+    fn a_mid_stream_failure_leaves_no_download_tmp() {
+        struct MidFail {
+            gave: bool,
+        }
+        impl std::io::Read for MidFail {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.gave {
+                    self.gave = true;
+                    buf[..8].copy_from_slice(&[0xABu8; 8]);
+                    return Ok(8);
+                }
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected",
+                ))
+            }
+        }
+        let root = std::env::temp_dir().join(format!("hl_yt_tmp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dest = root.join("yt-dlp.exe");
+        let tmp = dest.with_extension("download");
+
+        let err = write_verify_stream(MidFail { gave: false }, &dest, 0, "00", &|_| {})
+            .expect_err("القارئ المحقون يجب أن يفشل");
+        assert!(
+            matches!(err, YtError::Net(_)),
+            "خطأ القراءة يبقى من نوعه: {err:?}"
+        );
+        assert!(!tmp.exists(), "لا بقايا .download بعد انقطاع التدفّق");
+        assert!(!dest.exists(), "ولا ترقية لملفٍ لم يكتمل");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn sums_parser_extracts_official_digest() {
@@ -3019,6 +3379,7 @@ fn main() {
     let retry_always = dir_name.contains("retry_always");
     let retry_mode = retry_always || dir_name.contains("retry_once");
     let permanent_fail = dir_name.contains("permanent_fail");
+    let partial_fail = dir_name.contains("partial_fail");
     let valid_leftover = dir_name.contains("valid_leftover");
     let transient_after_valid = dir_name.contains("transient_after_valid");
     let transient_then_wait = dir_name.contains("transient_then_wait");
@@ -3116,6 +3477,23 @@ fn main() {
         let _ = bump_calls(dir.as_deref());
         for i in 1..=2 {
             progress(&format!("step {i}"));
+        }
+        eprintln!("ERROR: [youtube] AJOOve4s0_8: Video unavailable");
+        let _ = std::io::stderr().flush();
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+
+    // ③.و **ج3 — الفشل النهائي بجزئيٍّ في الخانة**: يكتب جزئيّاً في الخانة ثم
+    //    يخرج بـ1 بفشلٍ دائم — وكان الجزئيّ يبقى في مجلد النتائج بعد الفشل
+    //    النهائي (الكنس كان عند رأس كل محاولة لا على أبواب الخطأ).
+    if partial_fail {
+        let _ = bump_calls(dir.as_deref());
+        for i in 1..=2 {
+            progress(&format!("step {i}"));
+        }
+        if let Some(t) = tmpl.as_deref() {
+            let _ = std::fs::write(t.replace("%(ext)s", "mp4"), b"partial-slot");
         }
         eprintln!("ERROR: [youtube] AJOOve4s0_8: Video unavailable");
         let _ = std::io::stderr().flush();
@@ -3472,6 +3850,57 @@ fn main() {
             .unwrap_or_else(|p| p.into_inner()) = None;
         let _ = std::fs::remove_dir_all(&tmp);
         probe
+    }
+
+    /// **ج3 (0.3.0) — قبول البند حرفياً: فشل تنزيل ⇒ مجلد النتائج نظيف** —
+    /// الفشلُ النهائي الذي كتبت الخانةُ في محاولتها جزئيّاً كان يتركه في مجلد
+    /// المستخدم (الكنس عند رأس كل محاولة لا على أبواب الخطأ).
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_download_leaves_no_slot_residue_in_the_results_dir() {
+        // الأوفررايد عالميّ بين خيوط الاختبار — القفل المتسلسل يمنع أن ينال
+        // اختبارٌ آخر ثنائيّنا في وسط تنزيلنا.
+        let _serial = crate::paths::serial_guard();
+        let root = std::env::temp_dir().join(format!("hl_ytdlp_j3_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let fake = fake_variant(&root, "partial_fail");
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(fake);
+        let out_dir = root.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let err = download_media(
+            "https://youtube.com/watch?v=faketest1",
+            &out_dir,
+            &|_| true,
+            &cancel,
+            Source::Telegram,
+        )
+        .expect_err("الفشل المحقون يجب أن يفشل");
+        assert!(
+            matches!(err, YtError::Process(_)),
+            "فشل الأداة من نوعه: {err:?}"
+        );
+
+        // القبول: لا بقايا `hl_*` في مجلد النتائج بعد الفشل النهائي.
+        let junk: Vec<String> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("hl_"))
+            .collect();
+        assert!(
+            junk.is_empty(),
+            "مجلد النتائج نظيف بعد فشل التنزيل: {junk:?}"
+        );
+
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// يبني الثنائي المزيّف **مرّة** وينسخه إلى مجلدين: صورة عملية واحدة،

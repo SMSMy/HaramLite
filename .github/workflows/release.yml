@@ -42,7 +42,11 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # م٣/ز10: كان 20 — والوحدات الاختبارية تموت قبل أول اختبار عليه
+          # (jsdom@30 يصرّح engines ^22.22.2 || ^24.15.0 || >=26.0.0 وundici@8
+          # يشترط >=22.19.0 — قِيس ووثّق في docs/CONTRIBUTING.md سجلّ العطل)،
+          # وci.yml يجري على 24 أصلاً؛ وpackage.json يعلن engines >= 24.
+          node-version: 24
           cache: pnpm
 
       - name: Setup Rust

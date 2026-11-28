@@ -116,9 +116,11 @@ Get-FileHash .\HaramLite_*_x64-setup.exe -Algorithm SHA256
 
 إضافة مجانية لمتصفح كروم: إرسال الرابط إلى التطبيق بنقرة، والمشاهدة بعد إزالة الموسيقى **داخل الصفحة** مع تخطي فترات الصمت. الإضافة **لا ترسل أي طلب شبكة**: تتحدّث مع التطبيق على جهازك عبر Native Messaging فقط.
 
+**إصدار الإضافة: 1.1.11** (في هذه الشجرة — مقيس من [`browser-extension/manifest.json`](browser-extension/manifest.json)، 2026-11-24؛ وقد يتأخر إدراج المتجر حتى ينشره المالك).
+
 **تتطلّب تطبيق HaramLite لسطح المكتب** (ويندوز 10/11) — بدونه لا تعمل.
 
-**[التثبيت من متجر كروم](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · صلاحياتها الثلاث (`contextMenus` · `nativeMessaging` · `activeTab`) ونطاق عملها (`youtube.com`) موثّقة في [`docs/STORE.md`](docs/STORE.md).
+**[التثبيت من متجر كروم](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · صلاحياتها الأربع (`contextMenus` · `nativeMessaging` · `activeTab` · `storage`) ونطاق عملها (`youtube.com`) موثّقة في [`docs/STORE.md`](docs/STORE.md).
 
 ## للمطورين
 

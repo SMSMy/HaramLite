@@ -156,20 +156,28 @@ function render(src, languages, opts) {
         popupSent.push(msg);
         if (!cb) return;
         setTimeout(() => {
-          if (down) w.chrome.runtime.lastError = { message: 'no host' };
+          if (typeof (opts && opts.sendFn) === 'function') {
+            opts.sendFn(msg, cb);
+            return;
+          }
+          if (down) w.chrome.runtime.lastError = { message: typeof opts.down === 'string' ? opts.down : 'no host' };
           cb(down ? undefined : { ok: true, resp: { state: {} } });
         }, 0);
       },
     },
     storage: storageShim(store, writes, listeners),
     tabs: {
-      query: (_q, cb) => cb([{ id: 1, url: 'https://www.youtube.com/watch?v=abc', title: 'Example video' }]),
+      query: (_q, cb) => cb([{ id: 1, url: (opts && opts.tabUrl) || 'https://www.youtube.com/watch?v=abc', title: 'Example video' }]),
       sendMessage: (_id, _m, cb) => cb({ ok: true }),
     },
   };
   w.__store = store;
   w.__storeWrites = writes;
   w.__popupSent = popupSent;
+  if (opts && opts.fastPoll) {
+    const realSI = w.setInterval.bind(w);
+    w.setInterval = (fn, ms, ...a) => realSI(fn, Math.min(ms || 0, 5), ...a);
+  }
   w.eval(src.js);
   OPEN_WINDOWS.push(w);
   return w;
@@ -280,6 +288,109 @@ async function measure(src, report) {
     textOf(down, '#status-title') === I18N.ar['status.disconnected'] &&
     !down.document.querySelector('#card-offline').classList.contains('hidden'),
     'وُجد ' + JSON.stringify(textOf(down, '#status-title')));
+
+  const downForb = render(src, ['ar'], { down: 'Access to the specified native messaging host is forbidden.' });
+  await sleep(30);
+  const forbStep1 = downForb.document.querySelector('.forbidden-steps li');
+  const regSteps = downForb.document.querySelector('.offline-steps:not(.forbidden-steps)');
+  report('إ6/م6: رفض forbidden يظهر تشخيص الإذن لا بطاقة «شغّل البرنامج»',
+    textOf(downForb, '#status-title') === I18N.ar['status.forbidden'] &&
+    textOf(downForb, '#status-channel') === 'forbidden' &&
+    !!forbStep1 && forbStep1.textContent === I18N.ar['forbidden.step1'] &&
+    !!regSteps && regSteps.classList.contains('hidden'),
+    'وُجد ' + JSON.stringify({ t: textOf(downForb, '#status-title'), ch: textOf(downForb, '#status-channel') }));
+  if (typeof downForb.setLang === 'function') {
+    downForb.setLang('en', false);
+    const enForbInBody = [...downForb.document.body.textContent].filter((c) => AR.test(c)).length;
+    report('إ6/م6: تبديل اللغة على شاشة forbidden يعيد ترجمتها بلا عربية',
+      textOf(downForb, '#status-title') === I18N.en['status.forbidden'] &&
+      textOf(downForb, '.forbidden-steps li') === I18N.en['forbidden.step1'] && enForbInBody === 0,
+      'title=' + JSON.stringify(textOf(downForb, '#status-title')) + ' ar=' + enForbInBody);
+  }
+
+  const nonSend = render(src, ['ar'], { tabUrl: 'chrome://extensions' });
+  await sleep(30);
+  report('إ7/م4: #send-result يعرض send.unsendable بالعربية أولاً',
+    textOf(nonSend, '#send-result') === I18N.ar['send.unsendable'],
+    'وُجد ' + JSON.stringify(textOf(nonSend, '#send-result')));
+  if (typeof nonSend.setLang === 'function') {
+    nonSend.setLang('en', false);
+    const enSendInBody = [...nonSend.document.body.textContent].filter((c) => AR.test(c)).length;
+    report('إ7/م4: تبديل اللغة يُحدّث #send-result للإنجليزية بصفر عربية (عطل م4)',
+      textOf(nonSend, '#send-result') === I18N.en['send.unsendable'] && enSendInBody === 0,
+      'sendResult=' + JSON.stringify(textOf(nonSend, '#send-result')) + ' ar=' + enSendInBody);
+    report('إ10/ف6: #btn-send-page يبقى معطّلاً على صفحة غير قابلة للإرسال بعد status وsetLang',
+      nonSend.document.getElementById('btn-send-page').disabled === true,
+      'disabled=' + nonSend.document.getElementById('btn-send-page').disabled);
+  }
+
+  /* إ10/ف1: عند استئناف المنبثق أثناء مهمّة جارية يعرض التقدّم والمزوّد فوراً. */
+  {
+    const runW = render(src, ['en'], {
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'status') {
+          cb({ ok: true, resp: { provider: 'CUDA', state: { running: { name: 'ClipA', url: 'https://www.youtube.com/watch?v=abc', stage: 'separate', pct: 0.42 }, last: null } } });
+        } else cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    const progVis = !runW.document.getElementById('card-progress').classList.contains('hidden');
+    report('إ10/ف1: المنبثق يستأنف التقدّم والمزوّد عند الفتح أثناء مهمّة جارية',
+      progVis && textOf(runW, '#job-pct-val') === '42%' && textOf(runW, '#job-hw-mode') === 'CUDA',
+      JSON.stringify({ progVis, pct: textOf(runW, '#job-pct-val'), hw: textOf(runW, '#job-hw-mode') }));
+  }
+
+  /* إ10/ف7أ+ف7ب: مطابقة sentUrl للمهمات السريعة وعزل POLL_SEQ بعد الإلغاء. */
+  {
+    const wFast = render(src, ['en'], {
+      fastPoll: true,
+      tabUrl: 'https://www.youtube.com/watch?v=fast123',
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'send') { cb({ ok: true, reply: { ok: true } }); return; }
+        if (msg && msg.type === 'native' && msg.message && msg.message.type === 'status') {
+          cb({ ok: true, resp: { provider: 'CPU', state: { running: null, last: { ok: true, seconds: 1.2, url: 'https://youtu.be/fast123' } } } });
+          return;
+        }
+        cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    report('إ10/ف7أ: popupJobDone نقية تطابق sentUrl (بلا الاعتماد على sawRunning وحده)',
+      typeof wFast.popupJobDone === 'function'
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/fast123' } }, false, 'https://www.youtube.com/watch?v=fast123') === true
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/other' } }, false, 'https://www.youtube.com/watch?v=fast123') === false
+      && wFast.popupJobDone({ last: { ok: true, url: 'https://youtu.be/other' } }, true, 'https://www.youtube.com/watch?v=fast123') === true);
+    wFast.document.getElementById('btn-send-page').click();
+    for (let i = 0; i < 15 && wFast.document.getElementById('card-completed').classList.contains('hidden'); i++) await sleep(10);
+    const doneFast = !wFast.document.getElementById('card-completed').classList.contains('hidden');
+    report('إ10/ف7أ: pollProgress تُنهي مهمّةً سريعة عند تطابق sentUrl ولو لم تُرَ running',
+      doneFast, 'completedVisibleFast=' + doneFast);
+
+    let pendingPollReply = null;
+    const w7 = render(src, ['en'], {
+      fastPoll: true,
+      tabUrl: 'https://www.youtube.com/watch?v=fast123',
+      sendFn: (msg, cb) => {
+        if (msg && msg.type === 'send') { cb({ ok: true, reply: { ok: true } }); return; }
+        if (msg && msg.type === 'native' && msg.message && msg.message.type === 'status') {
+          if (!pendingPollReply) pendingPollReply = cb;
+          return;
+        }
+        cb({ ok: true, resp: { state: {} } });
+      },
+    });
+    await sleep(30);
+    w7.document.getElementById('btn-send-page').click();
+    for (let i = 0; i < 15 && !pendingPollReply; i++) await sleep(10);
+    w7.document.getElementById('btn-cancel').click();
+    if (pendingPollReply) pendingPollReply({ ok: true, resp: { provider: 'CPU', state: { running: null, last: { ok: true, seconds: 1.0, url: 'https://www.youtube.com/watch?v=fast123' } } } });
+    await sleep(25);
+    const stuckOnProg = !w7.document.getElementById('card-progress').classList.contains('hidden');
+    const stuckOnDone = !w7.document.getElementById('card-completed').classList.contains('hidden');
+    report('إ10/ف7ب: ردّ status طائر قبل الإلغاء لا يمحو العودة إلى حالة ready',
+      !!pendingPollReply && !stuckOnProg && !stuckOnDone,
+      JSON.stringify({ captured: !!pendingPollReply, stuckOnProg, stuckOnDone }));
+  }
 
   report('لغة غير مدعومة (fr-FR) ⇒ ltr/en (الافتراضي المعلَن)',
     fr.document.documentElement.dir === 'ltr' && fr.document.documentElement.lang === 'en',
@@ -843,10 +954,10 @@ async function measureX1(src, report) {
       for (const entry of ['song', 'clip']) {
         const r = await contentModePick(contentJs, ['en-US', 'ar'], which, entry);
         const p = (r.payloads || [])[0];
-        if (!p) { report(`[save/${which}/${entry}] صفر مدخل: طلب وضع أُرسل`, false, r.why || 'لا طلب'); continue; }
-        report(`[save/${which}/${entry}] يرسل \`mode:"${entry}"\``, p.mode === entry, 'الحمولة=' + JSON.stringify(p));
-        report(`[save/${which}/${entry}] و**بلا علم مشاهدة** ⇒ مسار الحفظ الكامل في مجلد المستخدم`,
-          !('watch' in p), 'الحمولة=' + JSON.stringify(p));
+        if (!p) { report(`[watch-pick/${which}/${entry}] صفر مدخل: طلب وضع أُرسل`, false, r.why || 'لا طلب'); continue; }
+        report(`[watch-pick/${which}/${entry}] يرسل \`mode:"${entry}"\``, p.mode === entry, 'الحمولة=' + JSON.stringify(p));
+        report(`[watch-pick/${which}/${entry}] ويرسل \`watch:true\` (قائمة المشغّل سريعة بالصوت فقط، لا تنزيل 1080p كاملاً)`,
+          p.watch === true, 'الحمولة=' + JSON.stringify(p));
       }
     }
     /* **السيناريو الثاني للمالك**: اختار الوضع في مقطع/تبويب سابق، ثم بدأ في تبويب
@@ -872,8 +983,8 @@ async function measureX1(src, report) {
     if (!rp.payload) {
       report('[save/reprocess] صفر مدخل: «معالجة كاملة» أرسلت طلباً', false, rp.why || 'لا طلب');
     } else {
-      report('[save/reprocess] «معالجة كاملة» ⇒ `mode` بلا علم مشاهدة (مسار الحفظ)',
-        typeof rp.payload.mode === 'string' && !('watch' in rp.payload), 'الحمولة=' + JSON.stringify(rp.payload));
+      report('[save/reprocess] «معالجة كاملة» ⇒ `mode` صالح (`song`|`clip`) بلا علم مشاهدة (مسار الحفظ)',
+        (rp.payload.mode === 'song' || rp.payload.mode === 'clip') && !('watch' in rp.payload), 'الحمولة=' + JSON.stringify(rp.payload));
     }
   }
 
@@ -969,25 +1080,46 @@ async function measureX1(src, report) {
       await sleep(320);
       const arDirs = dirsOf(w);
       const arTexts = { proc: textOf(w, '#haramlite-yt-proc'), mode: textOf(w, '#haramlite-yt-mode') };
+      const ariasOf = () => {
+        const a = (id) => {
+          const n = w.document.getElementById(id);
+          return n ? { aria: n.getAttribute('aria-label'), title: n.title } : null;
+        };
+        return { proc: a('haramlite-yt-proc'), mode: a('haramlite-yt-mode'), watch: a('haramlite-yt-watch') };
+      };
+      const arArias = ariasOf();
       report('[switch] إقلاع بمخزَّن `ar` على متصفّح إنجليزي ⇒ الأزرار الثلاثة `rtl` ونصّها عربي',
         arDirs.proc === 'rtl' && arDirs.mode === 'rtl' && arDirs.watch === 'rtl'
         && arTexts.proc === I18N.ar['btn.proc.idle'] && arTexts.mode === I18N.ar['btn.mode.clip'],
         'dirs=' + JSON.stringify(arDirs) + ' texts=' + JSON.stringify(arTexts));
+      report('[switch/m5] و`aria-label` الأزرار الثلاثة باللغة العربية ويطابق `title`',
+        arArias.proc && arArias.proc.aria === I18N.ar['btn.proc.idleTitle'] && arArias.proc.aria === arArias.proc.title
+        && arArias.watch && arArias.watch.aria === I18N.ar['btn.watch.disabledTitle'] && arArias.watch.aria === arArias.watch.title
+        && arArias.mode && arArias.mode.aria === I18N.ar['btn.mode.title'],
+        JSON.stringify(arArias));
       // التبديل الحيّ إلى `en` عبر `chrome.storage.onChanged` (المسار الحقيقي).
       w.__fireStorage({ 'hl.lang': { newValue: 'en' } });
       await sleep(60);
       const enDirs = dirsOf(w);
       const enTexts = { proc: textOf(w, '#haramlite-yt-proc'), mode: textOf(w, '#haramlite-yt-mode') };
+      const enArias = ariasOf();
       report('[switch] وتبديل حيّ إلى `en` ⇒ النصّ **والاتجاه** معاً (`ltr`)، لا نصّ جديد باتجاه قديم',
         enDirs.proc === 'ltr' && enDirs.mode === 'ltr' && enDirs.watch === 'ltr'
         && enTexts.proc === I18N.en['btn.proc.idle'] && enTexts.mode === I18N.en['btn.mode.clip'],
         'dirs=' + JSON.stringify(enDirs) + ' texts=' + JSON.stringify(enTexts));
+      report('[switch/m5] وتبديل `en` يُحدّث `aria-label` لـproc وwatch إلى الإنجليزية المطابقة',
+        enArias.proc && enArias.proc.aria === I18N.en['btn.proc.idleTitle']
+        && enArias.watch && enArias.watch.aria === I18N.en['btn.watch.disabledTitle'],
+        JSON.stringify(enArias));
       w.__fireStorage({ 'hl.lang': { newValue: 'ar' } });
       await sleep(60);
       const backDirs = dirsOf(w);
+      const backArias = ariasOf();
       report('[switch] ورجوع حيّ إلى `ar` ⇒ الاتجاهات `rtl` والنصّ عربي',
         backDirs.proc === 'rtl' && backDirs.mode === 'rtl' && backDirs.watch === 'rtl'
-        && textOf(w, '#haramlite-yt-proc') === I18N.ar['btn.proc.idle'],
+        && textOf(w, '#haramlite-yt-proc') === I18N.ar['btn.proc.idle']
+        && backArias.proc && backArias.proc.aria === I18N.ar['btn.proc.idleTitle']
+        && backArias.watch && backArias.watch.aria === I18N.ar['btn.watch.disabledTitle'],
         'dirs=' + JSON.stringify(backDirs));
     }
   }
@@ -1056,6 +1188,21 @@ async function main() {
        الحارسين معاً قبل قاعدة العرض. */
     ['⑩ بطاقة الاكتمال تقرأ `last.error` خامّاً بدل `errText` (مُفسَد الجاسوس Ⓖ)',
       { ...SHIPPED, js: sub(SHIPPED.js, /fill\(t\('done\.failed'\), \{ e: errText\(last, t\('err\.unknown'\)\) \}\);/, "fill(t('done.failed'), { e: String(last.error || '') });") }, 'fall'],
+    /* إ6/م6: ابتلاع رفض status في .catch(() => setState('disconnected')) يضيع تشخيص forbidden. */
+    ['㉜ ابتلاع خطأ status في boot يعيد بطاقة الانقطاع العادية على forbidden (عطل م6)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /\.catch\(\(e\) => setState\('disconnected', e\)\);/, ".catch(() => setState('disconnected'));") }, 'fall'],
+    /* إ7/م4: عدم إعادة رسم #send-result داخل setLang يترك النصّ العتيق بعد تبديل اللغة. */
+    ['㉝ تجاهل HINT_VIEW داخل setLang يبقي #send-result بلغة سابقة (عطل م4)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /  if \(HINT_VIEW\) showHint\(HINT_VIEW\.key, HINT_VIEW\.ok\);\n/, '') }, 'fall'],
+    /* إ10/ف6: إعادة تمكين #btn-send-page في setState يكسر حماية الصفحات غير القابلة للإرسال. */
+    ['㊱ setState تعيد el.send.disabled = false وتفكّ تعطيل صفحة غير مرسَلة (فرضية 6)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /  el\.send\.disabled = !TAB_SENDABLE;\n/, '  el.send.disabled = false;\n') }, 'fall'],
+    /* إ10/ف7أ: حذف مطابقة sentUrl في popupJobDone يترك المهمات السريعة عالقة بلا اكتمال. */
+    ['㊲ popupJobDone تتجاهل sentUrl عند غياب running (فرضية 7أ)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /return !!\(sawRunning \|\| \(sentUrl && sameVideoUrl\(sentUrl, st\.last\.url\)\)\);/, 'return !!sawRunning;') }, 'fall'],
+    /* إ10/ف7ب: حذف فحص POLL_SEQ يسمح لردّ status طائر بعد الإلغاء باسترجاع التقدّم. */
+    ['㊳ تجاهل POLL_SEQ يسمح بتغلب ردّ طائر على زر الإلغاء (فرضية 7ب)',
+      { ...SHIPPED, js: sub(SHIPPED.js, /    native\(\{ type: 'status' \}\)\.then\(\(r\) => \{\n      if \(seq !== POLL_SEQ\) return;\n/, "    native({ type: 'status' }).then((r) => {\n") }, 'fall'],
   ];
 
   /* ── مُفسَدات مسار خطأ `content.js` (م٦-ج): كلها في الذاكرة ─────────────── */
@@ -1091,9 +1238,12 @@ async function main() {
     ['㉕ زرّ المشاهدة فقد علمه ⇒ يعود مسار الحفظ وتتراكم ملفات في مجلد المستخدم',
       { content: sub(CONTENT.js, /: \{ type: 'link', url: location\.href, watch: true, mode: MODE \};/,
         ": { type: 'link', url: location.href, mode: MODE };") }, 'fall'],
-    ['㉖ مسار الحفظ اكتسب علم مشاهدة ⇒ ناتج الوضع لا يُحفظ',
+    ['㉖ مسار الحفظ اكتسب علم مشاهدة ⇒ ناتج «معالجة كاملة» لا يُحفظ',
       { content: sub(CONTENT.js, /\? \{ type: 'link', url: location\.href, mode: MODE \}/,
         "? { type: 'link', url: location.href, mode: MODE, watch: true }") }, 'fall'],
+    ['㉜ اختيار الوضع في شريط المشغّل يعود إلى save ⇒ تنزيل فيديو 1080p كامل بدل الصوت فقط',
+      { content: sub(CONTENT.js, /if \(!BUSY\) void startFull\('watch'\);/,
+        "if (!BUSY) void startFull('save');") }, 'fall'],
     /* ㉗/㉘ عطل المالك الميداني: الوضع يُقرأ **من الحدث لا من الحالة**. */
     ['㉗ (عطل المالك) زرّ المشاهدة يرسل العلم بلا `mode` ⇒ التطبيق يقع على `s.watch_mode` (افتراضيّه `song`) والمعروض `clip`',
       { content: sub(CONTENT.js, /: \{ type: 'link', url: location\.href, watch: true, mode: MODE \};/,
@@ -1113,9 +1263,10 @@ async function main() {
     /* ⑭ زرّ الوضع لم يُحقن ⇒ لا سبيل لاختيار الوضع من الصفحة. */
     ['⑭ زرّ الوضع لم يُحقن (#haramlite-yt-mode مفقود)',
       { content: sub(CONTENT.js, /    controls\.prepend\(mb\);\n/, '') }, 'fall'],
-    /* ⑮ ردّ `result_file` المسمّى عاد يُعرض «رد فارغ» (عطل المالك الحرفي). */
+    /* ⑮ ردّ `result_file` المسمّى عاد يُعرض «رد فارغ» (عطل المالك الحرفي).
+     * (الدفعة ب: السطر انتقل إلى `sliceAt` بمسافة 4 — المُفسِد نفسه بنقشه الجديد.) */
     ['⑮ الفشل المسمّى من `result_file` يُعرض «رد فارغ» بدل رمزه (عطل المالك)',
-      { content: sub(CONTENT.js, /      if \(r && r\.ok === false\) throw bridgeError\(r\);\n/, '') }, 'fall'],
+      { content: sub(CONTENT.js, /    if \(r && r\.ok === false\) throw bridgeError\(r\);\n/, '') }, 'fall'],
     /* ⑯ التفضيل المخزَّن للغة لم يُقرأ ⇒ المبدّل لا يغلب لغة المتصفّح. */
     ['⑯ التفضيل المخزَّن للغة مُهمَل ⇒ `hl.lang` لا يغلب لغة المتصفّح',
       { popup: { ...SHIPPED, js: sub(SHIPPED.js, /const saved = storedLang\(got && got\[LANG_KEY\]\);/, 'const saved = null;') } }, 'fall'],
@@ -1146,6 +1297,11 @@ async function main() {
     ['㉔ `menu.setHTMLUnsafe(…)` (معالج كروم ١٢٤+) ⇒ القائمة لا تُفتح',
       { content: sub(CONTENT.js, /    const reprocess = mkNode\('button', null, t\('menu\.reprocess'\)\);/,
         "    menu.setHTMLUnsafe(t('menu.reprocess'));\n    const reprocess = mkNode('button', null, t('menu.reprocess'));") }, 'fall'],
+    /* ㉞/㉟ حذف تحديث aria-label في setProc أو setWatchBtn يجمّد التسمية عند تبديل اللغة والحالة (عطل م5). */
+    ['㉞ إزالة تحديث aria-label من setProc يجمّد تسمية الوصولية (عطل م5)',
+      { content: sub(CONTENT.js, /    procBtn\.setAttribute\('aria-label', procBtn\.title\);\n/, '') }, 'fall'],
+    ['㉟ إزالة تحديث aria-label من setWatchBtn يجمّد تسمية الوصولية (عطل م5)',
+      { content: sub(CONTENT.js, /    watchBtn\.setAttribute\('aria-label', watchBtn\.title\);\n/, '') }, 'fall'],
   ];
 
   let caught = 0, survived = 0, passed = 0, badPass = 0, skipped = 0;

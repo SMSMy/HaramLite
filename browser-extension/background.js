@@ -157,8 +157,19 @@ try {
 // every message, instead of spawning and killing a host process on every
 // 1.5-second poll (sendNativeMessage). The MV3 service worker may unload at
 // any time — the port dies with it and is lazily reconnected on next use.
+//
+// هـ1 (1.1.10): مطابقة الردّ **بمعرّف الطلب** لا بالترتيب. العقد القديم كان
+// طابور FIFO مشتركاً — وثغبته المقيسة: ردٌّ متأخر على طلبٍ سبقتها المهلة كان
+// يحلّ **الطلب التالي** (طابورٌ واحد يشترك فيه منفذان). الآن: كل طلب يحمل `id`
+// والردّ يُطابَق به؛ ردٌّ بمعرّفٍ غير منتظر يُتجاهل (لا يحلّ شيئاً أبداً)،
+// والمنفذ المقتول بعد المهلة يُعلَّم `dead` فتُتجاهل أحداثه المتأخرة كلها،
+// والانقطاع يرفض طلبات منفذه **هو** فقط. **والتوافق مع مضيف قديم (0.2.9)**
+// محفوظ: ردٌّ بلا `id` (المضيف القديم لا يُرجعه) يحلّ الأقدم انتظاراً على
+// المنفذ نفسه — والمضيف يجيب بالترتيب فهذا صحيح؛ وحصرُه بطلبات المنفذ نفسه
+// يمنع المنفذَ الميت أن يحلّ طلبَ الجديد.
 let port = null;
-const replyQueue = []; // the host answers in order → FIFO of {resolve, reject}
+const pending = new Map(); // reqId → {id, port, resolve, reject, timer}
+let nextReqId = 1;
 
 function getPort() {
   return new Promise((resolve, reject) => {
@@ -173,52 +184,74 @@ function getPort() {
       reject(new Error((e && e.message) || 'host unavailable'));
       return;
     }
-    port.onMessage.addListener((resp) => {
-      const entry = replyQueue.shift();
-      if (entry) entry.resolve(resp);
+    const p = port;
+    p.onMessage.addListener((resp) => {
+      if (p.dead) return; // علم هـ1: أحداث منفذٍ قُتل بعد المهلة لا تحلّ شيئاً
+      const entry =
+        (resp && typeof resp.id === 'number')
+          ? pending.get(resp.id) // الردّ يُطابَق بمعرّف طلبِه وحده
+          : oldestPendingOf(p);  // مضيف قديم بلا معرّف: الأقدم على هذا المنفذ
+      if (entry && entry.port === p) {
+        clearTimeout(entry.timer);
+        pending.delete(entry.id);
+        entry.resolve(resp);
+      }
+      // معرّفٌ غير منتظر (ردّ متأخر أُسقطت مهلته) ⇒ يُتجاهل — لا يصل التالي.
     });
-    port.onDisconnect.addListener(() => {
+    p.onDisconnect.addListener(() => {
       const err =
         (chrome.runtime.lastError && chrome.runtime.lastError.message) ||
         'host disconnected';
-      port = null;
-      while (replyQueue.length) {
-        replyQueue.shift().reject(new Error(err));
+      if (port === p) port = null;
+      for (const entry of [...pending.values()]) {
+        if (entry.port !== p) continue; // طلبات المنفذ الجديد ليست لهذا الموت
+        clearTimeout(entry.timer);
+        pending.delete(entry.id);
+        entry.reject(new Error(err));
       }
     });
-    resolve(port);
+    resolve(p);
   });
+}
+
+/** الأقدم انتظاراً على المنفذ `p` وحده — مسار المضيف القديم (ردّ بلا معرّف). */
+function oldestPendingOf(p) {
+  for (const entry of pending.values()) {
+    if (entry.port === p) return entry;
+  }
+  return null;
 }
 
 function sendNative(message) {
   return new Promise((resolve, reject) => {
     getPort()
       .then((p) => {
-        replyQueue.push({ resolve, reject });
+        const id = nextReqId++;
+        const wire = Object.assign({}, message, { id });
+        const entry = { id, port: p, resolve, reject, timer: null };
         // Safety net: a hung host must not leave callers waiting forever.
-        // Audit: on timeout the host may STILL reply later — a late reply
-        // would be dequeued by the NEXT request (reply-order desync). Kill
-        // the port so onDisconnect drains and rejects the whole queue, and
-        // the next call reconnects fresh.
-        setTimeout(() => {
-          const i = replyQueue.findIndex((entry) => entry.resolve === resolve);
-          if (i >= 0) {
-            replyQueue.splice(i, 1);
-            reject(new Error('host reply timeout'));
+        // هـ1: المهلة تُسقط طلبها **وحده** وتعلم منفذَها dead — ردُّه المتأخر
+        // (إن وصل) يُتجاهل بالعلم، والمنفذ يُقتل فيبدأ الطلب التالي نظيفاً.
+        entry.timer = setTimeout(() => {
+          if (!pending.delete(id)) return; // حُلّ أو رُفض قبلها — لا شيء
+          reject(new Error('host reply timeout'));
+          p.dead = true;
+          if (port === p) {
             try {
-              port.disconnect();
+              p.disconnect();
             } catch {
               /* already gone */
             }
             port = null;
           }
         }, 10000);
+        pending.set(id, entry);
         try {
-          p.postMessage(message);
+          p.postMessage(wire);
         } catch (e) {
-          const i = replyQueue.findIndex((entry) => entry.resolve === resolve);
-          if (i >= 0) replyQueue.splice(i, 1);
-          port = null; // force a reconnect on the next call
+          clearTimeout(entry.timer);
+          pending.delete(id);
+          if (port === p) port = null; // force a reconnect on the next call
           reject(new Error((e && e.message) || 'postMessage failed'));
         }
       })
@@ -229,7 +262,11 @@ function sendNative(message) {
 // Audit E-5: debounce rapid duplicate context-menu clicks — one accidental
 // double-click must not enqueue the same URL twice (the backend dedups, but
 // the second process spawn/download attempt is pure waste).
+// هـ2 (1.1.10): الخريطة كانت بلا سقف — تبويباتٌ كثيرة تنميها بلا حدّ في جلسة
+// عامل الخدمة قد تعيش طويلاً. السقف: آخر 50 مفتاحاً — الأقدم يُطرَد (Map يحفظ
+// ترتيب الإدراج فأول مفتاح هو الأقدم).
 const lastSend = new Map();
+const LAST_SEND_CAP = 50;
 
 chrome.contextMenus.onClicked.addListener((info) => {
   const url = urlFor(info);
@@ -238,7 +275,10 @@ chrome.contextMenus.onClicked.addListener((info) => {
   const now = Date.now();
   if (now - (lastSend.get(key) || 0) < 1500) return;
   lastSend.set(key, now);
-  const link = { type: 'link', url, ts: Date.now() };
+  if (lastSend.size > LAST_SEND_CAP) {
+    lastSend.delete(lastSend.keys().next().value);
+  }
+  const link = { type: 'link', url }; // هـ5: بلا ts — الحقل الميت (لا يقرؤه المضيف قط)
   // المداخل الثلاثة القائمة **بلا `mode`** كما كانت؛ والوضعان الجديدان يحملانه
   // صريحاً (`song`/`clip`) فيقرأه التطبيق من الحقل نفسه الذي يقرأه من المنبثق.
   if (info.menuItemId === MENU_SONG) link.mode = 'song';
@@ -249,26 +289,65 @@ chrome.contextMenus.onClicked.addListener((info) => {
 });
 
 /** رابط الطلب بحسب مدخل القائمة: الثلاثة القائمة كما كانت، والوضعان يأخذان
- * صفحة السياق أو رابطه أو مصدر الفيديو — أيّهما وُجد. */
+ * صفحة السياق أو رابطه أو مصدر الفيديو — أيّهما وُجد.
+ *
+ * هـ4 (1.1.10): فحص المخطط قبل الإرجاع — `javascript:` و`file:` وغيرهما من
+ * مخططات الويب لا تُرسَل (لا معنى لإرسالها لمحمّل فيديو، ولا يجوز أن يمرّ رابط
+ * مصنوع من الصفحة كأمر). غير `http(s)` ⇒ بلا رابط ⇒ لا إرسال — ولا سقوطٌ إلى
+ * مرشّح آخر (srcUrl غير ويب في مسار الفيديو لا يعيد pageUrl). */
+function httpUrl(raw) {
+  return (typeof raw === 'string' && /^https?:\/\/\S/i.test(raw)) ? raw : null;
+}
+
 function urlFor(info) {
-  if (info.menuItemId === MENU_LINK) return info.linkUrl;
-  if (info.menuItemId === MENU_PAGE) return info.pageUrl;
-  if (info.menuItemId === MENU_VIDEO) return info.srcUrl || info.pageUrl;
-  return info.pageUrl || info.linkUrl || info.srcUrl || null;
+  const raw =
+    info.menuItemId === MENU_LINK ? info.linkUrl
+    : info.menuItemId === MENU_PAGE ? info.pageUrl
+    : info.menuItemId === MENU_VIDEO ? (info.srcUrl || info.pageUrl)
+    : (info.pageUrl || info.linkUrl || info.srcUrl);
+  return httpUrl(raw);
+}
+
+/* هـ3 (1.1.10): فحص المرسل على مُرحِّل `native` — كان `_sender` يمرّ بلا فحص.
+ * المسارح المسموحة اثنان حصراً: سكربت المحتوى على يوتيوب (نطاق الحقن المعلن في
+ * المانيفست) وصفحة الإضافة نفسها (المنبثق). مرسلٌ غريب ⇒ رفضٌ **صريح** بلا وصول
+ * للمضيف — لا كتم صامت. وفحصُ `sender.id` يمنع إضافةً خارجية إن وصلت يوماً
+ * (بلا `externally_connectable` لا تصل أصلاً — وهذا تثبيتٌ للعقد لا افتراضه). */
+function senderAllowed(sender) {
+  if (!sender) return false;
+  if (sender.id !== chrome.runtime.id) return false;
+  const url = sender.url || '';
+  if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
+    || url.indexOf('moz-extension://') === 0) {
+    return true;
+  }
+  if (sender.tab) {
+    return /^https?:\/\/([a-z0-9-]+\.)*youtube\.com\//i.test(url);
+  }
+  return false;
 }
 
 // The popup asks whether the desktop bridge is reachable.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'status') {
-    sendNative({ type: 'ping', ts: Date.now() })
-      .then(() => sendResponse({ ok: true }))
+    // إ10 (فرضية 1): إرسال طلب الحالة الفعلي وتمرير `{ state, provider }` عبر
+    // `resp` ليتمكن المنبثق عند الإقلاع من استئناف مهمّة جارية أو بطاقة اكتمال.
+    sendNative({ type: 'status' })
+      .then((r) => sendResponse({ ok: true, resp: r }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true; // keep the channel open for the async reply
   }
   if (msg && msg.type === 'send') {
+    // م3 / إ3: فحص المخطط قبل الإرسال للمضيف (لا يقتصر على قوائم السياق).
+    const url = httpUrl(msg.url);
+    if (!url) {
+      sendResponse({ ok: false, error: 'unsupported url scheme' });
+      return undefined;
+    }
     // The popup may state a per-request mode (song/clip). Only those two travel:
     // anything else — absent, garbage — lets the app keep its own setting.
-    const link = { type: 'link', url: msg.url, ts: Date.now() };
+    // هـ5: بلا `ts` — الحقل الميت نفسه (عقد الرابط: type/url/mode + معرّف هـ1).
+    const link = { type: 'link', url };
     if (msg.mode === 'song' || msg.mode === 'clip') link.mode = msg.mode;
     sendNative(link)
       .then((r) => sendResponse({ ok: true, reply: r }))
@@ -278,7 +357,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // Relay for content scripts: sendNativeMessage is NOT exposed to content
   // scripts — they proxy arbitrary host messages through this worker.
   if (msg && msg.type === 'native' && msg.message) {
-    sendNative(msg.message)
+    const inner = msg.message;
+    if (!senderAllowed(_sender)) {
+      sendResponse({ ok: false, error: 'foreign sender' });
+      return undefined;
+    }
+    if (inner.type === 'link' && !httpUrl(inner.url)) {
+      sendResponse({ ok: false, error: 'unsupported url scheme' });
+      return undefined;
+    }
+    sendNative(inner)
       .then((r) => sendResponse({ ok: true, resp: r }))
       .catch((e) => sendResponse({ ok: false, error: e.message }));
     return true;

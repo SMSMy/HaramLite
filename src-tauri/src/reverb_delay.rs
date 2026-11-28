@@ -117,7 +117,9 @@ impl Freeverb {
     }
 
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len();
+        // **أ6 (0.3.0)**: القناتان قد تختلفان في الطول من مستدعٍ خاطئ — الحدّ
+        // المشترك هو ما يُعالَج، فلا panic فهرسةً خارج الحدود يموت به الخيط.
+        let n = l.len().min(r.len());
         for i in 0..n {
             let (xl, xr) = (l[i], r[i]);
             let mut outl = 0.0f32;
@@ -170,7 +172,9 @@ impl PingpongDelay {
             return;
         }
         let _ = self.time_ms; // captured at construction
-        let n = l.len();
+                              // **أ6 (0.3.0)**: الحدّ المشترك كما في Freeverb أعلاه — تفاوت الطول
+                              // لا panic (وكان `l.len()` يقرأ `r[i]` خارجه).
+        let n = l.len().min(r.len());
         let fb = self.feedback;
         let len = self.buf_l.len(); // audit R-4: constant, avoids per-sample `%`
         for i in 0..n {
@@ -238,5 +242,38 @@ mod tests {
         // right channel must now contain delayed copies of the impulse
         let r_has_energy = r[10..].iter().any(|v| v.abs() > 0.01);
         assert!(r_has_energy, "pingpong must cross-feed L→R");
+    }
+
+    /// **أ6 (0.3.0) — قبول البند حرفياً: قناتان مختلفتا الطول لا panic** —
+    /// كلا المُعالِجَين كان يقرأ `r[i]` بحدّ `l.len()` فكان تفاوتُ الطول من
+    /// مستدعٍ خاطئ موتاً للخيط فهرسةً خارج الحدود؛ والحدّ المشترك هو ما
+    /// يُعالَج، وما زاد على الطرف الأقصر يُترك كما هو.
+    #[test]
+    fn channels_of_different_lengths_do_not_panic() {
+        let sr = 44100u32;
+        // ① اليسرى أطول: الحدّ المشترك هو الطول الأقصر، والفائض على اليسرى
+        // يبقى كما كان (لا قراءة `r[i]` خارجه).
+        let mut l: Vec<f32> = tone(sr, 500.0, 0.02);
+        let mut r: Vec<f32> = tone(sr, 500.0, 0.01);
+        assert!(l.len() > r.len());
+        let r_len = r.len();
+        let mut rv = Freeverb::new(sr, 0.5, 0.3);
+        rv.process(&mut l, &mut r);
+        assert!(l[r_len..].iter().all(|v| v.is_finite()), "الفائض لم يُمَسّ");
+        let mut d = PingpongDelay::new(sr, 50.0, 0.4, 1.0);
+        d.process(&mut l, &mut r);
+        assert!(l[r_len..].iter().all(|v| v.is_finite()));
+
+        // ② واليمنى أطول (الاتجاه الآخر): `l.len()` هو الأقصر فلا قراءة خارجه.
+        let mut l: Vec<f32> = tone(sr, 500.0, 0.01);
+        let mut r: Vec<f32> = tone(sr, 500.0, 0.02);
+        assert!(r.len() > l.len());
+        let l_len = l.len();
+        let mut rv = Freeverb::new(sr, 0.5, 0.3);
+        rv.process(&mut l, &mut r);
+        assert!(l.iter().all(|v| v.is_finite()) && r[l_len..].iter().all(|v| v.is_finite()));
+        let mut d = PingpongDelay::new(sr, 50.0, 0.4, 1.0);
+        d.process(&mut l, &mut r);
+        assert!(l.iter().all(|v| v.is_finite()) && r[l_len..].iter().all(|v| v.is_finite()));
     }
 }

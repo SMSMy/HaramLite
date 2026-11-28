@@ -112,12 +112,57 @@ describe('الإلغاء يُميَّز عن الفشل — على النصّ ن
     // رسالة الخلف الحقيقية من السجلّ، حرفياً:
     expect(isCancellation(CANCEL_MSG)).toBe(true);
     expect(isCancellation(REAL_MSG)).toBe(false);
-    // وصور أخرى معقولة لكلمة الإلغاء (الخلف يبنيها بالعربية).
-    expect(isCancellation('تم إلغاء المعالجة')).toBe(true);
+    // د5: القاعدة النصّية **ضُيِّقت** من `includes('إلغاء')` إلى الجملة بعينها
+    // مضمّنةً — الصيغة المقطوعة (بلا «من قبل المستخدم») لم تعد تُعرف إلغاءً:
+    // الخلف يبني جملة واحدة ثابتة، وأي أقصر منها نصٌّ آخر لا يُخمَّن منه.
+    expect(isCancellation('تم إلغاء المعالجة')).toBe(false);
     expect(isCancellation('Error: cancelled by user')).toBe(false); // إنجليزي: لا يُخمَّن
     expect(isCancellation(new Error(CANCEL_MSG))).toBe(true);
     expect(isCancellation(undefined)).toBe(false);
     expect(isCancellation(null)).toBe(false);
+  });
+});
+
+/* ── د5 — الرمز أولاً والنصّ احتياطاً ──────────────────────────────────────
+ * الخلف (`separate_file` ⇒ غلاف `SeparateCmdError` في lib.rs) يرسل الإلغاء
+ * برمزٍ صريح `cancelled_by_user` فيُحكَم به لا بتخمين النصّ: فشلٌ رسالته
+ * تحمل «إلغاء» بغيره (مسارٌ في مجلدٍ اسمه «إلغاء») كان يُصنَّف إلغاءً
+ * كذباً بالقاعدة النصّية الواسعة — والقبول حرفياً: فشلُ ملفٍّ في مجلد
+ * «إلغاء» ⇒ **فشل**. والرمز المعلوم يحكم وحده (رمزٌ آخر مع نصّ الإلغاء
+ * ⇒ ليس إلغاءً — المصدر يقول غيرَ ذلك). */
+describe('د5 · الإلغاء بالرمز أولاً والنصّ احتياطاً', () => {
+  it('الغلاف المرمَّز {code:cancelled_by_user} ⇒ إلغاء بلا قراءة نصّ', () => {
+    expect(isCancellation({ code: 'cancelled_by_user', error: CANCEL_MSG })).toBe(true);
+    // وحتى بمتنٍ مختلف: الرمز هو ما يحكم.
+    expect(isCancellation({ code: 'cancelled_by_user', error: 'anything' })).toBe(true);
+  });
+
+  it('رمز آخر ⇒ ليس إلغاءً ولو كان المتن جملة الإلغاء نفسها', () => {
+    expect(isCancellation({ code: 'engine_failed', error: CANCEL_MSG })).toBe(false);
+  });
+
+  it('فشل في مجلد «إلغاء» (نصٌّ يحمل الكلمة بلا جملة الإلغاء) ⇒ فشل', () => {
+    expect(isCancellation('فشل كتابة المخرج في C:\\out\\إلغاء\\x.mp3')).toBe(false);
+    expect(isCancellation({ error: 'فشل كتابة المخرج في C:\\out\\إلغاء\\x.mp3' })).toBe(false);
+  });
+
+  it('كائن بلا رمز (Error أو {error}) ⇒ النصّ الاحتياطي: الجملة مضمّنةً في المتن', () => {
+    expect(isCancellation({ error: `خطأ استدلال النموذج: ${CANCEL_MSG}` })).toBe(true);
+    expect(isCancellation(new Error(CANCEL_MSG))).toBe(true);
+    expect(isCancellation({ other: CANCEL_MSG })).toBe(false);
+  });
+
+  it('الرمز مربوط بما يبنيه الرست فعلاً في lib.rs — فلا يشيخ الاختبار بصمت', () => {
+    // جذر المستودع — بنمط الملفات المجاورة: `fileURLToPath` لا `new URL` (فخّ
+    // المسار بالفراغ في jsdom — مُسجَّل في i18nConsumers).
+    const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+    // جسد `separate_cmd_error` يجب أن يبني الرمزَ نفسه ومن الثابت نفسه:
+    const src = readFileSync(join(REPO_ROOT, 'src-tauri/src/lib.rs'), 'utf8');
+    const at = src.indexOf('fn separate_cmd_error(');
+    expect(at, 'المصنِّف موجود في lib.rs').toBeGreaterThan(0);
+    const body = src.slice(at, src.indexOf('\n}', at) === -1 ? src.length : src.indexOf('\n}', at));
+    expect(body, 'الرمز كتبته يد الرست لا نصّ مكرّر هنا').toContain('"cancelled_by_user"');
+    expect(body, 'التصنيف على الثابت لا على نصٍّ يدوي').toContain('CANCELLED_BY_USER');
   });
 });
 

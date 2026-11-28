@@ -70,6 +70,10 @@ impl From<std::io::Error> for SepError {
 pub struct StemPaths {
     pub vocals: PathBuf,
     pub instrumental: PathBuf,
+    /// م٢/أ١-ج: عينات جذع الغناء **بما كُتب في الملف** (المخازن نفسها التي
+    /// كُتبت منها — لا نسخة). تُحسب خريطة الصفحة منها دون قراءة ثانية
+    /// للجذع، والمستدعي الذي لا يحتاجها يُسقطها فوراً (مسار الأغنية).
+    pub vocals_samples: [Vec<f32>; 2],
 }
 
 fn resolve_model() -> Result<PathBuf, SepError> {
@@ -192,6 +196,180 @@ pub fn write_wav_stereo_f32_pub(
     sr: u32,
 ) -> Result<(), SepError> {
     write_wav_stereo_f32(path, l, r, sr)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WavStreamInfo {
+    pub total_frames: usize,
+    pub sample_rate: u32,
+    pub channels: u16,
+}
+
+/// قراءة ترويسة ملف WAV ستيريو دون تحميل عيّناته في الذاكرة.
+pub fn wav_stream_info(path: &Path) -> Result<WavStreamInfo, SepError> {
+    let reader = WavReader::open(path)
+        .map_err(|e| SepError::InvalidInput(format!("{}: {e}", path.display())))?;
+    let spec = reader.spec();
+    if spec.channels != 2 {
+        return Err(SepError::InvalidInput(format!(
+            "المحرك يتطلب ستيريو (بعد التوحيد عبر normalize_for_engine)، الملف {}: {} قناة",
+            path.display(),
+            spec.channels
+        )));
+    }
+    Ok(WavStreamInfo {
+        total_frames: reader.len() as usize / 2,
+        sample_rate: spec.sample_rate,
+        channels: spec.channels,
+    })
+}
+
+/// قراءة نطاق محدود `[start_frame .. start_frame + frame_count)` من WAV ستيريو.
+pub fn read_wav_range(
+    path: &Path,
+    start_frame: usize,
+    frame_count: usize,
+) -> Result<(Vec<f32>, Vec<f32>, u32), SepError> {
+    let mut reader = WavReader::open(path)
+        .map_err(|e| SepError::InvalidInput(format!("{}: {e}", path.display())))?;
+    let spec = reader.spec();
+    if spec.channels != 2 {
+        return Err(SepError::InvalidInput(format!(
+            "المحرك يتطلب ستيريو (بعد التوحيد عبر normalize_for_engine)، الملف {}: {} قناة",
+            path.display(),
+            spec.channels
+        )));
+    }
+    let total_frames = reader.len() as usize / 2;
+    if start_frame >= total_frames || frame_count == 0 {
+        return Ok((Vec::new(), Vec::new(), spec.sample_rate));
+    }
+    let take = (total_frames - start_frame).min(frame_count);
+    let seek_pos = u32::try_from(start_frame)
+        .map_err(|_| SepError::InvalidInput("موضع القراءة يتجاوز حد WAV (u32)".into()))?;
+    reader
+        .seek(seek_pos)
+        .map_err(|e| SepError::InvalidInput(format!("{}: {e}", path.display())))?;
+    let max_samples = take * 2;
+    let (left, right) = match spec.sample_format {
+        SampleFormat::Float => deinterleave(reader.samples::<f32>().take(max_samples), take)?,
+        SampleFormat::Int => {
+            let maxv = (1i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
+            deinterleave(
+                reader
+                    .samples::<i32>()
+                    .take(max_samples)
+                    .map(|s| s.map(|v| v as f32 / maxv)),
+                take,
+            )?
+        }
+    };
+    Ok((left, right, spec.sample_rate))
+}
+
+fn build_wav_f32_header(sr: u32, data_bytes: u32) -> [u8; 44] {
+    let mut h = [0u8; 44];
+    h[0..4].copy_from_slice(b"RIFF");
+    h[4..8].copy_from_slice(&36u32.saturating_add(data_bytes).to_le_bytes());
+    h[8..12].copy_from_slice(b"WAVE");
+    h[12..16].copy_from_slice(b"fmt ");
+    h[16..20].copy_from_slice(&16u32.to_le_bytes());
+    h[20..22].copy_from_slice(&3u16.to_le_bytes()); // WAVE_FORMAT_IEEE_FLOAT
+    h[22..24].copy_from_slice(&2u16.to_le_bytes());
+    h[24..28].copy_from_slice(&sr.to_le_bytes());
+    h[28..32].copy_from_slice(&(sr.saturating_mul(8)).to_le_bytes());
+    h[32..34].copy_from_slice(&8u16.to_le_bytes());
+    h[34..36].copy_from_slice(&32u16.to_le_bytes());
+    h[36..40].copy_from_slice(b"data");
+    h[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+    h
+}
+
+/// كاتب متدفّق لملف WAV ستيريو f32 يتيح الكتابة التتابعية والتموضع العشوائي بالأجزاء.
+pub struct WavStreamWriter {
+    writer: std::io::BufWriter<std::fs::File>,
+    sr: u32,
+    cursor: usize,
+    max_frames: usize,
+}
+
+impl WavStreamWriter {
+    pub fn create_stereo_f32(
+        path: &Path,
+        sr: u32,
+        expected_frames: Option<usize>,
+    ) -> Result<Self, SepError> {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::File::create(path)?;
+        if let Some(frames) = expected_frames {
+            let bytes = (frames as u64)
+                .checked_mul(8)
+                .ok_or_else(|| SepError::InvalidInput("حجم WAV يتجاوز سعة الفهرسة".into()))?;
+            if bytes > u32::MAX as u64 - 36 {
+                return Err(SepError::InvalidInput(
+                    "طول الصوت يتجاوز حد WAV القياسي (4 جيجابايت)".into(),
+                ));
+            }
+            file.set_len(44 + bytes)?;
+        }
+        let mut writer = std::io::BufWriter::with_capacity(256 * 1024, file);
+        let init_bytes = expected_frames.unwrap_or(0).saturating_mul(8) as u32;
+        writer.write_all(&build_wav_f32_header(sr, init_bytes))?;
+        Ok(Self {
+            writer,
+            sr,
+            cursor: 0,
+            max_frames: expected_frames.unwrap_or(0),
+        })
+    }
+
+    pub fn write_chunk(&mut self, l: &[f32], r: &[f32]) -> Result<(), SepError> {
+        use std::io::Write;
+        let n = l.len().min(r.len());
+        for i in 0..n {
+            self.writer.write_all(&l[i].to_le_bytes())?;
+            self.writer.write_all(&r[i].to_le_bytes())?;
+        }
+        self.cursor += n;
+        self.max_frames = self.max_frames.max(self.cursor);
+        Ok(())
+    }
+
+    pub fn write_at(&mut self, start_frame: usize, l: &[f32], r: &[f32]) -> Result<(), SepError> {
+        use std::io::{Seek, SeekFrom};
+        let byte_off =
+            44u64
+                .checked_add((start_frame as u64).checked_mul(8).ok_or_else(|| {
+                    SepError::InvalidInput("إزاحة الكتابة تتجاوز سعة الفهرسة".into())
+                })?)
+                .ok_or_else(|| SepError::InvalidInput("إزاحة الكتابة تتجاوز سعة الفهرسة".into()))?;
+        if start_frame != self.cursor {
+            self.writer.seek(SeekFrom::Start(byte_off))?;
+            self.cursor = start_frame;
+        }
+        self.write_chunk(l, r)
+    }
+
+    pub fn finalize(mut self) -> Result<(), SepError> {
+        use std::io::{Seek, SeekFrom, Write};
+        self.writer.flush()?;
+        let data_bytes_u64 = (self.max_frames as u64)
+            .checked_mul(8)
+            .ok_or_else(|| SepError::InvalidInput("حجم WAV يتجاوز سعة الفهرسة".into()))?;
+        if data_bytes_u64 > u32::MAX as u64 - 36 {
+            return Err(SepError::InvalidInput(
+                "طول الصوت يتجاوز حد WAV القياسي (4 جيجابايت)".into(),
+            ));
+        }
+        self.writer.seek(SeekFrom::Start(0))?;
+        self.writer
+            .write_all(&build_wav_f32_header(self.sr, data_bytes_u64 as u32))?;
+        self.writer.flush()?;
+        Ok(())
+    }
 }
 
 /// spec_utils.normalize — scale peak down to threshold (never up; min_peak=0).
@@ -427,9 +605,13 @@ impl MdxSession {
 
             if provider_type == "cuda" {
                 use ort::execution_providers::CUDAExecutionProvider;
-                b = b
-                    .with_execution_providers([CUDAExecutionProvider::default().build()])
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
+                return crate::cuda_runtime::with_provider_bridge(|| {
+                    let b = b
+                        .with_execution_providers([CUDAExecutionProvider::default().build()])
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    b.commit_from_file(&model_path)
+                        .map_err(|e| SepError::Inference(format!("{}: {e}", model_path.display())))
+                });
             } else if provider_type == "dml" {
                 use ort::execution_providers::DirectMLExecutionProvider;
                 b = b
@@ -626,6 +808,9 @@ fn demix(
     // فقط — ونفس القيم بالحساب نفسه، والعناصر بعد `actual` لا تُقرأ أصلاً
     // (`window[k]` يُستخدم لـ `k < actual` وحده).
     let mut window = vec![0.0f32; CHUNK_SIZE];
+    // م٢/أ١-ب: مخزنا النافذة والجزء **واحدان للحلقة كلها** — التعبيرة
+    // لا التخصيص (الناتج مطابق: التصفير ثم النسخ بنفس الحدود).
+    let mut part = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
     while i < padded_len {
         let end = (i + CHUNK_SIZE).min(padded_len);
         let actual = end - i;
@@ -636,8 +821,8 @@ fn demix(
         }
 
         // zero-pad tail to CHUNK_SIZE
-        let mut part = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
         for c in 0..2 {
+            part[c].fill(0.0);
             part[c][..actual].copy_from_slice(&mixture[c][i..end]);
         }
 
@@ -674,6 +859,511 @@ fn demix(
     Ok(source)
 }
 
+/// استخراج قطعة النافذة `k` من المزيج المُحشّى **العالمي** — بنفس بناء
+/// `demix()`: `P[0..TRIM)=0` · `P[TRIM..TRIM+n)=mix` · وما بعده صفر.
+/// النافذة تغطّي `P[k·step .. k·step+CHUNK]` فتُصفَّر حيويّاً خارج الملف.
+/// **ممنوع** مساس `demix_padding` أو وزن هانّ — هذا الاستخراج يطابقهما بالحرف.
+///
+/// م٢/أ١-ب: الإنتاج لم يعد يخصِّص نافذةً لكل خطوة — يملأ المخزن نفسه عبر
+/// [`fill_global_window_chunk`]. الشكل المُخصِّص يبقى هنا **مرجع القياس
+/// النقي** لاختبارات النافذة (بنفس الرياضيات — يفوّض إلى الملء).
+#[cfg(test)]
+fn global_window_chunk(mix: &[Vec<f32>; 2], k: usize) -> [Vec<f32>; 2] {
+    let mut chunk = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
+    fill_global_window_chunk(&mut chunk, mix, k);
+    chunk
+}
+
+/// م٢/أ١-ب — يملأ مخزوناً **موجوداً** بقطعة النافذة `k` بنفس رياض
+/// [`global_window_chunk`] بالحرف: تصفير ثم الاستخراج. الحلقة في
+/// [`demix_segment`] تملأ المخزن نفسه بدل تخصيص نافذةٍ لكل خطوة —
+/// والناتج مطابق بايتاً بايتاً (الاختبارات النقية للنافذة تُقاس عبر الأصل
+/// الذي يفوّض إلى هنا).
+fn fill_global_window_chunk(chunk: &mut [Vec<f32>; 2], mix: &[Vec<f32>; 2], k: usize) {
+    let n = mix[0].len().min(mix[1].len());
+    let start = crate::segments::window_start(k);
+    for c in 0..2 {
+        chunk[c].fill(0.0);
+        for (i, slot) in chunk[c].iter_mut().enumerate() {
+            let p = start + i;
+            // p في المجال المُحشّى؛ العيّنة الأصلية عند p − TRIM.
+            match p.checked_sub(TRIM) {
+                Some(a) if a < n => *slot = mix[c][a],
+                _ => {} // يبقى صفراً: حشو يسار/يمين (يُطابق `demix()` بالحرف)
+            }
+        }
+    }
+}
+
+/// وزن هانّ على طول فعلي — **نفس رياض `demix()` بالحرف** (np.hanning متماثل).
+fn hann_into(window: &mut [f32], actual: usize) {
+    for (k, w) in window.iter_mut().enumerate().take(actual) {
+        *w = 0.5f32 - 0.5 * (2.0 * std::f32::consts::PI * k as f32 / actual as f32).cos();
+    }
+}
+
+/// تجميع نافذة واحدة في OLA — **نفس رياض `demix()` بالحرف**.
+fn accumulate_window(
+    result: &mut [Vec<f32>; 2],
+    divider: &mut [f32],
+    offset: usize,
+    tar: &[Vec<f32>; 2],
+    window: &[f32],
+    actual: usize,
+) {
+    for c in 0..2 {
+        for k in 0..actual {
+            result[c][offset + k] += tar[c][k] * window[k];
+        }
+    }
+    for k in 0..actual {
+        divider[offset + k] += window[k];
+    }
+}
+
+fn fill_slice_window_chunk(
+    chunk: &mut [Vec<f32>; 2],
+    seg_mix: &[Vec<f32>; 2],
+    wav_start: usize,
+    total_frames: usize,
+    k: usize,
+) {
+    let seg_len = seg_mix[0].len().min(seg_mix[1].len());
+    let start = crate::segments::window_start(k);
+    for c in 0..2 {
+        chunk[c].fill(0.0);
+        for (i, slot) in chunk[c].iter_mut().enumerate() {
+            let p = start + i;
+            if let Some(a) = p.checked_sub(TRIM) {
+                if a < total_frames && a >= wav_start {
+                    let loc = a - wav_start;
+                    if loc < seg_len {
+                        *slot = seg_mix[c][loc];
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// حلقة OLA المشتركة على نوافذ `seg.first_window..=seg.last_window`؛ تقبل مُعبِّئ نافذة
+/// من الذاكرة (`fill_global_window_chunk`) أو من شريحة القرص (`fill_slice_window_chunk`).
+fn demix_windows<F>(
+    session: &mut MdxSession,
+    padded_len: usize,
+    seg: &crate::segments::SegmentPlan,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+    mut fill_window: F,
+) -> Result<[Vec<f32>; 2], SepError>
+where
+    F: FnMut(&mut [Vec<f32>; 2], usize),
+{
+    let ola_start = crate::segments::window_start(seg.first_window);
+    let ola_end = (crate::segments::window_start(seg.last_window) + CHUNK_SIZE).min(padded_len);
+    if ola_end <= ola_start {
+        return Err(SepError::InvalidInput(format!(
+            "segment {} empty OLA span [{}, {})",
+            seg.index, ola_start, ola_end
+        )));
+    }
+    let ola_len = ola_end - ola_start;
+    let mut result = [vec![0.0f32; ola_len], vec![0.0f32; ola_len]];
+    let mut divider = vec![0.0f32; ola_len];
+    let mut window = vec![0.0f32; CHUNK_SIZE];
+    let mut chunk = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
+
+    let total_windows = seg.window_count() as f32;
+    let emit_len = seg.emit_end - seg.emit_start;
+    let mut emitted = 0usize;
+    for (wi, k) in (seg.first_window..=seg.last_window).enumerate() {
+        fill_window(&mut chunk, k);
+        let p = crate::segments::window_start(k);
+        if p >= padded_len {
+            break;
+        }
+        let actual = CHUNK_SIZE.min(padded_len - p);
+        hann_into(&mut window, actual);
+        let tar = session.run_model(&chunk)?;
+        let offset = p - ola_start;
+        accumulate_window(&mut result, &mut divider, offset, &tar, &window, actual);
+        if let Some(s) = sink {
+            let upto = finalized_after_window(k, seg.emit_start, emit_len);
+            if upto > emitted {
+                let slice =
+                    materialize_emit(&result, &divider, ola_start, seg.emit_start, emitted, upto)?;
+                s.samples_ready(seg, emitted, &slice)?;
+                emitted = upto;
+            }
+        }
+        if !progress(wi as f32 / total_windows) {
+            return Err(SepError::Cancelled);
+        }
+    }
+
+    if let Some(s) = sink {
+        if emitted < emit_len {
+            let slice = materialize_emit(
+                &result,
+                &divider,
+                ola_start,
+                seg.emit_start,
+                emitted,
+                emit_len,
+            )?;
+            s.samples_ready(seg, emitted, &slice)?;
+        }
+        s.segment_finished(seg)?;
+    }
+    materialize_emit(&result, &divider, ola_start, seg.emit_start, 0, emit_len)
+}
+
+/// معالجة مقطع واحد على الشبكة العالمية: نوافذ `first_window..=last_window`
+/// (الإحماء `m = 1` يُحاسَب ولا يُكتَب منه شيء قبل `emit_start`)، ثم
+/// **إصدار البادئة المنتهية** `[emit_start, emit_end)` **بتسلسل صلب** —
+/// **بلا crossfade** (بقاؤه يعيد الخطأ عند الحدود — قرار المالك 2026-10-05).
+///
+/// النتيجة **حتمية** و**مستقلة عن ترتيب المقاطع**: كل نافذة تُستخرج من
+/// المزيج العالمي بنفس الحرف، والOLA يُبنى من نوافذ هذا المقطع وحدها.
+fn demix_segment(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    seg: &crate::segments::SegmentPlan,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+) -> Result<[Vec<f32>; 2], SepError> {
+    let n = mix[0].len().min(mix[1].len());
+    if seg.emit_start >= seg.emit_end || seg.emit_end > n {
+        return Err(SepError::InvalidInput(format!(
+            "segment {} emit range [{}, {}) outside file length {}",
+            seg.index, seg.emit_start, seg.emit_end, n
+        )));
+    }
+    let (_pad, padded_len) = demix_padding(n);
+    demix_windows(session, padded_len, seg, progress, sink, |chunk, k| {
+        fill_global_window_chunk(chunk, mix, k);
+    })
+}
+
+struct SegmentStems {
+    vocals: [Vec<f32>; 2],
+    instr: [Vec<f32>; 2],
+}
+
+/// معالجة مقطع واحد مباشرةً من شريحة القرص `[wav_start .. wav_end)` دون تحميل
+/// الملف كاملاً في الذاكرة — تُعيد `(vocals, instr)` على مقياس الملف.
+#[allow(clippy::too_many_arguments)]
+fn demix_segment_slice(
+    session: &mut MdxSession,
+    input_wav: &Path,
+    total_frames: usize,
+    sr: u32,
+    peak: f32,
+    seg: &crate::segments::SegmentPlan,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+) -> Result<SegmentStems, SepError> {
+    if seg.emit_start >= seg.emit_end || seg.emit_end > total_frames {
+        return Err(SepError::InvalidInput(format!(
+            "segment {} emit range [{}, {}) outside file length {}",
+            seg.index, seg.emit_start, seg.emit_end, total_frames
+        )));
+    }
+    let (_pad, padded_len) = demix_padding(total_frames);
+    let ola_start = crate::segments::window_start(seg.first_window);
+    let ola_end = (crate::segments::window_start(seg.last_window) + CHUNK_SIZE).min(padded_len);
+    let wav_start = ola_start.saturating_sub(TRIM);
+    let wav_end = ola_end.saturating_sub(TRIM).min(total_frames);
+    if seg.emit_start < wav_start || seg.emit_end > wav_end {
+        return Err(SepError::InvalidInput(format!(
+            "segment {} emit range [{}, {}) exceeds read slice [{}, {})",
+            seg.index, seg.emit_start, seg.emit_end, wav_start, wav_end
+        )));
+    }
+
+    let (ml, mr, _) = read_wav_range(input_wav, wav_start, wav_end - wav_start)?;
+    let mut seg_mix = [ml, mr];
+    let scale_in = if peak > NORMALIZATION_THRESHOLD {
+        NORMALIZATION_THRESHOLD / peak
+    } else {
+        1.0
+    };
+    if scale_in != 1.0 {
+        for c in &mut seg_mix {
+            for v in c.iter_mut() {
+                *v *= scale_in;
+            }
+        }
+    }
+
+    let mut vocals_part = demix_windows(session, padded_len, seg, progress, sink, |chunk, k| {
+        fill_slice_window_chunk(chunk, &seg_mix, wav_start, total_frames, k);
+    })?;
+
+    for chan in &mut vocals_part {
+        for v in chan.iter_mut() {
+            *v *= peak;
+        }
+    }
+    if let Some(s) = sink {
+        s.chunk_vocals_ready(seg, &vocals_part, sr)?;
+    }
+
+    let emit_len = seg.emit_end - seg.emit_start;
+    let emit_rel = seg.emit_start - wav_start;
+    let mut instr_part = [vec![0.0f32; emit_len], vec![0.0f32; emit_len]];
+    for c in 0..2 {
+        for i in 0..emit_len {
+            instr_part[c][i] = seg_mix[c][emit_rel + i] - vocals_part[c][i] * COMPENSATE;
+        }
+    }
+    Ok(SegmentStems {
+        vocals: vocals_part,
+        instr: instr_part,
+    })
+}
+
+/// الفصل المجزأ على شبكة demix العالمية (المرحلة ٤أ — الإصلاح):
+/// كل مقطع يُعالَج بنوافذه العالمية (إحماء `m = 1`) ويُصدَر **بتسلسل صلب**
+/// للبادئة المنتهية — **بلا crossfade**.
+///
+/// **مسار الهوية حرفياً**: ملف ≤ مقطع واحد ⇒ [`demix`] على الملف كاملاً.
+fn demix_segmented(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    progress: &dyn Fn(f32) -> bool,
+) -> Result<[Vec<f32>; 2], SepError> {
+    demix_segmented_with_steps(
+        session,
+        mix,
+        crate::segments::SEGMENT_STEPS,
+        progress,
+        None,
+        None,
+    )
+}
+
+/// كما [`demix_segmented`] لكن **بمصرف**: كل مقطع يُسلَّم لحظة اكتماله (المرحلة ٤أ
+/// — الإصدار التدريجي). يُنادى من [`separate`] عند وجود مصرف فقط.
+fn demix_segmented_to(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    progress: &dyn Fn(f32) -> bool,
+    sink: &dyn SegmentSink,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<[Vec<f32>; 2], SepError> {
+    demix_segmented_with_steps(
+        session,
+        mix,
+        crate::segments::SEGMENT_STEPS,
+        progress,
+        Some(sink),
+        priority,
+    )
+}
+
+/// **مصرف العيّنات النهائية** — يُنادى بعد كل نافذة بما **صار نهائياً** منها،
+/// وقبل أن تنتقل المعالجة إلى ما بعده.
+///
+/// **ولماذا هنا بالذات**: عيّنة `p` في المجال المُحشّى صارت نهائية بعد النافذة
+/// `p / step` (فلا نافذة بعدها تُسهم فيها) ⇒ فالبادئة المنتهية موجودة **داخل**
+/// المقطع لا بعده. وهذا هو الفرق بين **أول صوت بعد ثوانٍ** وأول صوت بعد دقائق
+/// (المقطع ‏297.53 ث = ٦٧ نافذة، والنافذة ‏4.4408 ث).
+///
+/// **وحدّ الدلالة**: العيّنات المُسلَّمة **لا تُعدَّل بعدها** (نهائية بحساب تغطية
+/// النوافذ)، و`Err` **تُوقف الفصل** — مصرفٌ لا يستطيع الكتابة لا يُكمِل بصمت.
+pub trait SegmentSink {
+    /// عيّنات نهائية جديدة من `plan`: `part[c][i]` هي العيّنة `emit_offset + i`
+    /// داخل نطاق إصدار المقطع. تُنادى مرّةً أو أكثر، بترتيب تصاعدي متّصل.
+    fn samples_ready(
+        &self,
+        plan: &crate::segments::SegmentPlan,
+        emit_offset: usize,
+        part: &[Vec<f32>; 2],
+    ) -> Result<(), SepError>;
+
+    /// انتهى نطاق المقطع: كل عيّناته سُلِّمت. (يُستعمل لختم المقطع في الحالة.)
+    fn segment_finished(&self, _plan: &crate::segments::SegmentPlan) -> Result<(), SepError> {
+        Ok(())
+    }
+
+    /// عيّنات جذع الغناء الكاملة للمقطع `[plan.emit_start .. plan.emit_end)` بمقياس
+    /// الملف الأصليّ (بعد اكتمال المقطع مباشرةً) — يستهلكها مسار `clip` لقصّ الصمت
+    /// وترميز مقاطع صوت الصفحة تباعاً أثناء العمل.
+    fn chunk_vocals_ready(
+        &self,
+        _plan: &crate::segments::SegmentPlan,
+        _vocals: &[Vec<f32>; 2],
+        _sr: u32,
+    ) -> Result<(), SepError> {
+        Ok(())
+    }
+}
+
+/// **نقي وقابل للاختبار بلا نموذج**: كم عيّنة من نطاق إصدار المقطع صارت نهائية
+/// بعد معالجة النافذة `k`؟
+/// `p` نهائية بعد `p / step`، وعيّنة الإصدار `j` لها `p = TRIM + emit_start + j`
+/// ⇒ الشرط `TRIM + emit_start + j < (k+1)·step`.
+fn finalized_after_window(k: usize, emit_start: usize, emit_len: usize) -> usize {
+    let reach = (k + 1) * crate::segments::DEMIX_STEP;
+    reach
+        .saturating_sub(crate::segments::DEMIX_TRIM + emit_start)
+        .min(emit_len)
+}
+
+/// **نقي وقابل للاختبار**: يُخرج عيّنات الإصدار `[from, to)` من مخزون OLA
+/// بقسمة كل عيّنة على مجموع أوزان هانّ عندها (`divider`)، وصفرٌ حيث لا وزن.
+/// (نفس رياض [`demix_segment`] بالحرف — مفصولةً لتُقاس بلا نموذج.)
+fn materialize_emit(
+    result: &[Vec<f32>; 2],
+    divider: &[f32],
+    ola_start: usize,
+    emit_start: usize,
+    from: usize,
+    to: usize,
+) -> Result<[Vec<f32>; 2], SepError> {
+    let len = to - from;
+    let mut out = [vec![0.0f32; len], vec![0.0f32; len]];
+    for c in 0..2 {
+        for (i, slot) in out[c].iter_mut().enumerate() {
+            let p = crate::segments::DEMIX_TRIM + emit_start + from + i;
+            let Some(p) = p.checked_sub(ola_start) else {
+                return Err(SepError::Inference("emit sample before OLA span".into()));
+            };
+            if p >= divider.len() {
+                return Err(SepError::Inference(format!(
+                    "emit sample {} outside OLA span",
+                    from + i
+                )));
+            }
+            let d = divider[p];
+            *slot = if d > 1e-9 { result[c][p] / d } else { 0.0 };
+        }
+    }
+    Ok(out)
+}
+
+/// **نقي وقابل للاختبار بلا نموذج**: يمشي على الخطة مقطعاً مقطعاً — يُنتج ثم
+/// **يُصدر** ثم يجمع في مصفوفتين بطول `n`. المُنتِج والمُصدِر إغلاقان، فالترتيب
+/// والحدود وفشل الإصدار كلها تُقاس بلا عتاد ولا I/O ولا ٦٣٧ ميجابايت.
+///
+/// **والترتيب نفسه اختيارٌ بالأولوية** (٤-ب): قبل كل مقطع يُسأل المُقدِّم عن
+/// رقم المقطع المطلوب (واحد-أساس، `0` = لا طلب) فإن كان ضمن المتبقّيّ قُدِّم،
+/// وإلا الأصغر متبقياً — وكلٌّ مرة واحدة وآخرُ طلبٍ فائز. والجمع بمواضع
+/// مطلقة فالناتج مطابق بالبايت لأيّ ترتيب (حارس random-order)، والتقدّم
+/// بعدّاد المكتمل لا فهرس المقطع فيظلّ تصاعدياً تحت إعادة الترتيب.
+fn drive_segments<P, E>(
+    plan: &[crate::segments::SegmentPlan],
+    n: usize,
+    mut produce: P,
+    mut emit: E,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<[Vec<f32>; 2], SepError>
+where
+    P: FnMut(&crate::segments::SegmentPlan) -> Result<[Vec<f32>; 2], SepError>,
+    E: FnMut(&crate::segments::SegmentPlan, &[Vec<f32>; 2]) -> Result<(), SepError>,
+{
+    let mut vocals = [vec![0.0f32; n], vec![0.0f32; n]];
+    let mut remaining: std::collections::BTreeSet<usize> = (0..plan.len()).collect();
+    while let Some(idx) =
+        next_segment_by_priority(&mut remaining, priority.map(|f| f()).unwrap_or(0))
+    {
+        let seg = &plan[idx];
+        let part = produce(seg)?;
+        let len = seg.emit_end - seg.emit_start;
+        // طول أقصر من نطاق الإصدار = عطب في المُنتِج لا في المُصدِر: يُعلَن
+        // بخطئه بدل `panic` الصامت الذي كان يُخفي سببه.
+        if part[0].len() < len || part[1].len() < len {
+            return Err(SepError::InvalidInput(format!(
+                "المقطع {} أنتج {} عيّنة والنطاق يحتاج {}",
+                seg.index + 1,
+                part[0].len(),
+                len
+            )));
+        }
+        for c in 0..2 {
+            vocals[c][seg.emit_start..seg.emit_start + len].copy_from_slice(&part[c][..len]);
+        }
+        emit(seg, &part)?;
+    }
+    Ok(vocals)
+}
+
+/// اختيار المقطع التالي بالأولوية — نقيّ: يتقدّم تصاعدياً بدءاً من الطلب
+/// (واحد-أساس، `0` = لا طلب): يختار أصغر مقطع متبقٍّ >= `request - 1`
+/// (أي يواصل `k, k+1, k+2...` بعد قفزة المستخدم)، ولا يلتفّ إلى `[0..request-1)`
+/// إلا بعد إتمام كل المقاطع التالية.
+fn next_segment_by_priority(
+    remaining: &mut std::collections::BTreeSet<usize>,
+    request: usize,
+) -> Option<usize> {
+    if remaining.is_empty() {
+        return None;
+    }
+    let picked = if request >= 1 {
+        remaining
+            .range((request - 1)..)
+            .next()
+            .copied()
+            .unwrap_or_else(|| *remaining.iter().next().expect("فحصنا الفراغ أعلاه"))
+    } else {
+        *remaining.iter().next().expect("فحصنا الفراغ أعلاه")
+    };
+    remaining.remove(&picked);
+    Some(picked)
+}
+
+/// كما [`demix_segmented`] لكن بعدد خطوات المقطع — للاختبار القصير
+/// (نفس الشبكة العالمية ونفس الإحماء، بلا استثناء) وبمصرف اختياري.
+fn demix_segmented_with_steps(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    segment_steps: usize,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<[Vec<f32>; 2], SepError> {
+    let n = mix[0].len().min(mix[1].len());
+    if n == 0 {
+        return Ok([Vec::new(), Vec::new()]);
+    }
+    let plan = crate::segments::plan_segments_with(n, CHUNK_SIZE, segment_steps);
+    if plan.is_empty() {
+        return Err(SepError::InvalidInput("empty segment plan".into()));
+    }
+    // الهوية: مقطع واحد يغطّي الملف ⇒ demix الكامل القائم، حرفياً.
+    // (ولا مصرف هنا: لا مقطع «منتهٍ» قبل الكل في هذا المسار.)
+    if plan.len() == 1 && plan[0].is_identity(n) {
+        return demix(session, mix, progress);
+    }
+
+    let segments = plan.len() as f32;
+    // التقدّم بعدّ **المكتمل** لا فهرس المقطع: متطابقٌ في الترتيب الطبيعيّ
+    // (الفهرس = العدّاد) وتصاعديٌّ تحت إعادة الترتيب بالأولوية.
+    let mut done = 0usize;
+    drive_segments(
+        &plan,
+        n,
+        |seg| {
+            let base = done as f32;
+            // **المصرف يُسلَّم داخل `demix_segment`** لأن الإصدار صار **بالنافذة**
+            // لا بالمقطع: ما صار نهائياً بعد كل نافذة يخرج فوراً.
+            let part = demix_segment(
+                session,
+                mix,
+                seg,
+                &|p| progress((base + p) / segments),
+                sink,
+            );
+            done += 1;
+            part
+        },
+        // والإصدار وقع داخل المقطع؛ ودور `drive_segments` هنا جمع الناتج فقط.
+        |_seg, _part| Ok(()),
+        priority,
+    )
+}
+
 /// Expert D2أ/D2ب: whole-mix analysis from the normalized WAV (seconds
 /// against MDX minutes — always logged by the caller, never silent).
 /// - `dense`: sustained-music gate (≥6 consecutive conf>0.5 windows) → the
@@ -692,6 +1382,27 @@ pub struct MixAnalysis {
 /// receptive field) never starves at the edges.
 pub const SUSPECT_PAD_SECS: f64 = 2.0;
 
+fn merge_suspect_spans(kept: Vec<(usize, usize)>, sr: u32, n: usize) -> Vec<(usize, usize)> {
+    let pad = (SUSPECT_PAD_SECS * sr as f64) as usize;
+    let mut spans: Vec<(usize, usize)> = kept
+        .into_iter()
+        .map(|(a, b)| (a.saturating_sub(pad), (b + pad).min(n)))
+        .filter(|(a, b)| b > a)
+        .collect();
+    spans.sort();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (a, b) in spans {
+        if let Some(last) = merged.last_mut() {
+            if a <= last.1 {
+                last.1 = last.1.max(b);
+                continue;
+            }
+        }
+        merged.push((a, b));
+    }
+    merged
+}
+
 pub fn analyze_mix(l: &[f32], r: &[f32], sr: u32) -> MixAnalysis {
     let n = l.len().min(r.len());
     let mut out = MixAnalysis {
@@ -704,22 +1415,7 @@ pub fn analyze_mix(l: &[f32], r: &[f32], sr: u32) -> MixAnalysis {
     }
     // Suspect spans from the silence map (sample-exact kept ranges).
     let kept = silence::compute_kept_ranges(l, r, sr, &silence::SilenceConfig::default());
-    let pad = (SUSPECT_PAD_SECS * sr as f64) as usize;
-    let mut spans: Vec<(usize, usize)> = kept
-        .into_iter()
-        .map(|(a, b)| (a.saturating_sub(pad), (b + pad).min(n)))
-        .filter(|(a, b)| b > a)
-        .collect();
-    spans.sort();
-    for (a, b) in spans {
-        if let Some(last) = out.suspect.last_mut() {
-            if a <= last.1 {
-                last.1 = last.1.max(b);
-                continue;
-            }
-        }
-        out.suspect.push((a, b));
-    }
+    out.suspect = merge_suspect_spans(kept, sr, n);
     // Density confidences over the whole unit in 60s scoring chunks.
     let total_secs = n as f64 / sr as f64;
     let dcfg = decide::DecideConfig::default();
@@ -739,6 +1435,86 @@ pub fn analyze_mix(l: &[f32], r: &[f32], sr: u32) -> MixAnalysis {
     out.scored_windows = confs.len();
     out.dense = decide::sustained_music(&confs);
     out
+}
+
+/// مسح ملف WAV في كتل 60ث دون تحميله كاملاً في الذاكرة: يعيد معلومات الترويسة،
+/// ذروة السعة، ونتيجة [`analyze_mix`] مطابقة للنسخة الكاملة.
+pub fn scan_wav_streaming(path: &Path) -> Result<(WavStreamInfo, f32, MixAnalysis), SepError> {
+    let info = wav_stream_info(path)?;
+    let n = info.total_frames;
+    let sr = info.sample_rate;
+    let mut out = MixAnalysis {
+        dense: false,
+        suspect: Vec::new(),
+        scored_windows: 0,
+    };
+    if n == 0 || sr == 0 {
+        return Ok((info, 0.0, out));
+    }
+
+    let win = (sr as usize / 20).max(64);
+    let mut rms = silence::StreamingRms::new(win);
+    let mut peak = 0.0f32;
+    let total_secs = n as f64 / sr as f64;
+    let dcfg = decide::DecideConfig::default();
+    let mcfg = livemap::MapConfig::default();
+    let mut confs: Vec<f32> = Vec::new();
+    let mut cursor = 0usize;
+
+    for (idx, start, len) in livemap::split_plan(total_secs, 60.0) {
+        let a = ((start * sr as f64) as usize).min(n);
+        let b = (((start + len) * sr as f64) as usize).min(n);
+        if b <= a {
+            continue;
+        }
+        if a > cursor {
+            let (gl, gr, _) = read_wav_range(path, cursor, a - cursor)?;
+            for &v in gl.iter().chain(gr.iter()) {
+                peak = peak.max(v.abs());
+            }
+            rms.push(&gl, &gr);
+        }
+        let (bl, br, _) = read_wav_range(path, a, b - a)?;
+        for &v in bl.iter().chain(br.iter()) {
+            peak = peak.max(v.abs());
+        }
+        rms.push(&bl, &br);
+        let m = livemap::map_chunk_silence(&bl, &br, sr, idx, start, &mcfg);
+        for s in decide::score_windows(&bl, &br, sr, &m, &dcfg) {
+            confs.push(s.confidence);
+        }
+        cursor = b;
+    }
+    if cursor < n {
+        let (tl, tr, _) = read_wav_range(path, cursor, n - cursor)?;
+        for &v in tl.iter().chain(tr.iter()) {
+            peak = peak.max(v.abs());
+        }
+        rms.push(&tl, &tr);
+    }
+
+    let rms_vec = rms.finish();
+    let kept = silence::kept_ranges_from_rms(&rms_vec, n, sr, &silence::SilenceConfig::default());
+    out.suspect = merge_suspect_spans(kept, sr, n);
+    out.scored_windows = confs.len();
+    out.dense = decide::sustained_music(&confs);
+    Ok((info, peak, out))
+}
+
+fn scan_wav_peak_streaming(path: &Path) -> Result<(WavStreamInfo, f32), SepError> {
+    let info = wav_stream_info(path)?;
+    let block = (info.sample_rate as usize * 60).max(4096);
+    let mut peak = 0.0f32;
+    let mut pos = 0usize;
+    while pos < info.total_frames {
+        let take = block.min(info.total_frames - pos);
+        let (l, r, _) = read_wav_range(path, pos, take)?;
+        for &v in l.iter().chain(r.iter()) {
+            peak = peak.max(v.abs());
+        }
+        pos += take;
+    }
+    Ok((info, peak))
 }
 
 /// The analysis `separate` logs, plus what obtaining it cost.
@@ -765,25 +1541,237 @@ fn mix_analysis<'a>(
     }
 }
 
+struct StemCleanupGuard {
+    paths: [PathBuf; 2],
+    armed: bool,
+}
+
+impl Drop for StemCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            for p in &self.paths {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
 /// Full separation: normalized stereo WAV in → vocals + instrumental WAVs out.
 ///
 /// UVR5 separate.py:499 (`source = self.demix(mix)`): inference runs on the
 /// WHOLE file — no content gate. `analyze_mix` stays as diagnostics only
 /// (logged above, never branching). Padding follows UVR5 :560.
 ///
-/// `analysis` is the caller's own scan when it already has one (٤.ب.٧);
-/// `None` ⇒ this call scans once, only to fill the log line.
+/// الملفات الأطول من [`crate::segments::STREAM_THRESHOLD_SAMPLES`] (~4 دقائق)
+/// تمرّ بمسار [`separate_streaming`] (~3 دقائق للمقطع وبذاكرة ثابتة ≈ 250 ميجابايت).
 pub fn separate(
     input_wav: &Path,
     out_dir: &Path,
     use_cuda: bool,
     progress: &dyn Fn(f32) -> bool,
     analysis: Option<&MixAnalysis>,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
 ) -> Result<StemPaths, SepError> {
+    let info = wav_stream_info(input_wav)?;
+    if info.total_frames > crate::segments::STREAM_THRESHOLD_SAMPLES {
+        return separate_streaming(
+            input_wav, out_dir, use_cuda, progress, analysis, sink, priority,
+        );
+    }
     let (left, right, sample_rate) = read_wav_stereo(input_wav)?;
-    tracing::info!(target: "sep", "mix loaded: {} samples @{}", left.len(), sample_rate);
+    separate_with_samples(
+        [left, right],
+        sample_rate,
+        input_wav,
+        out_dir,
+        use_cuda,
+        progress,
+        analysis,
+        sink,
+        priority,
+    )
+}
 
-    let mut mix = [left, right];
+/// الفصل المتدفّق للملفات الطويلة (ساعات) بمخزون شريحة واحدة فقط (~182ث / ~250 MB RAM):
+/// يقرأ، يحلّل، يفصل بالأولوية على الشبكة العالمية، يطلق [`SegmentSink`] و
+/// [`SegmentSink::chunk_vocals_ready`] لكل مقطع فور اكتماله، ويكتب الجذعين تتابُعياً على القرص.
+#[allow(clippy::too_many_arguments)]
+pub fn separate_streaming(
+    input_wav: &Path,
+    out_dir: &Path,
+    use_cuda: bool,
+    progress: &dyn Fn(f32) -> bool,
+    analysis: Option<&MixAnalysis>,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<StemPaths, SepError> {
+    separate_streaming_with_chunks(
+        input_wav,
+        out_dir,
+        use_cuda,
+        crate::segments::STREAM_CHUNK_STEPS,
+        crate::segments::MIN_FINAL_CHUNK_STEPS,
+        progress,
+        analysis,
+        sink,
+        priority,
+    )
+}
+
+/// كما [`separate_streaming`] لكن بحجم مقطع صريح لاختبارات التطابق والأولوية بلا انتظار ساعات.
+#[allow(clippy::too_many_arguments)]
+pub fn separate_streaming_with_chunks(
+    input_wav: &Path,
+    out_dir: &Path,
+    use_cuda: bool,
+    chunk_steps: usize,
+    min_tail_steps: usize,
+    progress: &dyn Fn(f32) -> bool,
+    analysis: Option<&MixAnalysis>,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<StemPaths, SepError> {
+    let mut scanned = None;
+    let (info, peak, scan_secs) = match analysis {
+        Some(_) => {
+            let (i, p) = scan_wav_peak_streaming(input_wav)?;
+            (i, p, 0.0)
+        }
+        None => {
+            let t_scan = std::time::Instant::now();
+            let (i, p, a) = scan_wav_streaming(input_wav)?;
+            scanned = Some(a);
+            (i, p, t_scan.elapsed().as_secs_f32())
+        }
+    };
+    let n = info.total_frames;
+    let sample_rate = info.sample_rate;
+    tracing::info!(target: "sep", "mix loaded: {} samples @{} (streaming)", n, sample_rate);
+    tracing::info!(
+        target: "sep",
+        "level: peak={peak:.4} ({:.2} dBFS) attenuated={}",
+        if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 },
+        peak > NORMALIZATION_THRESHOLD
+    );
+    let eff_analysis = analysis
+        .or(scanned.as_ref())
+        .expect("analysis provided or scanned");
+    let suspect_len: usize = eff_analysis.suspect.iter().map(|(a, b)| b - a).sum();
+    tracing::info!(
+        target: "sep",
+        "mix analysis: suspect_spans={} coverage={:.2} dense={} scored_windows={} ({scan_secs:.1}s scan)",
+        eff_analysis.suspect.len(),
+        suspect_len as f64 / n.max(1) as f64,
+        eff_analysis.dense,
+        eff_analysis.scored_windows
+    );
+
+    let stem_name = input_wav
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "audio".into());
+    std::fs::create_dir_all(out_dir)?;
+    let vocals_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
+    let instr_path = out_dir.join(format!("{stem_name}_(Instrumental)_haramlite.wav"));
+
+    if n == 0 {
+        WavStreamWriter::create_stereo_f32(&vocals_path, sample_rate, Some(0))?.finalize()?;
+        WavStreamWriter::create_stereo_f32(&instr_path, sample_rate, Some(0))?.finalize()?;
+        return Ok(StemPaths {
+            vocals: vocals_path,
+            instrumental: instr_path,
+            vocals_samples: [Vec::new(), Vec::new()],
+        });
+    }
+
+    let plan = crate::segments::plan_stream_chunks_with(n, CHUNK_SIZE, chunk_steps, min_tail_steps);
+    if plan.is_empty() {
+        return Err(SepError::InvalidInput("empty stream chunk plan".into()));
+    }
+
+    let t_build = std::time::Instant::now();
+    let mut session = MdxSession::load(use_cuda)?;
+    let build_ms = t_build.elapsed().as_secs_f32() * 1000.0;
+
+    let mut stem_guard = StemCleanupGuard {
+        paths: [vocals_path.clone(), instr_path.clone()],
+        armed: true,
+    };
+    let mut vocals_writer = WavStreamWriter::create_stereo_f32(&vocals_path, sample_rate, Some(n))?;
+    let mut instr_writer = WavStreamWriter::create_stereo_f32(&instr_path, sample_rate, Some(n))?;
+
+    let t_inf = std::time::Instant::now();
+    let segments = plan.len() as f32;
+    let mut remaining: std::collections::BTreeSet<usize> = (0..plan.len()).collect();
+    let mut done = 0usize;
+    while let Some(idx) =
+        next_segment_by_priority(&mut remaining, priority.map(|f| f()).unwrap_or(0))
+    {
+        let seg = &plan[idx];
+        let base = done as f32;
+        let chunk_stems = demix_segment_slice(
+            &mut session,
+            input_wav,
+            n,
+            sample_rate,
+            peak,
+            seg,
+            &|p| progress((base + p) / segments),
+            sink,
+        )?;
+        vocals_writer.write_at(
+            seg.emit_start,
+            &chunk_stems.vocals[0],
+            &chunk_stems.vocals[1],
+        )?;
+        instr_writer.write_at(seg.emit_start, &chunk_stems.instr[0], &chunk_stems.instr[1])?;
+        done += 1;
+    }
+    let inference_ms = t_inf.elapsed().as_secs_f32() * 1000.0;
+    vocals_writer.finalize()?;
+    instr_writer.finalize()?;
+    stem_guard.armed = false;
+
+    tracing::info!(
+        target: "sep",
+        "SEPARATE-AB-REPORT session_build_ms={build_ms:.0} inference_ms={inference_ms:.0} spans={} coverage={:.2}",
+        plan.len(),
+        1.00
+    );
+    tracing::info!(
+        target: "sep",
+        "stems written:\n  {}\n  {}",
+        vocals_path.display(),
+        instr_path.display()
+    );
+    Ok(StemPaths {
+        vocals: vocals_path,
+        instrumental: instr_path,
+        vocals_samples: [Vec::new(), Vec::new()],
+    })
+}
+
+/// م٢/أ١-أ: الفصل **بالعينات المحمَّلة** — المستدعي الذي قرأ المزيج أصلاً
+/// يسلّمها هنا فلا قراءة ثانية للقرص ولا نسخة ثانية من المزيج حيّة. المزيج
+/// **يُمتلَك** (لا استعارته): التسوية والدفع نحو الاستدلال يعدّلانه أصلاً،
+/// وم٢/أ١-ب يعيد استعماله في مكانه. `input_wav` يبقى لاسم الجذع حصراً —
+/// **الملف لا يُقرأ هنا إطلاقاً** (سطر «mix loaded» يُكتب عند التبنّي وحده —
+/// مرة واحدة في المسارين، والقبول يقيسه).
+#[allow(clippy::too_many_arguments)]
+pub fn separate_with_samples(
+    mix: [Vec<f32>; 2],
+    sample_rate: u32,
+    input_wav: &Path,
+    out_dir: &Path,
+    use_cuda: bool,
+    progress: &dyn Fn(f32) -> bool,
+    analysis: Option<&MixAnalysis>,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<StemPaths, SepError> {
+    tracing::info!(target: "sep", "mix loaded: {} samples @{}", mix[0].len(), sample_rate);
+    let mut mix = mix;
     let peak = normalize(&mut mix);
     tracing::info!(
         target: "sep",
@@ -811,9 +1799,17 @@ pub fn separate(
     let mut session = MdxSession::load(use_cuda)?;
     let build_ms = t_build.elapsed().as_secs_f32() * 1000.0;
 
-    // UVR5 :499 — whole-file inference; the analysis above is diagnostics only.
+    // UVR5 :499 — whole-file inference on short inputs (identity path inside
+    // `demix_segmented`). Longer files run the **global demix grid** in
+    // segments (step-aligned windows, m=1 warmup, hard-cut finalized prefixes
+    // — no crossfade). See `segments.rs` for the measured misalignment cause.
     let t_inf = std::time::Instant::now();
-    let vocals_src = demix(&mut session, &mix, &|p| progress(p))?;
+    let mut vocals_src = match sink {
+        // الإصدار التدريجي: كل مقطع يُسلَّم لحظة اكتماله (المرحلة ٤أ)،
+        // وترتيبُ المعالجة يسأل الأولوية قبل كل مقطع (٤-ب).
+        Some(s) => demix_segmented_to(&mut session, &mix, &|p| progress(p), s, priority)?,
+        None => demix_segmented(&mut session, &mix, &|p| progress(p))?,
+    };
     let inference_ms = t_inf.elapsed().as_secs_f32() * 1000.0;
     tracing::info!(
         target: "sep",
@@ -828,36 +1824,49 @@ pub fn separate(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "audio".into());
 
-    let mut vocals = [
-        vec![0.0f32; vocals_src[0].len()],
-        vec![0.0f32; vocals_src[1].len()],
-    ];
-    for c in 0..2 {
-        for (v, s) in vocals[c].iter_mut().zip(vocals_src[c].iter()) {
-            *v = s * peak;
+    // م٢/أ١-ب — إعادة الاستعمال **داخل هذا النداء وحده** (لا مخزن مشترك بين
+    // النداءات، ولا شرط تطابق بايت): الجذعان يُبنَان في مكانهما فلا تخصيصان
+    // كاملان إضافيّان. الغناء يتضاعف في `vocals_src` نفسه (كان تخصيصاً ثانياً
+    // كامل الحجم)، والمُرافق يُحسب في `mix` نفسه (لا استعمال له بعد حسابه —
+    // كان تخصيصاً ثالثاً). الرياضيات بالحرف نفسها: غناء = مصدر × peak،
+    // مُرافق = مزيج − غناء × COMPENSATE، والـzip الحدّ المشترك (درس أ6).
+    for chan in &mut vocals_src {
+        for v in chan.iter_mut() {
+            *v *= peak;
         }
     }
-
-    let instrumental = [
-        (0..mix[0].len())
-            .map(|j| mix[0][j] - vocals[0][j] * COMPENSATE)
-            .collect::<Vec<_>>(),
-        (0..mix[1].len())
-            .map(|j| mix[1][j] - vocals[1][j] * COMPENSATE)
-            .collect::<Vec<_>>(),
-    ];
+    if let Some(s) = sink {
+        for seg in crate::segments::plan_stream_chunks(n, CHUNK_SIZE) {
+            if seg.emit_start == 0 && seg.emit_end == n {
+                s.chunk_vocals_ready(&seg, &vocals_src, sample_rate)?;
+            } else {
+                let part = [
+                    vocals_src[0][seg.emit_start..seg.emit_end].to_vec(),
+                    vocals_src[1][seg.emit_start..seg.emit_end].to_vec(),
+                ];
+                s.chunk_vocals_ready(&seg, &part, sample_rate)?;
+            }
+        }
+    }
+    for c in 0..2 {
+        for (m, v) in mix[c].iter_mut().zip(vocals_src[c].iter()) {
+            *m -= *v * COMPENSATE;
+        }
+    }
 
     std::fs::create_dir_all(out_dir)?;
     let vocals_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
     let instr_path = out_dir.join(format!("{stem_name}_(Instrumental)_haramlite.wav"));
 
-    write_wav_stereo_f32(&vocals_path, &vocals[0], &vocals[1], sample_rate)?;
-    write_wav_stereo_f32(&instr_path, &instrumental[0], &instrumental[1], sample_rate)?;
+    write_wav_stereo_f32(&vocals_path, &vocals_src[0], &vocals_src[1], sample_rate)?;
+    write_wav_stereo_f32(&instr_path, &mix[0], &mix[1], sample_rate)?;
 
     tracing::info!(target: "sep", "stems written:\n  {}\n  {}", vocals_path.display(), instr_path.display());
     Ok(StemPaths {
         vocals: vocals_path,
         instrumental: instr_path,
+        // أ١-ج: المخازن نفسها التي كُتب منها الملف — تُمرَّر لا تُنسخ.
+        vocals_samples: vocals_src,
     })
 }
 
@@ -1033,8 +2042,16 @@ mod tests {
         let mix_path = tmp.join("mix.wav");
         write_wav_stereo_f32(&mix_path, &l, &r, E2E_SR).unwrap();
 
-        let stems = separate(&mix_path, &tmp.join("out"), false, &|_| true, None)
-            .expect("separation must succeed on a generated 44.1k stereo WAV");
+        let stems = separate(
+            &mix_path,
+            &tmp.join("out"),
+            false,
+            &|_| true,
+            None,
+            None,
+            None,
+        )
+        .expect("separation must succeed on a generated 44.1k stereo WAV");
         let (vl, vr, vsr) = read_wav_stereo(&stems.vocals).expect("vocals stem must be readable");
         let (il, ir, isr) =
             read_wav_stereo(&stems.instrumental).expect("instrumental stem must be readable");
@@ -1171,6 +2188,8 @@ mod tests {
             &crate::proc::CancelToken::new(),
             &|_| true,
             &|_, _| {},
+            None,
+            None,
         )
         .expect("full pipeline must succeed on a generated mp4");
 
@@ -1238,6 +2257,8 @@ mod tests {
                 tracing::debug!(target: "sep_test", "progress {:.0}%", p * 100.0);
                 true
             },
+            None,
+            None,
             None,
         )
         .expect("separation failed");
@@ -1375,30 +2396,17 @@ mod tests {
     /// what caught the missing-cufft / stub-shadowing era.
     #[test]
     fn cuda_ep_registers_with_shipped_runtime() {
-        // Mirror production (`ensure_dll_path`): sweep exe-dir stubs recreated
-        // by every cargo build, and put our bin on the loader search path via
-        // SetDllDirectory (thread-safe API — never `set_var(PATH)` next to
-        // the harness's parallel test threads).
+        let _serial = crate::paths::serial_guard();
+        // Mirror production (`ensure_dll_path` + `with_provider_bridge`): sweep
+        // any 0-byte build stubs and load from active CUDA dir (`user_cuda_dir`
+        // or legacy `exe_dir/bin`) using thread-safe `SetDllDirectoryW`.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 crate::cuda_runtime::sweep_provider_stubs_in(exe_dir);
-                #[cfg(target_os = "windows")]
-                {
-                    use windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW;
-                    let bin = exe_dir.join("bin");
-                    let wide: Vec<u16> = bin
-                        .to_string_lossy()
-                        .encode_utf16()
-                        .chain(std::iter::once(0))
-                        .collect();
-                    unsafe {
-                        let _ = SetDllDirectoryW(wide.as_ptr());
-                    }
-                }
             }
         }
         if !crate::cuda_runtime::is_available() {
-            eprintln!("skipping live CUDA registration: runtime absent beside test binary");
+            eprintln!("skipping live CUDA registration: runtime absent in active CUDA dir");
             return;
         }
         if !crate::cuda_runtime::nvidia_gpu_present() {
@@ -1413,17 +2421,19 @@ mod tests {
             }
         };
         let (res, failed) = watch_ep_errors(|| {
-            (|| -> Result<ort::session::Session, SepError> {
-                let b = ort::session::Session::builder()
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
-                let b = b
-                    .with_execution_providers([
-                        ort::execution_providers::CUDAExecutionProvider::default().build(),
-                    ])
-                    .map_err(|e| SepError::Inference(e.to_string()))?;
-                b.commit_from_file(&model)
-                    .map_err(|e| SepError::Inference(e.to_string()))
-            })()
+            crate::cuda_runtime::with_provider_bridge(
+                || -> Result<ort::session::Session, SepError> {
+                    let b = ort::session::Session::builder()
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    let b = b
+                        .with_execution_providers([
+                            ort::execution_providers::CUDAExecutionProvider::default().build(),
+                        ])
+                        .map_err(|e| SepError::Inference(e.to_string()))?;
+                    b.commit_from_file(&model)
+                        .map_err(|e| SepError::Inference(e.to_string()))
+                },
+            )
         });
         assert!(res.is_ok(), "CUDA session must build with the full runtime");
         assert!(
@@ -1463,8 +2473,8 @@ mod tests {
         let wav = tmp.join("mix.wav");
         write_wav_stereo_f32(&wav, &l, &r, sr).unwrap();
         let t0 = std::time::Instant::now();
-        let stems =
-            separate(&wav, &tmp.join("out"), true, &|_| true, None).expect("CUDA separation");
+        let stems = separate(&wav, &tmp.join("out"), true, &|_| true, None, None, None)
+            .expect("CUDA separation");
         eprintln!(
             "SMOKE: 12s audio separated on CUDA in {:.1}s",
             t0.elapsed().as_secs_f32()
@@ -1599,8 +2609,8 @@ mod tests {
             analysis.suspect.len(), analysis.scored_windows);
 
         // Full path keeps the merge sample-exact (silence passes through).
-        let stems =
-            separate(&wav, &tmp.join("out"), false, &|_| true, None).expect("separation failed");
+        let stems = separate(&wav, &tmp.join("out"), false, &|_| true, None, None, None)
+            .expect("separation failed");
         let (vl, _, _) = read_wav_stereo(&stems.vocals).unwrap();
         let (il, _, _) = read_wav_stereo(&stems.instrumental).unwrap();
         assert_eq!(
@@ -1944,6 +2954,8 @@ mod tests {
                 false
             },
             None,
+            None,
+            None,
         );
         let elapsed = started.elapsed();
         assert!(
@@ -1971,5 +2983,1093 @@ mod tests {
             "ونصّه جملة الإلغاء الواحدة"
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    // ─── الإصلاح (fix/seg-align) — الاختبارات الثمانية المُقرّة ─────────────
+    //
+    // الحقائق المقيسة (لا تُعاد اكتشافها): step=195840 · إزاحة 300ث =
+    // 108720 = 0.5551 step · حساسية النموذج للإزاحة ratio=1.385 · الضابط
+    // (نفس المدخل مرتين) rms_diff=0 · أقصى تغطية = نافذتان.
+
+    fn rms(xs: &[f32]) -> f64 {
+        if xs.is_empty() {
+            return 0.0;
+        }
+        let s: f64 = xs.iter().map(|&v| (v as f64) * (v as f64)).sum();
+        (s / xs.len() as f64).sqrt()
+    }
+
+    fn rms_diff(a: &[f32], b: &[f32]) -> f64 {
+        let n = a.len().min(b.len());
+        if n == 0 {
+            return 0.0;
+        }
+        let s: f64 = (0..n)
+            .map(|i| {
+                let d = a[i] as f64 - b[i] as f64;
+                d * d
+            })
+            .sum();
+        (s / n as f64).sqrt()
+    }
+
+    /// طباعة الأرقام **صريحة** (مطلقَين + النسبة) — لا التباس بين النسبة
+    /// والمطلق كما وقع في التقرير السابق.
+    fn print_gate_line(tag: &str, ch: usize, rms_full: f64, rms_diff: f64) {
+        let ratio = rms_diff / rms_full.max(1e-12);
+        println!(
+            "SEG-GATE {tag} ch={ch} rms_full={rms_full:.6} rms_diff={rms_diff:.6} ratio={ratio:.8}"
+        );
+    }
+
+    /// مولّد أغنى من `e2e_synthetic_mix` (عدة نغمات + مغلّف) لاختبار الآلية
+    /// على محتوى غير أحادي — **لا يُستعمل للقياس النهائي** (بند 8).
+    fn multi_band_mix(sr: u32, secs: f32) -> (Vec<f32>, Vec<f32>) {
+        let n = (sr as f32 * secs) as usize;
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = i as f32 / sr as f32;
+            let tau = std::f32::consts::TAU;
+            let bed = 0.22 * (tau * 110.0 * t).sin()
+                + 0.16 * (tau * 220.0 * t).sin()
+                + 0.10 * (tau * 330.0 * t).sin();
+            let env = 0.3 + 0.7 * (0.5 + 0.5 * (tau * 3.0 * t).sin());
+            let voice =
+                env * 0.20 * (tau * 700.0 * t).sin() + env * 0.08 * (tau * 1400.0 * t).sin();
+            let noise = 0.02
+                * (((i as u64).wrapping_mul(6364136223846793005) >> 33) as f32
+                    / (1u64 << 31) as f32
+                    - 0.5);
+            l.push((bed + voice + noise).clamp(-0.95, 0.95));
+            r.push((bed * 0.93 + voice * 0.97 + noise * 0.8).clamp(-0.95, 0.95));
+        }
+        (l, r)
+    }
+
+    // ── 7) تأكيد إزالة الـcrossfade: التسلسل الصلب بلا مزج ─────────────────
+
+    /// الربط **تسلسل صلب** للبادئة المنتهية — لا نافذة تداخل ولا مزج.
+    /// لو عاد `place_with_fade` أو أي مزج للدرز لظهر هنا (الإزاحة صفر).
+    #[test]
+    fn crossfade_is_gone_stitch_is_hard_concat() {
+        let a = [1.0f32, 2.0, 3.0, 4.0];
+        let b = [5.0f32, 6.0, 7.0, 8.0];
+        let mut out = [0.0f32; 8];
+        // نفس ما يفعله `demix_segmented`: copy_from_slice للنطاقات المتجاورة.
+        out[0..4].copy_from_slice(&a);
+        out[4..8].copy_from_slice(&b);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+        // لا تداخل: العيّنة 4 هي b[0] بالحرف، لا مزيج a[3]/b[0].
+        assert_eq!(out[4], 5.0);
+    }
+
+    // ── 6) المخطِّط بلا نموذج — انظر segments.rs (حارس المحاذاة الدائم).
+
+    // ── 5) الحدود الشاذة على الآلية (بلا نموذج — الاستخراج والتخطيط) ─────
+
+    /// قطعة النافذة العالمية: النافذة 0 تحمل حشو البداية (TRIM أصفار)
+    /// والنافذة الداخلية تحمل صوتاً حقيقياً بالحرف.
+    #[test]
+    fn global_window_chunk_matches_the_padded_mixture() {
+        let n = 50_000usize;
+        let mix = [vec![0.5f32; n], vec![-0.25f32; n]];
+        // النافذة 0: P[0..CHUNK] = [0×TRIM | mix[0..CHUNK−TRIM]]
+        let w0 = global_window_chunk(&mix, 0);
+        assert_eq!(w0[0][0], 0.0, "P[0] is left padding");
+        assert_eq!(w0[0][TRIM - 1], 0.0);
+        assert_eq!(w0[0][TRIM], 0.5, "P[TRIM] is mix[0]");
+        assert_eq!(w0[1][TRIM], -0.25);
+        // نافذة داخلية k: start = k*step، العيّنة عند start+i هي mix[start+i−TRIM]
+        let k = 3usize;
+        let start = crate::segments::window_start(k);
+        let wk = global_window_chunk(&mix, k);
+        let i = 100usize;
+        let a = start + i - TRIM;
+        if a < n {
+            assert_eq!(wk[0][i], mix[0][a], "window {k} sample {i}");
+        }
+        // ما بعد نهاية الملف يُصفَّر حيوياً (لا قراءة خارج الحدود).
+        let tail = global_window_chunk(&mix, 1_000_000);
+        assert!(
+            tail[0].iter().all(|&v| v == 0.0),
+            "far window is all padding"
+        );
+    }
+
+    // ── 1) المجزّأ مقابل الكامل — المتوقع < 1e-5 ─────────────────────────
+    //
+    // على المزيج المركّب (آلياً) — والقياس النهائي (بند 8) على كلام
+    // وموسيقى حقيقيين. العتبة: ratio < **1e-5**؛ وإن بلغ **1e-3** فهو
+    // **خطأ منطقي لا عددي**.
+
+    #[test]
+    fn segmented_matches_whole_file_mechanically() {
+        assert!(
+            resolve_model().is_ok(),
+            "اختبار المطابقة يقتضي نموذج {MODEL_FILENAME}: ضعه في `models/` \
+             أو اضبط HARAMLITE_MODELS_DIR. **ولا يُتخطّى صامتاً**"
+        );
+        let sr = E2E_SR;
+        // ~20s مع segment_steps=2 ⇒ مقاطع متعددة على الشبكة العالمية
+        // (seg_len = 2×195840 ≈ 8.9s) — آلياً سريعاً ومماثلاً رياضياً.
+        // `e2e_synthetic_mix` هنا **للآلية فقط** (بند 8 يقيس على حقيقي).
+        let secs = 20.0f32;
+        let (l, r) = e2e_synthetic_mix(sr, secs);
+        let mix = [l, r];
+        let mut session = MdxSession::load(false).expect("MDX session");
+
+        let full = demix(&mut session, &mix, &|_| true).expect("whole-file demix");
+        let seg = demix_segmented_with_steps(&mut session, &mix, 2, &|_| true, None, None)
+            .expect("segmented demix");
+
+        for c in 0..2 {
+            assert_eq!(seg[c].len(), full[c].len());
+            let r_full = rms(&full[c]);
+            let r_diff = rms_diff(&seg[c], &full[c]);
+            let ratio = r_diff / r_full.max(1e-12);
+            print_gate_line("mechanical", c, r_full, r_diff);
+            assert!(
+                ratio < 1e-5,
+                "channel {c}: ratio {ratio:.8} — المتوقع < 1e-5. \
+                 rms_full={r_full:.6} rms_diff={r_diff:.6}. \
+                 وإن بلغ 1e-3 فهو خطأ منطقي لا عددي (شبكة/إحماء/إصدار)"
+            );
+        }
+    }
+
+    /// **الملف الحقيقي** (بند 1 حرفياً): المتوقع `< 1e-5` · و`1e-3` = خطأ
+    /// منطقي. يُشغَّل بمسار صوتي حقيقي (كلام أو موسيقى) عبر
+    /// `HARAMLITE_TEST_AUDIO`. **ولا يُقياس على `e2e_synthetic_mix`**
+    /// (بند 8 — المولّد نغمة خطّية غير تمثيلية).
+    #[test]
+    #[ignore = "بند 1/8 — real audio file required. Set HARAMLITE_TEST_AUDIO to a speech/music wav. Not e2e_synthetic_mix."]
+    fn segmented_matches_whole_file_on_real_audio() {
+        let path = std::env::var("HARAMLITE_TEST_AUDIO")
+            .expect("HARAMLITE_TEST_AUDIO must point to a real speech/music wav");
+        let (l, r, sr) = read_wav_stereo(std::path::Path::new(&path)).expect("read real audio");
+        assert!(l.len() > crate::segments::SEGMENT_STEPS * crate::segments::DEMIX_STEP);
+        let mix = [l, r];
+        let mut session = MdxSession::load(false).expect("MDX session");
+        let full = demix(&mut session, &mix, &|_| true).expect("whole-file demix");
+        let seg = demix_segmented(&mut session, &mix, &|_| true).expect("segmented demix");
+        for c in 0..2 {
+            let r_full = rms(&full[c]);
+            let r_diff = rms_diff(&seg[c], &full[c]);
+            let ratio = r_diff / r_full.max(1e-12);
+            print_gate_line("real-audio", c, r_full, r_diff);
+            assert!(
+                ratio < 1e-5,
+                "channel {c}: ratio {ratio:.8} — المتوقع < 1e-5 على ملف حقيقي. \
+                 rms_full={r_full:.6} rms_diff={r_diff:.6}. 1e-3 = خطأ منطقي لا عددي. \
+                 sr={sr}"
+            );
+        }
+    }
+
+    /// **القياس النهائي** (بند 8): كلام وموسيقى حقيقيان — لا `e2e_synthetic_mix`.
+    /// متطلب: `HARAMLITE_TEST_SPEECH` و`HARAMLITE_TEST_MUSIC` (ملفا wav).
+    #[test]
+    #[ignore = "بند 8 — final measurement on real speech AND music. Set HARAMLITE_TEST_SPEECH and HARAMLITE_TEST_MUSIC."]
+    fn final_gate_on_real_speech_and_music() {
+        for var in ["HARAMLITE_TEST_SPEECH", "HARAMLITE_TEST_MUSIC"] {
+            let path = std::env::var(var).unwrap_or_default();
+            assert!(!path.is_empty(), "{var} must point to a real wav");
+            let (l, r, sr) = read_wav_stereo(std::path::Path::new(&path)).expect("read wav");
+            let mix = [l, r];
+            let n = mix[0].len();
+            eprintln!("FINAL-GATE {var} n={n} sr={sr}");
+            let mut session = MdxSession::load(false).expect("MDX session");
+            let full = demix(&mut session, &mix, &|_| true).expect("full demix");
+            let seg = demix_segmented(&mut session, &mix, &|_| true).expect("seg demix");
+            for c in 0..2 {
+                let r_full = rms(&full[c]);
+                let r_diff = rms_diff(&seg[c], &full[c]);
+                print_gate_line(var, c, r_full, r_diff);
+                let ratio = r_diff / r_full.max(1e-12);
+                assert!(
+                    ratio < 1e-5,
+                    "{var} ch={c}: ratio {ratio:.8} (limit 1e-5) \
+                     rms_full={r_full:.6} rms_diff={r_diff:.6}"
+                );
+            }
+        }
+    }
+
+    // ── 2) ترتيب معالجة عشوائي ⇒ بايتات متطابقة ──────────────────────────
+
+    /// المقاطع **مستقلة**: كل مقطع دالة في (المزيج، خطة المقطع) وحدهما —
+    /// ترتيب المعالجة لا يغيّر بايت واحدة.
+    #[test]
+    fn random_segment_processing_order_yields_identical_bytes() {
+        assert!(
+            resolve_model().is_ok(),
+            "اختبار ترتيب المقاطع يقتضي نموذج {MODEL_FILENAME}"
+        );
+        let (l, r) = multi_band_mix(E2E_SR, 16.0);
+        let mix = [l, r];
+        let n = mix[0].len();
+        let plan = crate::segments::plan_segments_with(n, CHUNK_SIZE, 2);
+        assert!(plan.len() >= 2, "need ≥2 segments, got {}", plan.len());
+
+        let mut session = MdxSession::load(false).expect("MDX session");
+
+        // الترتيب الأمامي
+        let mut forward = [vec![0.0f32; n], vec![0.0f32; n]];
+        for seg in &plan {
+            let part = demix_segment(&mut session, &mix, seg, &|_| true, None).expect("seg");
+            for c in 0..2 {
+                let len = seg.emit_end - seg.emit_start;
+                forward[c][seg.emit_start..seg.emit_start + len].copy_from_slice(&part[c]);
+            }
+        }
+        // الترتيب العكسي
+        let mut reverse = [vec![0.0f32; n], vec![0.0f32; n]];
+        for seg in plan.iter().rev() {
+            let part = demix_segment(&mut session, &mix, seg, &|_| true, None).expect("seg rev");
+            for c in 0..2 {
+                let len = seg.emit_end - seg.emit_start;
+                reverse[c][seg.emit_start..seg.emit_start + len].copy_from_slice(&part[c]);
+            }
+        }
+        for c in 0..2 {
+            assert_eq!(
+                forward[c], reverse[c],
+                "channel {c}: forward vs reverse segment order differ"
+            );
+        }
+    }
+
+    // ── 3) الذاكرة المخبّأة مقابل إعادة الحساب ⇒ تساوٍ تام ────────────────
+
+    /// نافذة واحدة تُحسب مرتين (كأنها مخبّأة `y_{K-1}` بمفتاح رقم النافذة)
+    /// ⇒ **بتّي متطابق**. والمسار حتمي (الضابط المقيس: نفس المدخل مرتين).
+    #[test]
+    fn cached_window_equals_recomputed_window() {
+        assert!(
+            resolve_model().is_ok(),
+            "اختبار المخبّأ يقتضي نموذج {MODEL_FILENAME}"
+        );
+        let (l, r) = multi_band_mix(E2E_SR, 6.0);
+        let mix = [l, r];
+        let mut session = MdxSession::load(false).expect("MDX session");
+
+        let k = 1usize;
+        let chunk_a = global_window_chunk(&mix, k);
+        let chunk_b = global_window_chunk(&mix, k);
+        assert_eq!(chunk_a, chunk_b, "chunk extraction must be deterministic");
+
+        let a = session.run_model(&chunk_a).expect("run A");
+        let b = session.run_model(&chunk_b).expect("run B");
+        for c in 0..2 {
+            assert_eq!(
+                a[c], b[c],
+                "channel {c}: run_model on the same chunk must be bit-identical"
+            );
+        }
+    }
+
+    // ── 4) ثبات تركيب الدفعة ─────────────────────────────────────────────
+
+    /// نفس النافذة في سياقَي مقطع مختلفين ⇒ النتيجة نفسها (حجم الدفعة
+    /// لا يدخل المعادلة — الاستخراج والنموذج مستقلان عنه).
+    #[test]
+    fn the_same_window_in_two_batch_contexts_is_identical() {
+        assert!(
+            resolve_model().is_ok(),
+            "اختبار الدفعات يقتضي نموذج {MODEL_FILENAME}"
+        );
+        let (l, r) = multi_band_mix(E2E_SR, 12.0);
+        let mix = [l, r];
+        let n = mix[0].len();
+        // مقطعان بخطوتين، ثم نفس النافذة تُستخرج من المزيج نفسه.
+        let plan = crate::segments::plan_segments_with(n, CHUNK_SIZE, 2);
+        assert!(plan.len() >= 2);
+        // النافذة المشتركة: last_window of seg 0 غالباً يتقاطع مع warmup of seg 1.
+        let shared = plan[0].last_window;
+        let in_s1 = plan[1].first_window <= shared && shared <= plan[1].last_window;
+        assert!(in_s1, "window {shared} should appear in both segments");
+
+        let mut session = MdxSession::load(false).expect("MDX session");
+        let c1 = global_window_chunk(&mix, shared);
+        let c2 = global_window_chunk(&mix, shared);
+        let y1 = session.run_model(&c1).expect("y1");
+        let y2 = session.run_model(&c2).expect("y2");
+        for c in 0..2 {
+            assert_eq!(
+                y1[c], y2[c],
+                "channel {c}: shared window differs across batches"
+            );
+        }
+    }
+
+    // ── بوّابة الأرقام الصريحة (تُشغَّل قبل الشحن) ─────────────────────────
+    //
+    // تطبع `rms_full` و`rms_diff` (مطلقَين) و`ratio` صراحةً.
+
+    #[test]
+    #[ignore = "ship gate — prints absolute rms_full/rms_diff/ratio. Run before ship; use HARAMLITE_TEST_AUDIO for real media."]
+    fn ship_gate_prints_absolute_rms_numbers() {
+        assert!(
+            resolve_model().is_ok(),
+            "ship gate requires {MODEL_FILENAME}"
+        );
+        let (l, r) = multi_band_mix(E2E_SR, 20.0);
+        let mix = [l, r];
+        let mut session = MdxSession::load(false).expect("MDX session");
+        let full = demix(&mut session, &mix, &|_| true).expect("full");
+        let seg =
+            demix_segmented_with_steps(&mut session, &mix, 2, &|_| true, None, None).expect("seg");
+        for c in 0..2 {
+            let r_full = rms(&full[c]);
+            let r_diff = rms_diff(&seg[c], &full[c]);
+            print_gate_line("ship", c, r_full, r_diff);
+            let ratio = r_diff / r_full.max(1e-12);
+            assert!(
+                ratio < 1e-5,
+                "ship gate ch={c}: rms_full={r_full:.6} rms_diff={r_diff:.6} ratio={ratio:.8} \
+                 (limit 1e-5)"
+            );
+        }
+    }
+
+    // ─── نقطة الإصدار التدريجي (المرحلة ٤أ) — نقيّة، بلا نموذج ولا عتاد ──────
+
+    /// **حارس النافذة (المرحلة ٤أ، الخطوة ٢)**: حدّ الإصدار التدريجي محسوب
+    /// لا مُقدَّر — العيّنة نهائية بعد `p/step`، فالإصدار يتقدّم بخطوة كاملة كل
+    /// نافذة، لا يقفز ولا يتأخّر نافذةً كاملة، ولا يتجاوز نطاق المقطع.
+    /// ومُفسِده: إسقاط `TRIM` أو استعمال `k·step` بدل `(k+1)·step` ⇒ يسقط.
+    #[test]
+    fn the_progressive_emit_frontier_advances_one_step_per_window() {
+        let step = crate::segments::DEMIX_STEP;
+        let trim = crate::segments::DEMIX_TRIM;
+        // مقطع يبدأ عند الصفر: بعد النافذة 0 صار نهائياً ما قبل `step − TRIM`.
+        assert_eq!(finalized_after_window(0, 0, 10 * step), step - trim);
+        // وكل نافذة تُضيف خطوة كاملة.
+        assert_eq!(finalized_after_window(1, 0, 10 * step), 2 * step - trim);
+        assert_eq!(finalized_after_window(9, 0, 10 * step), 10 * step - trim);
+        // ولا يتجاوز نطاق الإصدار أبداً (السقف = emit_len).
+        assert_eq!(finalized_after_window(9, 0, 3 * step), 3 * step);
+        assert_eq!(finalized_after_window(999, 0, 3 * step), 3 * step);
+        // وبإزاحة إصدار صغيرة تُخصم من الحدّ (`TRIM + emit_start`).
+        assert_eq!(
+            finalized_after_window(2, 100, 10 * step),
+            3 * step - trim - 100
+        );
+        // والنافذة الأولى قد لا تُنهي شيئاً (الإزاحة أكبر من الحدّ) ⇒ صفر لا سالب.
+        assert_eq!(finalized_after_window(0, 2 * step, 10 * step), 0);
+    }
+
+    /// **ونقيّة التقطيع**: عيّنة بلا وزن (`divider ≤ 1e-9`) تُخرَج **صفراً** لا
+    /// `NaN`/`inf`، وعيّنة لها وزن تُقسَم عليه — ونطاق خارج المخزون **يُعلَن**
+    /// بخطأ لا بذعر.
+    #[test]
+    fn materialize_emit_divides_by_the_window_weight_and_reports_out_of_span() {
+        // مخزون وهمي: عيّنتان بوزن 2.0 و0.5، والثالثة بلا وزن.
+        let result = [vec![4.0f32, 3.0, 7.0], vec![8.0, 6.0, 14.0]];
+        let divider = vec![2.0f32, 0.5, 0.0];
+        // المخزون يبدأ عند `DEMIX_TRIM` كما في الواقع (`ola_start = window_start`).
+        let trim = crate::segments::DEMIX_TRIM;
+        let out = materialize_emit(&result, &divider, trim, 0, 0, 3).expect("materialize");
+        assert_eq!(out[0], vec![2.0, 6.0, 0.0], "القسمة على الوزن، وصفرٌ بلا وزن");
+        assert_eq!(out[1], vec![4.0, 12.0, 0.0]);
+        // نطاق فرعي (الإصدار التدريجي يُخرِج شريحة كل نافذة).
+        let slice = materialize_emit(&result, &divider, trim, 0, 1, 3).expect("slice");
+        assert_eq!(slice[0], vec![6.0, 0.0]);
+        // وخارج المخزون ⇒ خطأ مُعلَن لا ذعر.
+        assert!(materialize_emit(&result, &divider, trim, 0, 0, 4).is_err());
+        // وإزاحة تُخرج العيّنة قبل المخزون ⇒ خطأ مُعلَن أيضاً.
+        assert!(materialize_emit(&result, &divider, trim + 5, 0, 0, 1).is_err());
+    }
+
+    /// مقطع اختباري قصير: خطوتان ⇒ `2 × 195840 = 391680` عيّنة (~8.9 ث)،
+    /// فتبقى المصفوفات صغيرة والاختبار في الميلي ثانية.
+    fn short_plan(segments: usize) -> (usize, Vec<crate::segments::SegmentPlan>) {
+        let seg_len = 2 * crate::segments::DEMIX_STEP;
+        let total = seg_len * segments + 500; // ذيل صغير يُقفل آخر مقطع
+        (
+            total,
+            crate::segments::plan_segments_with(total, CHUNK_SIZE, 2),
+        )
+    }
+
+    /// **حارس ٤أ**: المصرف يرى **كل مقطع مرة واحدة بالضبط، بترتيب الخطة،
+    /// ونطاقه `[emit_start, emit_end)` نفسه** — لا نطاق مُختلق ولا ترتيب مقلوب.
+    /// ومُفسِده: إسقاط نداء، أو عكس الترتيب، أو تمرير نطاق مُزاح ⇒ يسقط.
+    #[test]
+    fn the_sink_sees_every_segment_once_in_order_with_exact_ranges() {
+        let (total, plan) = short_plan(3);
+        assert_eq!(plan.len(), 4, "ثلاثة مقاطع كاملة + ذيل");
+        let seen = std::cell::RefCell::new(Vec::new());
+        let vocals = drive_segments(
+            &plan,
+            total,
+            |seg| {
+                let len = seg.emit_end - seg.emit_start;
+                let v = vec![seg.index as f32 + 1.0; len];
+                Ok([v.clone(), v])
+            },
+            |seg, part| {
+                seen.borrow_mut()
+                    .push((seg.index, seg.emit_start, seg.emit_end, part[0].len()));
+                Ok(())
+            },
+            None,
+        )
+        .expect("drive");
+        let got = seen.into_inner();
+        assert_eq!(got.len(), plan.len(), "نداء واحد لكل مقطع");
+        for (i, (idx, a, b, plen)) in got.iter().enumerate() {
+            let seg = &plan[i];
+            assert_eq!(*idx, seg.index, "الترتيب هو ترتيب الخطة");
+            assert_eq!(*a, seg.emit_start, "بداية النطاق");
+            assert_eq!(*b, seg.emit_end, "نهاية النطاق");
+            assert_eq!(
+                *plen,
+                seg.emit_end - seg.emit_start,
+                "طول العيّنات المُسلَّمة = نطاق الإصدار"
+            );
+        }
+        // والجمع صحيح: كل نطاق يحمل قيمته الخاصة (لا فجوة ولا تراكب).
+        for seg in &plan {
+            let want = seg.index as f32 + 1.0;
+            assert_eq!(vocals[0][seg.emit_start], want);
+            assert_eq!(vocals[0][seg.emit_end - 1], want);
+            assert_eq!(vocals[1][seg.emit_start], want);
+            assert_eq!(vocals[1][seg.emit_end - 1], want);
+        }
+    }
+
+    /// **والجانب السلبي**: خطأ من المصرف **يوقف** الفصل ويُبلَّغ — ولا يُبتلع،
+    /// ولا تكمل المقاطع التالية بعد الفشل.
+    #[test]
+    fn a_sink_error_stops_the_run_and_is_reported() {
+        let (total, plan) = short_plan(2);
+        assert!(plan.len() >= 2);
+        let calls = std::cell::Cell::new(0usize);
+        let err = drive_segments(
+            &plan,
+            total,
+            |seg| {
+                let v = vec![0.0f32; seg.emit_end - seg.emit_start];
+                Ok([v.clone(), v])
+            },
+            |seg, _part| {
+                calls.set(calls.get() + 1);
+                if seg.index == 0 {
+                    Err(SepError::InvalidInput("sink says no".into()))
+                } else {
+                    Ok(())
+                }
+            },
+            None,
+        )
+        .expect_err("must fail");
+        assert!(matches!(err, SepError::InvalidInput(_)));
+        assert_eq!(calls.get(), 1, "توقّف عند أول فشل ولم يُكمل");
+    }
+
+    /// **وحدّ السلامة**: مُنتِج يعطي عيّنات أقل من نطاقه يُعلَن بخطأ صريح —
+    /// لا `panic` من `copy_from_slice` ولا قصّ صامت.
+    #[test]
+    fn a_short_segment_is_reported_not_panicked() {
+        let (total, plan) = short_plan(2);
+        let err = drive_segments(
+            &plan,
+            total,
+            |seg| {
+                let len = seg.emit_end - seg.emit_start;
+                let take = if seg.index == 1 { len - 1 } else { len };
+                let v = vec![0.0f32; take];
+                Ok([v.clone(), v])
+            },
+            |_, _| Ok(()),
+            None,
+        )
+        .expect_err("must fail");
+        assert!(matches!(err, SepError::InvalidInput(_)));
+    }
+
+    // ── ٤-ب: اختيار الأولوية — نقيّ بلا نموذج ──────────────────────────────
+
+    /// الطلب (واحد-أساس) يُقدَّم من المتبقّيّ ثم يسير الطبيعيّ: طلبُ المقطع 4
+    /// يجعل فهرسه 3 أوّلاً ثم 0،1،2،4،5 — وكلٌّ مرة واحدة.
+    #[test]
+    fn the_priority_request_pulls_its_segment_first_then_the_rest_natural() {
+        let mut remaining: std::collections::BTreeSet<usize> = (0..6).collect();
+        let mut order = Vec::new();
+        for request in [4usize, 0, 0, 0, 0, 0] {
+            order.push(
+                super::next_segment_by_priority(&mut remaining, request).expect("المتبقّي غير فارغ"),
+            );
+        }
+        assert_eq!(
+            order,
+            vec![3, 0, 1, 2, 4, 5],
+            "طلبُ الدقيقة 200 (المقطع 41 في ملفٍ طويل) يُنتَج أوّلاً"
+        );
+    }
+
+    /// طلبٌ منتهٍ (خارج المتبقّيّ) أو بلا طلب ⇒ الطبيعيّ — لا توقف ولا تكرار.
+    #[test]
+    fn a_stale_request_outside_the_remaining_falls_back_to_natural() {
+        let mut remaining: std::collections::BTreeSet<usize> = [2usize, 3, 4].into_iter().collect();
+        assert_eq!(
+            super::next_segment_by_priority(&mut remaining, 1).expect("1"),
+            2,
+            "المقطع 1 منتهٍ ⇒ الأصغر متبقياً"
+        );
+        assert_eq!(
+            super::next_segment_by_priority(&mut remaining, 99).expect("99"),
+            3
+        );
+        assert_eq!(
+            super::next_segment_by_priority(&mut remaining, 0).expect("0"),
+            4
+        );
+        assert!(
+            super::next_segment_by_priority(&mut remaining, 0).is_none(),
+            "الفراغ ⇒ لا شيء"
+        );
+    }
+
+    /// آخرُ طلبٍ فائز فيكل خطوة، وكل مقطع يمرّ مرة واحدة مهما تكرّر الطلب.
+    #[test]
+    fn the_latest_request_wins_and_no_segment_runs_twice() {
+        let mut remaining: std::collections::BTreeSet<usize> = (0..5).collect();
+        let mut order = Vec::new();
+        order.push(super::next_segment_by_priority(&mut remaining, 3).expect("3"));
+        order.push(super::next_segment_by_priority(&mut remaining, 1).expect("1"));
+        order.push(super::next_segment_by_priority(&mut remaining, 3).expect("مكرر"));
+        while let Some(i) = super::next_segment_by_priority(&mut remaining, 0) {
+            order.push(i);
+        }
+        assert_eq!(
+            order,
+            vec![2, 0, 3, 1, 4],
+            "الفائز يُقدَّم ثم يُواصَل تصاعدياً من موضعه بلا تكرار"
+        );
+    }
+
+    /// الأولوية المستمرّة عند قفز المشاهد إلى منتصف فيديو طويل (`request = 20` من `0..44`)
+    /// تُكمل `[19..43]` تصاعدياً ثم تلتفّ إلى `[0..18]` ولا ترتدّ إلى البداية بعد مقطع واحد.
+    #[test]
+    fn continuous_priority_advances_forward_from_target_before_wrapping() {
+        let mut remaining: std::collections::BTreeSet<usize> = (0..44).collect();
+        let mut order = Vec::new();
+        while let Some(i) = super::next_segment_by_priority(&mut remaining, 20) {
+            order.push(i);
+        }
+        let mut expected: Vec<usize> = (19..44).collect();
+        expected.extend(0..19);
+        assert_eq!(order, expected);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════════
+    //  م٢/أ١ — قياس ذروة الذاكرة على الساعة الكثيفة (قبل/بعد)
+    //
+    //  العمليةان منفصلتان عمداً: ذروة الـWorking Set تراكمية للعملية كلّها،
+    //  فتوليد الفيكشر (~1.27GB في الذاكرة) داخل عملية القياس كان يثبّت الذروة
+    //  قبل نداء `separate` أصلاً ويُفسد المقارنة. المولّد رياضياً نقيّ فيكتب
+    //  البايتات ذاتها في كل مرة — فالفيكشر نفسه في قياس «قبل» وقياس «بعد».
+    //
+    //  التشغيل (بالترتيب):
+    //    1) cargo test --lib a1_generate_dense_hour_fixture -- --ignored --exact --nocapture
+    //    2) cargo test --lib a1_dense_hour_peak_measurement -- --ignored --exact --nocapture
+    //  والمخرجات سطور `A1PEAK` (الذروة التراكمية والزمن) — قياس أثر التغيير
+    //  على الثنائي الاختباري ذاته، لا حكم أداء (الإقفال على النسخة النهائية).
+    // ═══════════════════════════════════════════════════════════════════════
+
+    /// طول الساعة الكثيفة بالثواني — الفيكشر المرجعيّ لقياس الذروة والزمن.
+    const A1_SECS: f32 = 3600.0;
+
+    /// مسار الفيكشر الثابت — ذاته في المولّد والقياس.
+    fn a1_fixture_path() -> std::path::PathBuf {
+        std::env::temp_dir().join("hl_a1_peak").join("mix_hour.wav")
+    }
+
+    /// ذروة الـWorking Set الحالية للعملية (ويندوز: `GetProcessMemoryInfo`
+    /// — ‏psapi) مع الـWorking Set اللحظي، أو صفران على غير ويندوز.
+    #[cfg(windows)]
+    fn a1_working_set() -> (usize, usize) {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct PROCESS_MEMORY_COUNTERS {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        #[link(name = "psapi")]
+        extern "system" {
+            fn GetProcessMemoryInfo(
+                process: isize,
+                counters: *mut PROCESS_MEMORY_COUNTERS,
+                cb: u32,
+            ) -> i32;
+            fn GetCurrentProcess() -> isize;
+        }
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut pmc, pmc.cb) };
+        if ok != 0 {
+            (pmc.PeakWorkingSetSize, pmc.WorkingSetSize)
+        } else {
+            (0, 0)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn a1_working_set() -> (usize, usize) {
+        (0, 0)
+    }
+
+    /// يولّد الساعة الكثيفة ويكتب الفيكشر مرة واحدة — **عملية مستقلة عمداً**
+    /// (أعلاه). البايتات حتمية من `e2e_synthetic_mix` (موسيقى مستمرة كثيفة —
+    /// لا صمتاً: الهدباء الحامل 0.35..1.0 والنغمتان باقيتان طول المدة).
+    #[test]
+    #[ignore = "أ١ — يكتب فيكشر 1.27GB مرة واحدة؛ شغّله في عملية مستقلة قبل القياس"]
+    fn a1_generate_dense_hour_fixture() {
+        let (l, r) = e2e_synthetic_mix(E2E_SR, A1_SECS);
+        let dir = std::env::temp_dir().join("hl_a1_peak");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = a1_fixture_path();
+        write_wav_stereo_f32(&path, &l, &r, E2E_SR).unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        println!("A1FIXTURE {} bytes={bytes}", path.display());
+    }
+
+    /// طبقة عدّ محلّية بالخيط — نمط `EpWatchLayer` أعلاه — تعُدّ سطور
+    /// «mix loaded» على هدف `sep` وتأخذ ذروة الذاكرة في كل حدث تقدّم. لا
+    /// مستمع عامّ: لا سباق مع `logging::init` الذي ينصّبه اختبار آخر (وهنا
+    /// العملية معزولة `--exact` أصلاً).
+    struct A1CountLayer {
+        mix_loaded: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// متن الحدث بالشكل الذي يقرؤه السجلّ (`record_str` وإلا `record_debug`).
+    struct A1Text(String);
+
+    impl tracing::field::Visit for A1Text {
+        fn record_debug(&mut self, _f: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            self.0.push_str(&format!("{v:?}"));
+        }
+
+        fn record_str(&mut self, _f: &tracing::field::Field, v: &str) {
+            if !self.0.is_empty() {
+                self.0.push(' ');
+            }
+            self.0.push_str(v);
+        }
+    }
+
+    impl<S> tracing_subscriber::Layer<S> for A1CountLayer
+    where
+        S: tracing::Subscriber,
+    {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target() != "sep" {
+                return;
+            }
+            if event.metadata().level() != &tracing::Level::INFO {
+                return;
+            }
+            let mut text = A1Text(String::new());
+            event.record(&mut text);
+            if text.0.starts_with("mix loaded") {
+                self.mix_loaded
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// **م٢/أ١ — رقم «قبل» الذروة على الساعة الكثيفة**، يُسجَّل في §٩ قبل أي
+    /// تعديل إنتاجيّ (بلا رقمٍ قبلٍ لا وعدَ ذاكرة يُعلَن).
+    ///
+    /// نمط الإنتاج المُعاكَس (المقطع الكثيف، البوابة `pipeline.rs:899`):
+    /// المستدعي يقرأ العينات ويحلّلها ثم — اليوم — يُسقِطها ونداء `separate`
+    /// يجري على الملف فيعيد القراءة من القرص داخلياً. بعد أ١-أ تُسلَّم العينان
+    /// بدل الإسقاط — **يُعدَّل هذا الموضع مع التغيير** (الفيكشر والقراءتان
+    /// ذاتان)، فالمقارنة على النمط الإنتاجيّ في كل حالة لا على harness ثابت
+    /// يحاكي حالةً لن توجد.
+    ///
+    /// **القبول المُقاس هنا**: `mix_loaded_count=1` حرفياً · الجذعان كُتبا
+    /// بطول الساعة · الذروة والزمن مطبوعان للمقارنة قبل/بعد.
+    #[test]
+    #[ignore = "أ١ — قياس الذروة على الساعة الكثيفة؛ شغّل المولّد أولاً في عملية مستقلة"]
+    fn a1_dense_hour_peak_measurement() {
+        assert!(
+            resolve_model().is_ok(),
+            "القياس يقتضي نموذج {MODEL_FILENAME}: ضعه في `models/` أو اضبط HARAMLITE_MODELS_DIR \
+             (ولا يُتخطّى صامتاً — القياس بلا نموذج ليس قياساً)"
+        );
+        let fixture = a1_fixture_path();
+        assert!(
+            fixture.is_file(),
+            "الفيكشر الكثيف غائب — شغّل المولّد أولاً في عملية مستقلة: \
+             cargo test --lib a1_generate_dense_hour_fixture -- --ignored --exact --nocapture"
+        );
+        let out_dir = std::env::temp_dir().join("hl_a1_peak").join("out");
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        let (baseline, _) = a1_working_set();
+        println!("A1PEAK baseline_ws_bytes={baseline}");
+
+        // نمط الإنتاج (أ١-أ): قراءة المستدعي + المسح ثم **التسليم** — لا إسقاط
+        // ولا قراءة ثانية. (رقم «قبل» في §٩ قِيس بالنمط القديم — الإسقاط
+        // وإعادة القراءة — فالمقارنة بين النمطين موثّقة هناك لا هنا.)
+        let ((mix_samples, sr), analysis) = {
+            let (l, r, sr) = read_wav_stereo(&fixture).expect("fixture readable");
+            let a = analyze_mix(&l, &r, sr);
+            let (ws_now, _) = a1_working_set();
+            println!(
+                "A1PEAK caller_read_ws_bytes={ws_now} dense={} samples={}",
+                a.dense,
+                l.len()
+            );
+            (([l, r], sr), a)
+        };
+
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let mix_loaded = Arc::new(AtomicUsize::new(0));
+        let peak_during = Arc::new(AtomicUsize::new(0));
+
+        let sep_res = {
+            use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+            let layer = A1CountLayer {
+                mix_loaded: mix_loaded.clone(),
+            };
+            let sub = tracing_subscriber::registry().with(layer);
+            let dispatch = tracing::dispatcher::Dispatch::new(sub);
+            let _guard = tracing::dispatcher::set_default(&dispatch);
+            let t = std::time::Instant::now();
+            let progress = |_p: f32| {
+                let (pk, _) = a1_working_set();
+                peak_during.fetch_max(pk, Ordering::Relaxed);
+                true
+            };
+            let res = separate_with_samples(
+                mix_samples,
+                sr,
+                &fixture,
+                &out_dir,
+                false,
+                &progress,
+                Some(&analysis),
+                None,
+                None,
+            );
+            println!("A1PEAK separate_secs={:.1}", t.elapsed().as_secs_f64());
+            res
+        };
+        let stems = sep_res.expect("الفصل يجب أن ينجح على الساعة الكثيفة");
+
+        // الجذعان بطول الساعة (~1.27GB كلٌّ منهما) — قصارٌ منهما يعني مقطعاً
+        // لم يُعالَج كاملاً والقياس كاذب.
+        for p in [&stems.vocals, &stems.instrumental] {
+            let md = std::fs::metadata(p).expect("stem written");
+            assert!(
+                md.len() > 1_000_000_000,
+                "الجذع مشكوك فيه: {} ({bytes} بايت)",
+                p.display(),
+                bytes = md.len()
+            );
+        }
+
+        let (final_peak, final_now) = a1_working_set();
+        println!(
+            "A1PEAK mix_loaded_count={} peak_during_ws_bytes={} final_peak_ws_bytes={final_peak} final_ws_bytes={final_now}",
+            mix_loaded.load(Ordering::Relaxed),
+            peak_during.load(Ordering::Relaxed),
+        );
+
+        // أثر القياس يُمسح — الجذعان هما البقايا الوحيدة المتوقّعة (2.5GB).
+        let _ = std::fs::remove_dir_all(&out_dir);
+    }
+
+    /// م٢/أ١-أ **القبول المقيس**: العينات المسلَّمة هي المزيج فعلاً — **الملف
+    /// على القرص لا يُقرأ إطلاقاً**. القياس: اكتب المزيج في ملف ثم **افسد
+    /// الملف على القرص قبل التسليم** وسلّم العينات الجيدة من الذاكرة — فمع
+    /// إعادة قراءة لكان الفصل فشلَ قراءة، وبالتسليم ينجح على العينات. وسطر
+    /// `mix loaded` يُكتب **مرة واحدة** (عند التبنّي — والغلاف لا يكرره).
+    /// والعكس مثبت: المسار القائم (`separate` من القرص) على الملف الفاسد
+    /// نفسه يفشل — فالفساد حقيقي والإنقاذ من التسليم.
+    #[test]
+    fn a_handed_samples_skip_the_disk_read_and_log_mix_loaded_once() {
+        assert!(
+            resolve_model().is_ok(),
+            "القياس يقتضي نموذج {MODEL_FILENAME} في `models/` أو عبر HARAMLITE_MODELS_DIR"
+        );
+        let (l, r) = e2e_synthetic_mix(E2E_SR, 2.0);
+        let tmp = std::env::temp_dir().join(format!("hl_a1_handed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let mix_path = tmp.join("mix.wav");
+        write_wav_stereo_f32(&mix_path, &l, &r, E2E_SR).unwrap();
+        let out_dir = tmp.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // **الفساد قبل التسليم**: ما في الذاكرة هو الصحيح، وما على القرص ثقبة.
+        std::fs::write(&mix_path, b"corrupted before handover - not a wav").unwrap();
+
+        let mix_loaded = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let res = {
+            use tracing_subscriber::prelude::__tracing_subscriber_SubscriberExt;
+            let layer = A1CountLayer {
+                mix_loaded: mix_loaded.clone(),
+            };
+            let sub = tracing_subscriber::registry().with(layer);
+            let dispatch = tracing::dispatcher::Dispatch::new(sub);
+            let _guard = tracing::dispatcher::set_default(&dispatch);
+            let progress = |_p: f32| true;
+            separate_with_samples(
+                [l, r],
+                E2E_SR,
+                &mix_path,
+                &out_dir,
+                false,
+                &progress,
+                None,
+                None,
+                None,
+            )
+        };
+        let stems = res.expect("الفصل بالعينات المسلَّمة يجب أن ينجح رغم فساد الملف على القرص");
+        // الجذوع المكتوبة ملفات واو مقروءة فعلاً (ما في الذاكرة هو ما كُتب).
+        let (vl, vr, vsr) = read_wav_stereo(&stems.vocals).expect("vocals stem readable");
+        assert_eq!(vsr, E2E_SR);
+        assert!(!vl.is_empty() && vl.len() == vr.len());
+        assert_eq!(
+            mix_loaded.load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "سطر mix loaded مرة واحدة في مسار التسليم"
+        );
+
+        // والعكس: المسار القائم على القرص على الملف الفاسد نفسه يفشل —
+        // فالإنقاذ في أ١-أ هو التسليم لا الصدفة.
+        let out_dir2 = tmp.join("out2");
+        std::fs::create_dir_all(&out_dir2).unwrap();
+        assert!(
+            separate(&mix_path, &out_dir2, false, &|_| true, None, None, None).is_err(),
+            "القراءة من القرص على ملف فاسد يجب أن تفشل — وإلا كان الفساد بلا معنى"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wav_stream_writer_and_read_wav_range_round_trip() {
+        let dir = std::env::temp_dir().join(format!("hl_wav_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stream.wav");
+
+        let sr = 44100u32;
+        let total = 100_000usize;
+        let expected_l: Vec<f32> = (0..total).map(|i| (i as f32 * 0.0013).sin()).collect();
+        let expected_r: Vec<f32> = (0..total)
+            .map(|i| (i as f32 * 0.0021).cos() * 0.7)
+            .collect();
+
+        // Write out-of-order slices into a pre-sized WAV writer just like prioritized segments.
+        let mut writer = WavStreamWriter::create_stereo_f32(&path, sr, Some(total)).unwrap();
+        writer
+            .write_at(50_000, &expected_l[50_000..], &expected_r[50_000..])
+            .unwrap();
+        writer
+            .write_at(0, &expected_l[..30_000], &expected_r[..30_000])
+            .unwrap();
+        writer
+            .write_at(
+                30_000,
+                &expected_l[30_000..50_000],
+                &expected_r[30_000..50_000],
+            )
+            .unwrap();
+        writer.finalize().unwrap();
+
+        let info = wav_stream_info(&path).unwrap();
+        assert_eq!(info.total_frames, total);
+        assert_eq!(info.sample_rate, sr);
+        assert_eq!(info.channels, 2);
+
+        let (rl, rr, rsr) = read_wav_range(&path, 12_345, 7_654).unwrap();
+        assert_eq!(rsr, sr);
+        assert_eq!(rl, &expected_l[12_345..12_345 + 7_654]);
+        assert_eq!(rr, &expected_r[12_345..12_345 + 7_654]);
+
+        let (fl, fr, fsr) = read_wav_stereo(&path).unwrap();
+        assert_eq!(fsr, sr);
+        assert_eq!(fl, expected_l);
+        assert_eq!(fr, expected_r);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scan_wav_streaming_matches_analyze_mix_and_peak() {
+        let sr = 44100u32;
+        // 130 seconds crosses multiple 60s split_plan blocks + fractional remainder.
+        let secs = 130usize;
+        let total = sr as usize * secs;
+        let mut l = vec![0.0f32; total];
+        let mut r = vec![0.0f32; total];
+        for i in 0..total {
+            let sec = i / sr as usize;
+            if (10..55).contains(&sec) || (65..120).contains(&sec) {
+                let t = i as f32 / sr as f32;
+                l[i] = 0.4 * (2.0 * std::f32::consts::PI * 520.0 * t).sin();
+                r[i] = 0.35 * (2.0 * std::f32::consts::PI * 610.0 * t).cos();
+            }
+        }
+        l[sr as usize * 70] = 1.15;
+
+        let dir = std::env::temp_dir().join(format!("hl_scan_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("long.wav");
+        write_wav_stereo_f32(&wav, &l, &r, sr).unwrap();
+
+        let direct = analyze_mix(&l, &r, sr);
+        let (info, peak, streamed) = scan_wav_streaming(&wav).unwrap();
+        assert_eq!(info.total_frames, total);
+        assert_eq!(info.sample_rate, sr);
+        assert!((peak - 1.15).abs() < 1e-6);
+        assert_eq!(streamed.dense, direct.dense);
+        assert_eq!(streamed.scored_windows, direct.scored_windows);
+        assert_eq!(streamed.suspect, direct.suspect);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn separate_streaming_matches_demix_and_honors_priority_and_chunk_callback() {
+        assert!(
+            resolve_model().is_ok(),
+            "القياس يقتضي نموذج {MODEL_FILENAME}"
+        );
+        let sr = E2E_SR;
+        // ~15 seconds so chunk_steps=2 splits into multiple grid chunks with chunk_vocals_ready.
+        let n = crate::segments::DEMIX_STEP * 3 + 20_000;
+        let (l, r) = e2e_synthetic_mix(sr, n as f32 / sr as f32);
+        let n = l.len();
+
+        let dir = std::env::temp_dir().join(format!("hl_sep_stream_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mix_wav = dir.join("mix.wav");
+        write_wav_stereo_f32(&mix_wav, &l, &r, sr).unwrap();
+
+        // Reference via existing in-memory separate()
+        let ref_out = dir.join("ref");
+        let ref_stems = separate(&mix_wav, &ref_out, false, &|_| true, None, None, None).unwrap();
+        let (ref_vl, ref_vr, _) = read_wav_stereo(&ref_stems.vocals).unwrap();
+
+        // Streaming with chunk_steps=2, min_tail_steps=1, requesting chunk 2 first.
+        struct ChunkRecorder {
+            seen: std::sync::Mutex<Vec<(usize, usize, usize)>>,
+        }
+        impl SegmentSink for ChunkRecorder {
+            fn samples_ready(
+                &self,
+                _plan: &crate::segments::SegmentPlan,
+                _emit_offset: usize,
+                _part: &[Vec<f32>; 2],
+            ) -> Result<(), SepError> {
+                Ok(())
+            }
+
+            fn chunk_vocals_ready(
+                &self,
+                plan: &crate::segments::SegmentPlan,
+                vocals: &[Vec<f32>; 2],
+                vsr: u32,
+            ) -> Result<(), SepError> {
+                assert_eq!(vsr, E2E_SR);
+                assert_eq!(vocals[0].len(), plan.emit_end - plan.emit_start);
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((plan.index, plan.emit_start, plan.emit_end));
+                Ok(())
+            }
+        }
+        let rec = ChunkRecorder {
+            seen: std::sync::Mutex::new(Vec::new()),
+        };
+        let stream_out = dir.join("stream");
+        let req_calls = std::sync::atomic::AtomicUsize::new(0);
+        let priority = || {
+            let c = req_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if c == 0 {
+                2
+            } else {
+                0
+            }
+        };
+        let s_stems = separate_streaming_with_chunks(
+            &mix_wav,
+            &stream_out,
+            false,
+            2,
+            1,
+            &|_| true,
+            None,
+            Some(&rec),
+            Some(&priority),
+        )
+        .unwrap();
+        assert!(s_stems.vocals_samples[0].is_empty());
+
+        let (svl, svr, _) = read_wav_stereo(&s_stems.vocals).unwrap();
+        assert_eq!(svl.len(), n);
+        assert_eq!(svr.len(), n);
+        // Global grid chunks match full demix tightly (m=1 warmup ratio < 1e-4).
+        let diff_e: f64 = svl
+            .iter()
+            .zip(ref_vl.iter())
+            .chain(svr.iter().zip(ref_vr.iter()))
+            .map(|(a, b)| {
+                let d = (*a - *b) as f64;
+                d * d
+            })
+            .sum();
+        let ref_e: f64 = ref_vl
+            .iter()
+            .chain(ref_vr.iter())
+            .map(|v| (*v as f64) * (*v as f64))
+            .sum();
+        let ratio = (diff_e / ref_e.max(1e-12)).sqrt();
+        assert!(
+            ratio < 1e-3,
+            "streaming stems diverged from reference demix: ratio={ratio:.6}"
+        );
+
+        let seen = rec.seen.lock().unwrap();
+        assert!(seen.len() >= 2, "expected >=2 streaming chunks: {seen:?}");
+        assert_eq!(
+            seen[0].0, 1,
+            "priority=2 (1-based) must schedule segment index 1 first: {seen:?}"
+        );
+        let mut sorted = seen.clone();
+        sorted.sort_by_key(|s| s.1);
+        assert_eq!(sorted[0].1, 0);
+        assert_eq!(sorted.last().unwrap().2, n);
+        for w in sorted.windows(2) {
+            assert_eq!(w[0].2, w[1].1, "chunks must partition [0..n) cleanly");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

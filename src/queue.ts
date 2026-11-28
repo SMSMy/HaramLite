@@ -66,12 +66,14 @@ export async function ingestFiles(files: string[]): Promise<void> {
     await stopBatch();
     const info = await runProbe(files[0]);
     if (info) updateQualityOptions(info.has_video ? info.height ?? null : null);
-    // Add to batch queue to show history visually
+    // Add to batch queue to show history visually without persisting a single-file
+    // idle selection as an "interrupted batch" across restarts.
     session.setBatchQueue([files[0]]);
-    renderBatchList();
+    renderBatchList(false);
     return;
   }
   
+  restoreSeq++;
   session.setBatchQueue([...files]);
   renderBatchList();
   setBatchCounter(0, session.getBatchQueue().length);
@@ -106,6 +108,7 @@ export function updateQualityOptions(srcHeight: number | null): void {
 
 /* ── batch engine (F5): sequential, continue-on-fail ────────────────── */
 let batchAbort = false;
+let restoreSeq = 0;
 /** مسار الملف الذي **نداء فصله معلَّق الآن** في الواجهة (null حين لا تشغيل).
  *  ضروريّ لثلاثة أشياء: أن يعرف زرّ الإيقاف مهمّته، وأن يُمنع وسم صفٍّ «ميت»
  *  بين `markBatchItem('run')` وتسجيل المهمّة في الخلف (نافذة زمنية حقيقية)،
@@ -122,6 +125,7 @@ let runInFlightPath: string | null = null;
  *  كان يُدَّعى صار يُقاس. والعرض نفسه (كل المهامّ) مقصود: هذا مسار «أفرِغ
  *  الطابور قبل تشغيل جديد»، وهو ما كان العلم العامّ يفعله بالحرف. */
 export async function stopBatch(): Promise<void> {
+  restoreSeq++;
   batchAbort = true;
   session.setBatchQueue([]);
   batchStatus.clear();
@@ -194,7 +198,7 @@ function refreshWaitingPositions(except?: HTMLElement | null): void {
   });
 }
 
-function renderBatchList(): void {
+function renderBatchList(persist = true): void {
   const ul = document.getElementById('batch-list');
   if (!ul) return;
   ul.classList.remove('hidden');
@@ -208,7 +212,7 @@ function renderBatchList(): void {
   batchStatus.clear();
   for (const f of session.getBatchQueue()) setBatchItemState(f, 'pending');
   refreshWaitingPositions(); // م٣: كل صفٍّ منتظر يقول موضعه لا «في الانتظار» فقط
-  saveBatchState();
+  if (persist) saveBatchState();
 }
 
 /** صفوف الطابور — **المنشئ الوحيد** لصفوف `#batch-list`.
@@ -339,14 +343,35 @@ function setJobKnowledge(next: 'unchecked' | 'idle' | 'running' | 'unknown'): vo
 type BatchItemState = 'pending' | 'run' | 'ok' | 'fail' | 'cancelled';
 const batchStatus = new Map<string, BatchItemState>();
 
-/** **من أين جاء الإلغاء؟** — موضع واحد يقرأ العلامة في رسالة الخلف.
+/** جملة الإلغاء الواحدة التي يبنيها الرست في **كل** مساراته (`CANCELLED_BY_USER`
+ *  في `pipeline.rs` — محروسة باختبارَي عقد الواجهة في الرست و
+ *  `cancelIsNotFailure.test.ts` الذي يشتقّ نصّها من المصدر في كل تشغيل). */
+const CANCEL_SENTENCE = 'تم إلغاء المعالجة من قبل المستخدم.';
+
+/** **من أين جاء الإلغاء؟** — موضع واحد يصنّف نتيجة الفصل.
  *
  *  كان في هذا الملف مسارٌ يميّزها أصلاً (`msg.includes('إلغاء')` في `runOne`)،
  *  ومسار الدفعة **لا** يميّزها فيُوسم الصفّ `fail` ويُسجَّل ERROR مع أن الخلف
  *  يقول `أُلغيت: true` (عطل ميداني مقيس بتشغيل التطبيق 2026-09-21). فوُحّد
- *  التمييز هنا، **والدالّة صافية** (نصّ ⟶ منطقي) فتُختبر بلا DOM ولا تطبيق. */
+ *  التمييز هنا، **والدالّة صافية** فتُختبر بلا DOM ولا تطبيق.
+ *
+ *  **د5 (0.3.0) — الرمز أولاً والنصّ احتياطاً**: الخلف (`separate_file` ⇒
+ *  غلاف `SeparateCmdError`) يرسل الإلغاء **برمزٍ صريح** `cancelled_by_user`
+ *  فيُحكَم عليه هنا بالرمز لا بتخمين النصّ — ففشلٌ رسالته تحمل «إلغاء» بغيره
+ *  (مسارٌ في مجلدٍ اسمه «إلغاء» مثلاً) كان يُصنَّف إلغاءً كذباً بالقاعدة
+ *  النصّية الواسعة `includes('إلغاء')`. والنصّ الاحتياطي (رسائل بلا غلاف:
+ *  `Error` من النداء، أو كائن بلا رمز) هو **جملة الإلغاء بعينها** مضمّنةً في
+ *  المتن — لا «أي نصٍّ يحمل الكلمة». والرمز المعلوم **يحكم وحده**: رمزٌ آخر
+ *  مع نصّ الإلغاء ⇒ ليس إلغاءً (المصدر يقول غيرَ ذلك). */
 export function isCancellation(message: unknown): boolean {
-  return String(message).includes('إلغاء');
+  if (message && typeof message === 'object') {
+    const obj = message as { code?: unknown; error?: unknown; message?: unknown };
+    if (obj.code !== undefined) return obj.code === 'cancelled_by_user';
+    const text = obj.error !== undefined ? obj.error
+      : obj.message !== undefined ? obj.message : message;
+    return String(text).includes(CANCEL_SENTENCE);
+  }
+  return String(message).includes(CANCEL_SENTENCE);
 }
 /** الحالة تُخزَّن في **موضعين متلازمين**: الخريطة (المصدر المنطقي) و`data-state`
  *  على الصفّ (المصدر الذي تقرأه `stopBatch` والفحوص). ولا تُكتب إحداهما دون
@@ -380,7 +405,49 @@ function saveBatchState(): void {
 function restorable(it: { f: string; s: BatchItemState }): boolean {
   return it.s !== 'ok' && it.s !== 'cancelled';
 }
+function finalizeRestoredBatch(files: readonly string[], skipped: number, seq: number): void {
+  if (!files.length) return;
+  const announce = (count: number): void => {
+    showToast(t('batch_restored', {
+      count,
+      skipped: skipped ? t('batch_restored_skipped', { skipped }) : '',
+    }));
+    invoke('push_log', { level: 'warn', message: `batch restored after restart: ${count} files (${skipped} done skipped)` });
+  };
+  void (async () => {
+    try {
+      const checks = await Promise.all(
+        files.map((path) => invoke<unknown>('path_exists', { path }).catch(() => null)),
+      );
+      if (seq !== restoreSeq) return;
+      const existing = files.filter((_, i) => checks[i] !== false);
+      if (!existing.length) {
+        await stopBatch();
+        return;
+      }
+      if (existing.length < files.length) {
+        const savedStates = new Map<string, BatchItemState>();
+        for (const f of existing) savedStates.set(f, itemStateOf(f));
+        for (let i = 0; i < files.length; i++) {
+          if (checks[i] === false) batchStatus.delete(files[i]);
+        }
+        session.setBatchQueue(existing);
+        renderBatchList();
+        for (const f of existing) {
+          const st = savedStates.get(f);
+          if (st === 'fail' || st === 'run' || st === 'cancelled') markBatchItem(f, st);
+        }
+        setBatchCounter(0, existing.length);
+      }
+      announce(existing.length);
+    } catch {
+      if (seq === restoreSeq) announce(files.length);
+    }
+  })();
+}
+
 export function restoreBatchState(): void {
+  const seq = ++restoreSeq;
   let items: { f: string; s: BatchItemState }[] = [];
   try {
     const raw = localStorage.getItem('hl.batch');
@@ -424,17 +491,13 @@ export function restoreBatchState(): void {
   // لا تقتل مهمّة Rust). فالاستطلاع يسأل السِجلّ ويصحّح العرض بدل أن تدّعي
   // الشاشة غير ما في الخلفية.
   startJobsPolling();
-  showToast(t('batch_restored', {
-    count: files.length,
-    skipped: skipped ? t('batch_restored_skipped', { skipped }) : '',
-  }));
-  invoke('push_log', { level: 'warn', message: `batch restored after restart: ${files.length} files (${skipped} done skipped)` });
+  finalizeRestoredBatch(files, skipped, seq);
 }
 
-function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled', resultPath?: string): void {
+function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled', resultPath?: string, persist = true): void {
   setBatchItemState(file, status);
   const item = document.querySelector<HTMLElement>(`#batch-list div[data-file="${CSS.escape(file)}"]`);
-  if (!item) { refreshWaitingPositions(); saveBatchState(); return; }
+  if (!item) { refreshWaitingPositions(); if (persist) saveBatchState(); return; }
   styleBatchItem(item); // className swaps below wipe classes — re-apply after each
   
   const statusSpan = item.querySelector('.status-text') as HTMLElement;
@@ -527,7 +590,7 @@ function markBatchItem(file: string, status: 'ok' | 'fail' | 'run' | 'cancelled'
   }
   styleBatchItem(item); // className swaps above wipe it — restore last
   refreshWaitingPositions(); // م٣: ترقية صفٍّ تُحرّك مواضع مَن بعده
-  saveBatchState();
+  if (persist) saveBatchState();
 }
 
 /* ── م٢: إلغاء مهمّة بعينها + شريط الإيقاف الثابت + مواءمة الطابور ─────────
@@ -581,11 +644,11 @@ export async function cancelQueueItem(
   invoker: JobInvoker = invoke,
 ): Promise<CancelOutcome> {
   const outcome = await cancelPath(invoker, file);
-  if (outcome.kind === 'local') {
-    // المهمّة لم تبدأ بعد (أو انتهت للتوّ): الإلغاء محلي — نفس ما يفعله
-    // مسار F-3 في زرّ الفصل، ولا إلغاء عامّ.
-    batchAbort = true;
-  }
+  // د4 (0.3.0): فرع 'local' **لا يضبط `batchAbort` بعد اليوم** — كان هنا
+  // `batchAbort = true` فيوقف بقية الطابور كلّه لأنّ مستخدماً ألغى صفاً
+  // واحداً مهمّتُه لم تُسجَّل بعد أو انتهت للتوّ. إلغاءُ الصفّ يلغي **مهمّته
+  // وحدها**، وإيقافُ الدفعة قرارٌ صريح لا يُخمَّن من نية إلغاء صفٍّ: زرّ
+  // الفصل أثناء دفعة (F-3، علم 913) أو `stopBatch`.
   reportCancelOutcome(outcome, file);
   return outcome;
 }
@@ -595,7 +658,16 @@ export async function cancelQueueItem(
 async function cancelRunningPath(): Promise<void> {
   const file = runInFlightPath;
   if (!file) {
-    // لا مسار معروف ⇒ لا نخمّن مهمّة ولا نقتل عريضاً: نقول ما نعرفه فقط.
+    // **د4-ب (0.3.0) — القرار الموثَّق لموضع `!file`** (زرّ الفصل يعمل إلغاءً
+    // F-3/F-4 والمهمّة الجارية غير معروفة — نافذة حقيقية: التشغيل المفرد لا
+    // يضبط `runInFlightPath`، وبين بدء الدفعة وتسجيل أول مهمّة):
+    // ١) **لا نخمّن مهمّة ولا نقتل عريضاً عامّاً** — الرسالة `stop_local_queued`
+    //    تقول ما نعرفه فقط (عقد م٢: لا `cancel_job` بلا هدف ولا `cancel_process`).
+    // ٢) **والعلم يُضبَط**: نية المستخدم كانت إيقاف العمل الجاري، فلا تكمل
+    //    الدفعة ما بقي لها خلف ظهر ضاغطٍ للإيقاف — بخلاف إلغاء الصفّ (د4)
+    //    الذي يستهدف مهمّة صفٍّ وحدها ولا يقرّر على ما سواها.
+    // ٣) **والعلم لا يتسرّب إلى دفعة قادمة**: حلقة الدفعة تضبطه false عند
+    //    بدئها (953) — واختبار stopBar يثبت السلوكين معاً.
     const note = document.getElementById('stop-note');
     if (note) {
       note.textContent = t('stop_local_queued');
@@ -933,12 +1005,19 @@ export function wireSeparate(): void {
 
     // single-file fast path
     if (session.getBatchQueue().length <= 1) {
-      if (!session.getLastProbeOk() || !session.getCurrentMediaPath()) {
-        setVerdict(probeEl(), t('sep_need_file'), true);
-        return;
+      let targetPath = session.getCurrentMediaPath();
+      if (!session.getLastProbeOk() || !targetPath) {
+        const queuedOnly = session.getBatchQueue()[0];
+        const info = queuedOnly ? await runProbe(queuedOnly) : null;
+        if (!info || !session.getLastProbeOk() || !session.getCurrentMediaPath()) {
+          setVerdict(probeEl(), t('sep_need_file'), true);
+          return;
+        }
+        updateQualityOptions(info.has_video ? info.height ?? null : null);
+        targetPath = session.getCurrentMediaPath();
       }
       lastSepOpts = { outKind, quality, advFmt };
-      await runOne(session.getCurrentMediaPath(), keepInst, { outKind, quality, advFmt }, result!);
+      await runOne(targetPath!, keepInst, { outKind, quality, advFmt }, result!);
       return;
     }
 
@@ -992,9 +1071,11 @@ export function wireSeparate(): void {
     session.endRun('batch');
     sepBtnEl().disabled = false;
     const key = session.getCurrentMode() === 'song' ? 'btn_sep_song' : 'btn_sep_clip';
+    // نفس بنية زرّ التصميم الجديد في index.html (التسمية ثم الأيقونة) —
+    // كي لا يقفز ترتيبه بعد أول دفعة.
     sepBtnEl().innerHTML =
-      `<span class="material-symbols-outlined transition-transform duration-300 apple-ease group-hover:rotate-12 group-hover:scale-110" data-icon="content_cut">content_cut</span>
-       <span id="sep-label" data-i18n="${key}">${t(key)}</span>`;
+      `<span id="sep-label" data-i18n="${key}">${t(key)}</span>
+       <span class="material-symbols-outlined text-lg transition-transform duration-300 apple-ease group-hover:rotate-12 group-hover:scale-110" data-icon="content_cut">content_cut</span>`;
     if (result) {
       // ملخّص الدفعة يميّز الملغى (عطل ميداني 2026-09-21): كان يقول `1/2` ويُحصي
       // الملغى **فشلاً**. واليوم يقول المنجَز من المجموع، ويسمّي الملغى وحده في
@@ -1045,7 +1126,8 @@ async function runOne(
   btn.disabled = false; // F-4: stays clickable — it is now the cancel button
   btn.textContent = t('toggle_cancel');
   result.classList.add('hidden');
-  markBatchItem(path, 'run');
+  const persistSingle = session.getBatchQueue().length > 1;
+  markBatchItem(path, 'run', undefined, persistSingle);
   runInFlightPath = path; // م٢: هويّة مهمّته — يقرؤها زرّ الإيقاف والمواءمة
   startJobsPolling();
   try {
@@ -1057,7 +1139,7 @@ async function runOne(
     result.textContent = lines.join('\n');
     result.classList.remove('hidden');
     const resultPath = res.video || res.vocals || res.instrumental || undefined;
-    markBatchItem(path, 'ok', resultPath);
+    markBatchItem(path, 'ok', resultPath, persistSingle);
     void notify(t('notify_done'), fileBaseName(path));
   } catch (e) {
     // الإلغاء ليس فشلاً: النصّ موجود أصلاً في هذا المسار (`sep_cancelled`)،
@@ -1065,13 +1147,14 @@ async function runOne(
     const cancelled = isCancellation(e);
     result.textContent = cancelled ? t('sep_cancelled') : `${t('sep_failed')} ${errText(e)}`;
     result.classList.remove('hidden');
-    markBatchItem(path, cancelled ? 'cancelled' : 'fail');
+    markBatchItem(path, cancelled ? 'cancelled' : 'fail', undefined, persistSingle);
     invoke('push_log', {
       level: cancelled ? 'info' : 'error',
       message: cancelled ? `separate cancelled by user: ${path}` : `separate failed: ${e}`,
     });
     if (!cancelled) void notify(t('notify_fail'), fileBaseName(path));
   } finally {
+    if (session.getBatchQueue().length <= 1) localStorage.removeItem('hl.batch');
     session.endRun('single');
     if (runInFlightPath === path) runInFlightPath = null;
     btn.disabled = false;
@@ -1080,6 +1163,45 @@ async function runOne(
 }
 
 /* ── URL download (M5 UI) ───────────────────────────────────────────── */
+
+/** مالك 2026-11-24/٩ (نقية — مُختبرة): قرار زرّ التحميل على رابط — قائمةٌ
+ * تُعدّ >1 ⇒ نافذة تأكيد بعدّها؛ وإلا مسار اليوم حرفياً. */
+export function playlistDecision(count: number): 'single' | 'ask' {
+  return count > 1 ? 'ask' : 'single';
+}
+
+/** مالك 2026-11-24/٩ (نقية — مُختبرة): متى تتوقف حلقة تحميل القائمة؟
+ * إلغاءٌ صريح (علم الخلف) أو **ثلاثة فشلٍ متتالية** (شبكة ساقطة لا تُهدر
+ * N محاولة) — والفشل المتقطّع لا يوقف (معنى الدفعة: الاستمرار على العطب). */
+export const PLAYLIST_MAX_CONSEC_FAILS = 3;
+export function playlistLoopStop(consecutiveFails: number, cancelled: boolean): boolean {
+  return cancelled || consecutiveFails >= PLAYLIST_MAX_CONSEC_FAILS;
+}
+
+/** نافذة تأكيد قائمة التشغيل: تُظهر العدد وتعيد خيار المالك
+ * ('all' | 'first' | 'cancel') — Escape = إلغاء. */
+function askPlaylist(count: number): Promise<'all' | 'first' | 'cancel'> {
+  return new Promise((resolve) => {
+    const overlay = document.getElementById('pl-overlay');
+    if (!overlay) { resolve('cancel'); return; }
+    const body = document.getElementById('pl-ask-body');
+    if (body) body.textContent = t('pl_confirm_body', { n: count });
+    overlay.classList.remove('hidden');
+    const close = (choice: 'all' | 'first' | 'cancel') => {
+      overlay.classList.add('hidden');
+      document.removeEventListener('keydown', onKey);
+      resolve(choice);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close('cancel');
+    };
+    document.getElementById('pl-all')?.addEventListener('click', () => close('all'), { once: true });
+    document.getElementById('pl-first')?.addEventListener('click', () => close('first'), { once: true });
+    document.getElementById('pl-cancel')?.addEventListener('click', () => close('cancel'), { once: true });
+    document.addEventListener('keydown', onKey);
+  });
+}
+
 export function wireUrlDownload(): void {
   const btn = document.getElementById('btn-download') as HTMLButtonElement;
   const input = document.getElementById('url-input') as HTMLInputElement;
@@ -1107,6 +1229,68 @@ export function wireUrlDownload(): void {
       const outDir = pathInputEl().value
         ? outDirOf(pathInputEl().value)
         : '';
+      // مالك 2026-11-24/٩: أول خطوة **سردٌ سريع بلا تنزيل** — قائمةٌ تُعدّ
+      // >1 تفتح نافذة التأكيد بعدّها، وإلا مسار اليوم حرفياً. وفشلُ السرد
+      // نفسه لا يحجب مسار اليوم (رابطٌ واحد أو تعذّر السرد ⇒ تنزيل كما كان).
+      let count = 1;
+      try {
+        count = (await invoke<{ count: number }>('playlist_count_cmd', { url })).count;
+      } catch { /* لا سرد ⇒ مسار اليوم */ }
+      if (playlistDecision(count) === 'ask') {
+        btn.disabled = false; // الزرّ حيٌّ أثناء الحوار
+        const choice = await askPlaylist(count);
+        if (choice === 'cancel') return;
+        btn.disabled = true;
+        if (choice === 'first') {
+          // مسار اليوم حرفياً: المدخل الأول وحده.
+          const file = await invoke<string>('download_media_cmd', { url, outDir });
+          res.textContent = `${t('dl_done')} ${file}`;
+          res.classList.remove('hidden');
+          await ingestFiles([file]);
+          return;
+        }
+        // **تحميل الكل**: حلقة مداخيل، وكل ملف يُحقن مباشرةً في طابور
+        // المعالجة فور وصوله (الدفعّة تنمو حياً) — ومصدره مُتتبَّع كمؤقت
+        // فيُحذف بعد نجاح معالجته بقاعدة الخلف القائمة (remember_downloaded)
+        // — وملفات المستخدم لا تُمسّ أبداً.
+        const paths: string[] = [];
+        let consecutive = 0;
+        let stopped = false;
+        for (let k = 1; k <= count && !stopped; k++) {
+          res.textContent = t('dl_playlist_progress', { k, n: count });
+          res.classList.remove('hidden');
+          try {
+            const r = await invoke<{ file: string | null; cancelled: boolean }>(
+              'download_playlist_item_cmd',
+              { url, index: k, outDir },
+            );
+            if (r.cancelled) {
+              // إلغاءٌ صريح بعلم الخلف (لا مطابقة نصوص — درس m1/د5).
+              stopped = true;
+              res.textContent = t('dl_playlist_cancelled');
+              res.classList.remove('hidden');
+            } else if (r.file) {
+              consecutive = 0;
+              paths.push(r.file);
+              await ingestFiles(paths);
+            }
+          } catch (e) {
+            consecutive += 1;
+            invoke('push_log', { level: 'error', message: `playlist item ${k} failed: ${e}` });
+            if (playlistLoopStop(consecutive, false)) {
+              stopped = true;
+              res.textContent = t('dl_playlist_stopped', { n: consecutive });
+              res.classList.remove('hidden');
+            }
+          }
+        }
+        if (!stopped) {
+          const fail = count - paths.length;
+          res.textContent = t('dl_playlist_done', { ok: paths.length, fail: fail > 0 ? ` · ${fail} فشل` : '' });
+          res.classList.remove('hidden');
+        }
+        return;
+      }
       const file = await invoke<string>('download_media_cmd', { url, outDir });
       res.textContent = `${t('dl_done')} ${file}`;
       res.classList.remove('hidden');

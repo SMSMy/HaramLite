@@ -67,6 +67,20 @@ jobs:
               if (-not $src) { throw "$part zip missing $dll — wrong version or layout" }
               Copy-Item $src.FullName (Join-Path $bin $dll)
             }
+
+            # م٣/ز3 — نصّ رخصة الإعادة-التوزيع يُشحن **مع الأصول** (EULA §1.1.2):
+            # من أرشيف cudart المستخرَج نفسه لا من صفحة docs متحرّكة — فالنصّ
+            # حتميّ النسخة بصدق الأرشيف الذي جاءت منه الـDLL المشحونة (قِيس محلياً
+            # 2026-11-21: 63,021 بايت يحوي «1.1.2 Distribution Requirements»).
+            # فحصان صارمان قبل أي رفع: الملف لازم يوجد، والبند المسمّى لازم يكون داخله.
+            if ($part -eq 'cuda_cudart') {
+              $eula = Get-ChildItem $ex -Recurse -Filter 'LICENSE' | Select-Object -First 1
+              if (-not $eula) { throw 'cudart archive carries no LICENSE — the redistributable EULA text is missing; not shipping the DLLs without it' }
+              Copy-Item $eula.FullName (Join-Path $work 'NVIDIA-CUDA-EULA.txt') -Force
+              $eulaText = Get-Content (Join-Path $work 'NVIDIA-CUDA-EULA.txt') -Raw
+              if ($eulaText -notmatch '1\.1\.2') { throw 'extracted NVIDIA EULA text lacks item 1.1.2 — wrong file or wrong archive layout' }
+              Write-Host "✓ NVIDIA-CUDA-EULA.txt extracted from the same cudart archive ($($eula.Length) bytes) and carries item 1.1.2"
+            }
           }
 
           # 2) cuDNN redist zip — windows entry is keyed by cuda variant.
@@ -248,7 +262,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$what فشل برمز $LASTEXITCODE" }
           }
           $work = Join-Path $env:RUNNER_TEMP 'cuda-runtime'
-          $repo = 'SMSMy/HaramLite'  # -R: this job has no checkout, so gh needs the repo explicitly
+          # م٣/ز6 — الslug مشتق من GITHUB_REPOSITORY لا ثابت: التعليق القديم الكاذب
+          # («this job has no checkout») كان يقسم الوظيفة بين «المهمة بلا checkout»
+          # و«لذا gh يحتاج الslug نصاً» — والمهمة تعمل checkout فعلاً (لجدول البصمات
+          # المثبَّتة)، وGITHUB_REPOSITORY مضبوط في كل تشغيل Actions على المستودع
+          # نفسه — فالاشتقاق هنا أصدق وأأمن ضد شوية الاسم عند نقل/تفريع المستودع.
+          $repo = $env:GITHUB_REPOSITORY
 
           # وجود القناة يُقاس برمز الخروج لا بصدق المخرَج: «فشل gh» (شبكة/توكن) ليس «القناة غائبة»،
           # ولو خلطنا بينهما لأنشأنا إصداراً جديداً على عطل عابر.
@@ -263,7 +282,9 @@ jobs:
             throw "gh release view فشل برمز $LASTEXITCODE — لا نُفرّق بين «غائبة» و«عطل» فلا نُنشئ شيئاً"
           }
 
-          $payload = @(Get-ChildItem (Join-Path $work 'bin') -Filter '*.dll').FullName + (Join-Path $work 'cuda-runtime-manifest.json')
+          # م٣/ز3: نصّ رخصة NVIDIA يُرفع مع الأصول (البند 1.1.2) — سطر واحد في
+          # المصفوفة، والتحقّق بعد الرفع يشتمل عليه تلقائياً لأنه مشتق من payload.
+          $payload = @(Get-ChildItem (Join-Path $work 'bin') -Filter '*.dll').FullName + (Join-Path $work 'cuda-runtime-manifest.json') + (Join-Path $work 'NVIDIA-CUDA-EULA.txt')
           gh release upload assets-v1 -R $repo @payload --clobber
           Assert-Ok 'رفع الأصول'
 

@@ -149,11 +149,25 @@ const CT_ALLOWED = [
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // ج-٣-تحوّل (0.3.0): حالة «بلا فلترة» تفكّ الكتم، والتبديل يعيده — كتابتا
+  // الآلة (enterUnfiltered ومحور التبديل في machineTick) داخل جسم startWatch.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'false', ctx: 'async function startWatch()' },
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // طلب المالك 2026-11-24: العودة للصوت المعالج (returnToFiltered) تعيد
+  // الكتم — موضع سابع للكتم داخل جسم startWatch.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
+  // إ2 (عطل ٥-ب): مغادرة «اسمع الأصلي» (أصل الزرّ) عند بلوغ فجوة غير مغطاة يعيد الكتم داخل machineTick.
+  { obj: 'video', prop: 'muted', op: '=', rhs: 'true', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'audio', prop: 'volume', op: '=', rhs: 'video.volume', ctx: 'async function startWatch()' },
   { obj: 'video', prop: 'muted', op: '=', rhs: 'w.prevMuted', ctx: 'function stopWatch(' },
   { obj: 'video', prop: 'playbackRate', op: '=', rhs: 'w.prevRate', ctx: 'function stopWatch(' },
   { obj: 'video', prop: 'playbackRate', op: '=', rhs: '1', ctx: 'async function startWatch()' },
+  // خيار أ (ClipChunkDeck): الكتابات الأربع المحروسة على عنصري Deck حصراً باسم `deckEl`.
+  { obj: 'deckEl', prop: 'currentTime', op: '=', rhs: 't', ctx: 'function createClipChunkDeck(' },
+  { obj: 'deckEl', prop: 'playbackRate', op: '=', rhs: 'r', ctx: 'function createClipChunkDeck(' },
+  { obj: 'deckEl', prop: 'muted', op: '=', rhs: 'm', ctx: 'function createClipChunkDeck(' },
+  { obj: 'deckEl', prop: 'volume', op: '=', rhs: 'v', ctx: 'function createClipChunkDeck(' },
 ];
 const ELEMENT_NAMES = ['audio', 'video'];
 const SENSITIVE_PROPS = ['currentTime', 'playbackRate', 'muted', 'volume'];
@@ -934,7 +948,13 @@ const vWrites = rateWrites(src, 'video');
 const aWrites = rateWrites(src, 'audio');
 ok(`إسنادات video.playbackRate = ${vWrites.length}: 1× (تثبيت) · w.prevRate (استعادة) · معدّل القرار — وجميعها (${vWrites.join(' · ')})`, vRateOk(src));
 ok(`إسنادات audio.playbackRate = ${aWrites.length} وكلها 1 حصراً (${aWrites.join(' · ')})`, aRateOk(src));
-const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release'];
+// ج-٣-تحوّل (0.3.0): موضع سحب سادس — محور تبديل الآلة (`sw-switch`): الإرساء
+// على الموضع المعيَّن بـallowBack=true (الموضع هو المرجع عند التحوّل من صوت
+// أصلي إلى مفلتر، وقد يحتاج تصحيحاً للخلف بجزء من الثانية).
+// طلب المالك 2026-11-24: موضع سابع (`sw-return`) — العودة من «أصلي لوهلة»
+// بالضغط الثاني: الإرساء نفسه (الموضع المرجع) سواء كانت العودة فورية على
+// موضع مغطى أو عند جاهزية الفجوة.
+const WANT_BACK = ['seeking', 'held-release', 'stall-release', 'drift-confirmed', 'pace-release', 'sw-resume', 'sw-return', 'sw-switch'];
 const backSitesOf = (text) => {
   const re = /setAudioTime\('([a-z-]+)',[^;]*?(true|false)\)/g;
   const out = [];
@@ -944,7 +964,7 @@ const backSitesOf = (text) => {
 };
 const backOk = (text) => backSitesOf(text).join('|') === [...WANT_BACK].sort().join('|');
 ok(`مواضع السحب للخلف = المواضع المسموحة في §٥ حصراً (${backSitesOf(src).join(' · ')})`, backOk(src));
-ok('ومواضع setAudioTime = 7 كلها بأعلامها المعروفة', (src.match(/setAudioTime\(/g) || []).length === 7);
+ok('ومواضع setAudioTime = 10 كلها بأعلامها المعروفة (٧ القائمة + sw-switch لج-٣-تحوّل + sw-return لطلب المالك 2026-11-24 + sw-resume لخيار أ)', (src.match(/setAudioTime\(/g) || []).length === 10);
 ok('وpace-release بـallowBack=true حصراً', /setAudioTime\('pace-release', audioPos\(\), true\)/.test(exitB));
 
 // ── القيم المشتقّة المشحونة: قِيست في الملف لا في التعليق ولا في صيغة أُخرى ────────────
@@ -974,7 +994,7 @@ ok('و`expect` و`lead` لا يُعاد إسنادهما بعد تعريفهما
 // أعلام النداء في الملف كلّه: القيمة الحرفية `true`/`false` للوسيط الثالث — لا تعبير.
 const backFlagForms = (src.match(/setAudioTime\('[a-z-]+',[^;]*?(true|false)\)/g) || []).map((s) => s.replace(/\s+/g, ' '));
 ok(`أعلام السماح كلها قيم حرفية true/false (وجد ${backFlagForms.length} نداءً، ولا تعبير محسوب)`,
-  backFlagForms.length === 7 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
+  backFlagForms.length === 10 && backFlagForms.every((a) => /,\s*(true|false)\)$/.test(a)), backFlagForms.join(' · '));
 
 console.log('\n=== ٢٥) اختبارات سلبية للتسريع: كل مُفسَد يجب أن يُسقط حارسه ===');
 const paceMuts = [
@@ -1248,9 +1268,18 @@ const WANT_RETURNS = {
     'if (!WATCH) return;',
     'if (w.pace) return;',
   ],
+  // ج-٣-تحوّل (0.3.0): كتلة آلة المواضع غير المفلترة — نبضة 250ms تنفّذ القرار
+  // النقي (switchDecide) وتسجّل كل انتقال في السجل المرئي. خروجها المبكر واحد،
+  // وباقي بوّابتها سلسلة if/else-if بلا return — تثبت نصّاً كأي كتلة مزامنة.
+  machineTick: [
+    'if (!WATCH || !w.firstRun || !inc) return;',
+  ],
 };
-const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift: 'نبضة الانحراف', driftBeforeHeld: 'النبضة قبل فرع held-release' };
-const WANT_SYNC_CALLEES = ['audioPos', 'clearTimeout', 'gapTick', 'isGap', 'nextGapStart', 'paceEnter', 'paceExit', 'pacePlan', 'reanchorAudio', 'setAudioTime', 'setTimeout', 'skipVideoGaps', 'trace'];
+const RETURN_BLOCK_LABEL = { gapTick: 'gapTick', armGapJump: 'armGapJump', drift: 'نبضة الانحراف', driftBeforeHeld: 'النبضة قبل فرع held-release', machineTick: 'آلة ج-٣-تحوّل' };
+// ج-٣-تحوّل: نداءات كتلة الآلة تُدرج وعياً — القرار النقي (switchDecide) والجاهزية
+// (bufferedCovers) وطبقة الانتقال (overlayForPosition/removeOverlay) وقناة السجل
+// (hlLog/fill/t) والتشغيل المحصون (playMedia) مع الباقي القائم.
+const WANT_SYNC_CALLEES = ['audioPos', 'bufferedCovers', 'clearTimeout', 'fill', 'gapTick', 'hlLog', 'isGap', 'nextGapStart', 'overlayEval', 'overlayForPosition', 'paceEnter', 'paceExit', 'pacePlan', 'playMedia', 'rawAudioPos', 'reanchorAudio', 'removeOverlay', 'setAudioTime', 'setTimeout', 'setWatchBtn', 'skipVideoGaps', 'switchDecide', 't', 'toast', 'trace']; // overlayEval: ج-٢ (0.3.0) — نبضة إزالة الطبقة داخل الانحراف · كتلة الآلة: ج-٣-تحوّل (0.3.0) — والتوست إعلامُ انتقال التبديل · إ2: setWatchBtn لإعادة الزرّ عند الفجوة أو التبديل التلقائي · إ4: rawAudioPos لمطابقة bufferedCovers على المسارين بلا تقليص مدّة يربك returnDecide
 const RESERVED_WORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'typeof', 'function', 'new', 'do', 'else', 'in', 'of', 'await', 'yield', 'void', 'delete', 'instanceof', 'case', 'super', 'this']);
 const SYNC_PATH_OPENERS = [
   'const gapTick = (boundary, landing) =>', 'const armGapJump = () =>', 'w.drift = setInterval(',
@@ -1258,7 +1287,7 @@ const SYNC_PATH_OPENERS = [
   'const paceReject = () =>', 'const stallRelease = () =>', 'const stallHold = () =>', 'const kickAudio = () =>',
   'const setAudioTime = (site, want, allowBack) =>',
 ];
-const SYNC_BLOCK_OPENER = { gapTick: 'const gapTick = (boundary, landing) =>', armGapJump: 'const armGapJump = () =>', drift: 'w.drift = setInterval(', paceExit: 'const paceExit = (why) =>', paceEnter: 'const paceEnter = (boundary, landing, rate) =>' };
+const SYNC_BLOCK_OPENER = { gapTick: 'const gapTick = (boundary, landing) =>', armGapJump: 'const armGapJump = () =>', drift: 'w.drift = setInterval(', paceExit: 'const paceExit = (why) =>', paceEnter: 'const paceEnter = (boundary, landing, rate) =>', machineTick: 'const machineTick = () =>' };
 /** كتل مسار المزامنة من نصّ (يُجرَّد داخلها؛ الإزاحات محفوظة فيبقى extractBlock صالحاً). */
 const syncBlocks = (text) => {
   const txt = stripLiterals(text);
@@ -1266,11 +1295,13 @@ const syncBlocks = (text) => {
   const a = extractBlock(txt, SYNC_BLOCK_OPENER.armGapJump);
   const d = extractBlock(txt, SYNC_BLOCK_OPENER.drift);
   const driftBody = d ? d.body : null;
+  const mch = extractBlock(txt, SYNC_BLOCK_OPENER.machineTick);
   return {
     gapTick: g ? g.body : null,
     armGapJump: a ? a.body : null,
     drift: driftBody,
     driftBeforeHeld: driftBody ? driftBody.slice(0, driftBody.indexOf('if (w.held && !video.paused) {')) : null,
+    machineTick: mch ? mch.body : null,
   };
 };
 /** صيغ الخروج المبكر نصّاً: كل سطر يحمل `return` بصيغته المطبَّعة (مسافات مطبَّعة). */
@@ -1323,7 +1354,8 @@ const WANT_CONDITIONS = {
   ],
   drift: [
     '!WATCH',
-    'video.muted === false',
+    'inc && !w.firstRun', // ج-٢ (0.3.0) + ج-٣-تحوّل: نبضة الطبقة لجلسات الخريطة وحدها — أول المعالجة لطبقتها الآلة
+    "w.swState !== 'unfiltered' && video.muted === false", // ج-٣-تحوّل (§٢-2): تثبيت الكتم معلَّق في حالة بلا فلترة
     'w.pace',
     'w.held && !video.paused',
     'audio.paused',
@@ -1333,6 +1365,24 @@ const WANT_CONDITIONS = {
     'lead > 0.35',
     'confirmed',
     'lead < -0.35',
+  ],
+  // ج-٣-تحوّل (0.3.0): شروط كتلة الآلة كلها نصّاً — بوّابة القرار النقي ثم
+  // سلسلة if/else-if على الفعل، وبوّابتا التشغيل المحصون، وبوّابة إكراه الافتراضي.
+  machineTick: [
+    '!WATCH || !w.firstRun || !inc',
+    "d.action === 'pause'",
+    '!video.paused',
+    'wasUnfiltered',
+    '!diskReady',
+    'diskReady && inc.seekServe',
+    "d.action === 'resume'",
+    '!w.swUserPause && video.paused',
+    "d.action === 'switch'",
+    '!video.paused',
+    "d.action === 'none' && w.swState === 'paused'",
+    'diskReady',
+    'diskReady && inc.seekServe',
+    '!video.paused',
   ],
 };
 const parenEndAt = (text, open) => {
@@ -1405,7 +1455,7 @@ ok(`لا دالة ثابتة الإرجاع (return true/false وحدها) تُ�
 ok(`ولا دالة ثابتة الإرجاع في الملف المشحون أصلاً (المقيس الآن: ${crAll.length})`, crAll.length === 0, crAll.join(' · '));
 const syncCallees = (text) => {
   const b = syncBlocks(text);
-  const body = [b.gapTick, b.armGapJump, b.drift].join('\n');
+  const body = [b.gapTick, b.armGapJump, b.drift, b.machineTick].join('\n');
   const out = new Set();
   const re = /(?<![\w$.])([A-Za-z_$][\w$]*)\s*\(/g;
   let m;
@@ -1580,10 +1630,24 @@ const SCHED_NAMES = ['setInterval', 'setTimeout', 'requestAnimationFrame', 'setI
  *   · `setTimeout` 8 ⇒ 9: مؤقّت واحد في `toggleModeMenu` لإرجاع المستمع بعد إدراج
  *     القائمة — حرفياً نفس نمط `toggleWatchMenu` القائم (‏`setTimeout(…, 0)`).
  * وكل زيادة جديدة بعد اليوم تُسقط هذه الفحوص حتى تُضاف وعياً هنا. */
+// العدّادات على قياس الشجرة الحالية (الدفعة ب): setTimeout +1 (دالة التوقيف
+// sleepMs في الجلب التدريجي) · on( +1 (خطّاف طبقة الأولوية على seeking —
+// **مسجَّل بعد** معالج المزامنة لأن مستخرج الكتل يأخذ أول معالج seeking
+// بالحرفيّة نفسها) · addEventListener +2 (مُعين الانتظار onceEvent + زرّ الطبقة).
+// الجلب التدريجي) · on( +1 (خطّاف طبقة الأولوية على seeking — **مسجَّل بعد**
+// معالج المزامنة لأن  يأخذ أول معالج seeking بالحرفيّة نفسها)
+// · addEventListener +2 ( + زرّ الطبقة).
 const COUNT_WANT = {
-  setInterval: 5, setTimeout: 9, on: 10, addEventListener: 16,
-  requestAnimationFrame: 0, setImmediate: 0, queueMicrotask: 0,
-  propHandlers: 0, timerProps: 6,
+  // on 11→12: ج-٣ (0.3.0) — معالج القفز الثاني على `seeking` في وضع الوحدات
+  // (وعي القفز: موضع لا يغطيه المخزن ⇒ seekServe فورية من القرص).
+  // setInterval 5→6 وtimerProps 6→7: ج-٣-تحوّل (0.3.0) — نبضة آلة المواضع
+  // غير المفلترة كل 250ms (w.swTimer = setInterval(machineTick, 250)) — كل
+  // انتقال فيها مُسجَّل في السجل المرئي والقرار نقّي مُفسَّد.
+  // addEventListener 18→19: زرّ «أكمل دون فلترة» على طبقة الانتظار (§٢-2).
+  // خيار أ (ClipChunkDeck): 4 مستمعات للمحطتين + مؤقت أولوية تلقائية (setTimeout) + microtask لواجهة loadedmetadata.
+  setInterval: 6, setTimeout: 11, on: 12, addEventListener: 23,
+  requestAnimationFrame: 0, setImmediate: 0, queueMicrotask: 1,
+  propHandlers: 0, timerProps: 7,
 };
 const countScan = (text) => {
   const txt = stripLiterals(text);
@@ -1848,7 +1912,7 @@ const CONST_FALSE_RE = /\bif\s*\(\s*(?:false|0|null|undefined|''|""|!\s*(?:true|
 const constFalseHits = (text) => (stripComments(text).match(CONST_FALSE_RE) || []);
 ok(`لا شرط ثابت كاذب في الملف المشحون: if (false) · if (0) · if (null) · if (undefined) · if (!true) · if ('') (وجد ${constFalseHits(src).length})`,
   constFalseHits(src).length === 0, constFalseHits(src).join(' · '));
-const W_STATE_PROPS = ['audio', 'drift', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'tracePulse', 'url', 'video'];
+const W_STATE_PROPS = ['abortInc', 'audio', 'drift', 'firstRun', 'gap', 'gapTimer', 'handlers', 'held', 'loadLogged', 'onJobDone', 'overlayRemove', 'pace', 'paceTimer', 'pendingLead', 'prevMuted', 'prevRate', 'selfRate', 'selfSeek', 'stalled', 'swOrigin', 'swState', 'swTimer', 'swUserPause', 'toggleHear', 'tracePulse', 'url', 'video']; // ج-٣-تحوّل: firstRun/swState/swTimer/swUserPause — حالة آلة المواضع غير المفلترة · إ2: swOrigin لتمييز أصل الزرّ عن الطبقة · إ10: abortInc لإيقاف المضخّة التدريجية عند التوقف · طلب المالك 2026-11-24: toggleHear — الزرّ تبديل سماع لا إيقاف · إ4: onJobDone لإعلام جلسة البث باكتال المهمّة ومنع وميض الانتظار عند البحث
 const wPropsOf = (text) => {
   const out = new Set();
   const re = /\bw\.([A-Za-z_$][\w$]*)/g;
@@ -1887,7 +1951,9 @@ ok(`ولا وصول محسوب إلى w: w[…] بمفتاح غير حرفي (و
   computedWKeys(src).length === 0, computedWKeys(src).join(' · '));
 // H3: `kept` مُعطى من مسار المعالجة (`LAST.kept`) ولا يُظلَّل — تظليله بمصفوفة فارغة كان
 // يُعطّل التسريع **صامتاً** (كل فجوة تُقرأ «لا مقاطع محفوظة» ⇒ cut دائماً).
-const KEPT_BINDING = 'const kept = LAST.kept;';
+// **ج-٣-تحوّل (0.3.0)**: الصيغة صارت بشرط — جلسة أول معالجة (بلا LAST) خريطتها
+// **هوية بالتصميم** (§٣-2)، وجلسة ذات خريطة تأخذ `LAST.kept` كما كان حرفياً.
+const KEPT_BINDING = "const kept = (LAST && Array.isArray(LAST.kept)) ? LAST.kept : [];";
 const keptBindings = (text) => (stripLiterals(text).match(/(?:const|let|var)\s+kept\b/g) || []);
 const keptParamsInStartWatch = (text) => {
   const b = extractBlock(stripLiterals(text), 'async function startWatch()');
@@ -2270,6 +2336,182 @@ for (const [label, mutant] of sinkMuts) {
   const fell = mutant !== src ? sinkScan(mutant) : [];
   ok(`مُفسَد ${label}`, mutant !== src);
   ok(`  والحارس يسقط عليه (سقط: ${fell.join(' · ') || 'لا شيء'})`, mutant !== src && fell.length > 0);
+}
+
+// ─── ج-١ (0.3.0): ما يُحقن في سياق الصفحة يجب أن يكون web_accessible ───
+// `chrome.runtime.getURL('X')` داخل content.js يجلب الأصل في **سياق الصفحة**،
+// والمتصفح يرفض الجلب ما لم يعلن المانيفست `web_accessible_resources` له —
+// العطل الميداني ج-١ (2026-10-07): أيقونة الطبقة الدوّارة بلا صورة، لأن
+// المانيفست بلا المفتاح. الحارس يستخرج كل أصول getURL من content.js
+// ويشترط تغطيتها جميعاً، ويُفسَد بحذف المفتاح من المانيفست.
+const MANIFEST_FILE = path.resolve(__dirname, '..', 'browser-extension', 'manifest.json');
+const extManifest = JSON.parse(fs.readFileSync(MANIFEST_FILE, 'utf8'));
+const warEntries = Array.isArray(extManifest.web_accessible_resources)
+  ? extManifest.web_accessible_resources
+  : [];
+const warResources = new Set(
+  warEntries.flatMap((r) => (typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [])),
+);
+const pageInjected = [...src.matchAll(/chrome\.runtime\.getURL\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+ok('ج-١: content.js يحقن أصلاً واحداً على الأقل في سياق الصفحة (وإلا فالفحص بلا موضوع)', pageInjected.length > 0);
+ok(`ج-١: المانيفست يعلن web_accessible_resources (الأصول المحقونة: ${pageInjected.join(' · ') || 'لا شيء'})`, pageInjected.every((a) => warResources.has(a)) && warResources.size > 0);
+for (const asset of pageInjected) {
+  ok(`ج-١: ${asset} مُعلن`, warResources.has(asset));
+}
+{
+  // مُفسَد الذات: بحذف المفتاح من المانيفست يجب أن يسقط فحص التغطية كله.
+  const stripped = JSON.parse(JSON.stringify(extManifest));
+  delete stripped.web_accessible_resources;
+  const strippedRes = new Set(
+    (Array.isArray(stripped.web_accessible_resources) ? stripped.web_accessible_resources : []).flatMap((r) =>
+      typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [],
+    ),
+  );
+  const fell = pageInjected.filter((a) => !strippedRes.has(a));
+  ok(`مُفسَد ج-١: حذف web_accessible_resources من المانيفست ⇒ الحارس يسقط (سقط: ${fell.length})`, pageInjected.length > 0 && fell.length === pageInjected.length);
+}
+
+/* ── بلاغ المالك 2026-11-24 (عطل «المؤشر جارٍ الجلب لا يتوقف») ─────────────
+ * المضخّة تُبلّغ التقدّم (onProg) طوال عملها، والجلسة تبدأ وتضبط الزرّ
+ * «⏸ إيقاف» (WATCH_VIEW='watching') بينما المضخّة ما تزال تلحق الوحدات —
+ * بلا بوابة الحالة كان النداء التالي يعيد كتابة الزرّ «جارٍ الجلب… X%»
+ * فوق حالته فيبدو عالقاً حتى انتهاء المعالجة. البوابة نقية تُقاس هنا. */
+{
+  const b = extractBlock(src, 'function fetchProgressVisible');
+  if (!b) {
+    ok('عطل ١: دالة fetchProgressVisible موجودة', false, 'الدالة غائبة عن المشحون');
+  } else {
+    try {
+      const f = new Function(`${b.full} return fetchProgressVisible;`)();
+      ok('عطل ١: fetching ⇒ التقدّم يُعرض', f('fetching') === true);
+      for (const v of ['watching', 'ready', 'disabled']) {
+        ok(`عطل ١: ${v} ⇒ التقدّم لا يُكتب فوق حالته`, f(v) === false);
+      }
+      // مُفسَد: النسخة العتيقة «التقدّم دائماً» يجب أن تُسقط.
+      const always = new Function(b.full.replace("view === 'fetching'", 'true') + ' return fetchProgressVisible;')();
+      ok('مُفسَد عطل ١: «التقدّم دائماً» يُسقط الحارس', always('watching') === true && f('watching') === false);
+    } catch (e) {
+      ok('عطل ١: بناء الدالة النقية', false, String(e));
+    }
+  }
+  // الأسلاك: onProg يمرّ بالبوابة قبل كتابة النصّ (نصّياً — الدالة مغلقة داخل
+  // startWatch فلا تُبنى وحدها، وهو أسلوب الحارس مع دوال الحالة).
+  const onProgBlock = extractBlock(src, 'const onProg = (p) =>');
+  ok('عطل ١: onProg يمرّ ببوابة fetchProgressVisible(WATCH_VIEW) قبل الكتابة',
+    !!onProgBlock && onProgBlock.body.includes('fetchProgressVisible(WATCH_VIEW)') &&
+    onProgBlock.body.indexOf('fetchProgressVisible(WATCH_VIEW)') < onProgBlock.body.indexOf('textContent'));
+  ok('عطل ١: onProg يعود مبكراً على البوابة', !!onProgBlock && /return;/.test(onProgBlock.body));
+}
+
+/* ── بلاغ المالك 2026-11-24 (عطل «appendBuffer: SourceBuffer is full» >5 د) ─
+ * الإلحاق الأمامي غير المحدود يملأ المخزن الواحد بينما الصوت لم يبدأ (لا
+ * موضع تشغيل يُفرَّغ خلفه) ⇒ الخطأ الحرفي الذي رآه المالك. العلاج: إلحاق
+ * محدود الأمام (انتظار على الاستهلاك) + هدف اقتطاع نقية لا يهدم ما لم
+ * يُسمع بعد من البداية. الدالتان نقيّتان تُبنىان وتُقاسان هنا. */
+{
+  const need = extractBlock(src, 'function aheadRoomNeeded');
+  const trim = extractBlock(src, 'function quotaTrimTarget');
+  ok('عطل ٢: الدالتان النقيّتان موجودتان', !!need && !!trim);
+  if (need && trim) {
+    try {
+      const fNeed = new Function(`${need.full} return aheadRoomNeeded;`)();
+      ok('عطل ٢: 100 أمام موضع 0 وسقف 90 ⇒ انتظار', fNeed(100, 0, 90) === true);
+      ok('عطل ٢: 80 أمام 0 وسقف 90 ⇒ إلحاق', fNeed(80, 0, 90) === false);
+      ok('عطل ٢: 240 أمام 150 (فارق 50) ⇒ إلحاق', fNeed(240, 150, 90) === false);
+      ok('عطل ٢: 250 أمام 150 (فارق 100) ⇒ انتظار', fNeed(250, 150, 90) === true);
+      ok('عطل ٢: قيم غائبة (null/undefined) ⇒ لا انتظار', fNeed(null, null, 90) === false);
+      // مُفسَد: سقف مُهمل («انتظر دائماً») يجب أن يُسقط.
+      const mutant = new Function(need.full.replace('> maxAhead', '> 0') + ' return aheadRoomNeeded;')();
+      ok('مُفسَد عطل ٢: سقف مهمل (فارق 0) ⇒ الحارس يسقط', mutant(240, 150, 90) === true && fNeed(240, 150, 90) === false);
+
+      const fTrim = new Function(`${trim.full} return quotaTrimTarget;`)();
+      ok('عطل ٢: تشغيل 200 ونهاية 300 وهامش 30 ⇒ اقتطاع حتى 170', fTrim(200, 300, 30) === 170);
+      ok('عطل ٢: تشغيل 20 (≤ الهامش) ⇒ صفر — لا هدم لما لم يُسمع', fTrim(20, 300, 30) === 0);
+      ok('عطل ٢: لا موضع تشغيل (0) ⇒ صفر', fTrim(0, 300, 30) === 0);
+      ok('عطل ٢: الاقتطاع يتجاوز النهاية ⇒ صفر', fTrim(400, 300, 30) === 0);
+      ok('عطل ٢: هامش غائب ⇒ صفر (لا اقتطاع بلا معلَم)', fTrim(200, 300, null) === 0);
+    } catch (e) {
+      ok('عطل ٢: بناء الدالتين', false, String(e));
+    }
+  }
+  // الأسلاك: المضختان تنتظران بوابة الاستهلاك قبل الإلحاق (نافذة نصّية قبل
+  // نداء الإلحاق — التعليمة ليست كتلة بأقواس فيُعذَر استخراجها)، وحارس
+  // الامتلاء يقرأ هدف الاقتطاع من الدالة النقية بالهامش الممرَّر.
+  const growIdx = src.indexOf('await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs)');
+  ok('عطل ٢: مضخّة الملف النامي تنتظر aheadRoom قبل الإلحاق',
+    growIdx >= 0 && src.slice(Math.max(0, growIdx - 300), growIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+  const unitIdx = src.indexOf('await appendUnit(k, bytes)');
+  ok('عطل ٢: مضخّة الوحدات تنتظر aheadRoom قبل الإلحاق',
+    unitIdx >= 0 && src.slice(Math.max(0, unitIdx - 300), unitIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+  const quotaBlock = extractBlock(src, 'async function appendWithQuotaGuard');
+  ok('عطل ٢: حارس الامتلاء يقرأ هدف الاقتطاع من quotaTrimTarget', !!quotaBlock && quotaBlock.body.includes('quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS)'));
+}
+
+/* ── طلب المالك 2026-11-24: حقن تلقائي + الزرّ تبديل سماع لا إيقاف ────────
+ * (١) اكتمال المعالجة ⇒ startWatch تلقائياً بعلم طيران واحد (لا جلسة
+ * مزدوجة من نبضتَي poll). (٢) الزرّ أثناء الجلسة = تبديل معالج⇄أصلي لوهلة
+ * لا إيقافاً كاملاً. (٣) enterUnfiltered يوقف الصوت المعالج صراحةً (مسار
+ * الزرّ يأتي والفلتر يعمل — بلا الوقف صوتان معاً). الدوال مغلقة داخل
+ * الجلسة فالفحوص نصّية بأسلوب الحارس مع دوال الحالة. */
+{
+  // نقرة زر المشاهدة تحديداً: مرساة النداء الفريدة (المعالج والوضع لنمطَي
+  // click آخران قبله — فالنافذة النصّية حول toggleHear هي حصراً معالج المشاهدة).
+  const toggleIdx = src.indexOf('WATCH.toggleHear');
+  const handlerWin = toggleIdx >= 0 ? src.slice(Math.max(0, toggleIdx - 500), toggleIdx + 120) : '';
+  ok('طلب ٥: نقرة الزرّ أثناء الجلسة تُنادي toggleHear لا stopWatch',
+    toggleIdx >= 0 && handlerWin.includes("btn.addEventListener('click'") && !handlerWin.includes('stopWatch()'));
+  ok('طلب ٥: علم طيران الحقن التلقائي معلن', src.includes('let autoWatchInFlight = false;'));
+  const pollBlock = extractBlock(src, 'function poll()');
+  ok('طلب ٥: اكتمال poll ⇒ الحقن التلقائي بعلم الطيران بلا جلسة قائمة',
+    !!pollBlock && pollBlock.body.includes('autoWatchInFlight') && pollBlock.body.includes('startWatch()'));
+  const enterBlock = extractBlock(src, 'const enterUnfiltered = (origin) => {');
+  ok('طلب ٥: enterUnfiltered يوقف الصوت المعالج (لا صوتين معاً)',
+    !!enterBlock && enterBlock.body.includes('audio.pause()'));
+  const returnBlock = extractBlock(src, 'const returnToFiltered = () => {');
+  const rdBlock = extractBlock(src, 'function returnDecide');
+  const rdFn = rdBlock ? new Function(`${rdBlock.full} return returnDecide;`)() : null;
+  ok('طلب ٥ / إ10-ف3: returnToFiltered يفرّق المغطى من غير المغطى عبر returnDecide النقية',
+    !!returnBlock && returnBlock.body.includes('returnDecide(') &&
+    returnBlock.body.includes('overlayForPosition(now)') &&
+    !!rdFn && rdFn(true, true).next === 'filtered' && rdFn(true, false).next === 'paused' && rdFn(false, false).next === 'filtered');
+  const toggleBlock = extractBlock(src, 'const toggleHear = () => {');
+  ok('طلب ٥: toggleHear يبدّل بالحالة (unfiltered ⇒ عودة، سواه ⇒ أصلي)',
+    !!toggleBlock && toggleBlock.body.includes("w.swState === 'unfiltered'"));
+  // مُفسَد: نمط النقر العتيق (إيقاف الجلسة كاملةً) يجب أن يكون غائباً —
+  // عودته يعني عودَ عطل «الزرّ يوقف» الذي طلبه المالك تغييره.
+  ok('مُفسَد طلب ٥: نمط النقر العتيق (if (WATCH) stopWatch()) غائب',
+    !src.includes('if (WATCH) stopWatch();'));
+}
+
+/* ── طلب المالك 2026-11-24 (>15 د): سقف الصمت لا يقتل تنزيلاً طويلاً ──────
+ * الفيديو الطويل قد يتجاوز خمس دقائق **تنزيلاً** قبل أول وحدة/شريحة — فمضيّ
+ * تقدّم المهمّة نفسها (running.pct يرتفع على مهمّة الصفحة) يعيد عدّاد
+ * الصمت في المضختين، والتجمد (لا وحدة ولا تقدّم) يبقى هو العطل وحده.
+ * القرار نقية تُبنى وتُقاس هنا. */
+{
+  const b = extractBlock(src, 'function runProgressAdvances');
+  ok('طلب ٤: الدالة النقية موجودة', !!b);
+  if (b) {
+    try {
+      const f = new Function(`${b.full} return runProgressAdvances;`)();
+      ok('طلب ٤: pct يرتفع على مهمّة الصفحة ⇒ يعيد العدّاد', f(0.5, 0.3, true) === true);
+      ok('طلب ٤: pct بالقيمة نفسها ⇒ لا إعادة (لا تقدّم)', f(0.5, 0.5, true) === false);
+      ok('طلب ٤: pct يتراجع ⇒ لا إعادة', f(0.3, 0.5, true) === false);
+      ok('طلب ٤: مهمّة صفحة أخرى ⇒ لا إعادة', f(0.9, 0.3, false) === false);
+      ok('طلب ٤: بلا رقم ⇒ لا إعادة', f(undefined, 0.3, true) === false);
+      // مُفسَد: إسقاط شرط الارتفاع (كل رقم يكفي) يجب أن يُسقط.
+      const mutant = new Function(b.full.replace('pct > lastPct', 'pct >= lastPct') + ' return runProgressAdvances;')();
+      ok('مُفسَد طلب ٤: «≥» بدل «>» (التجمد لا يُرصد) ⇒ الحارس يسقط', mutant(0.5, 0.5, true) === true && f(0.5, 0.5, true) === false);
+    } catch (e) {
+      ok('طلب ٤: بناء الدالة', false, String(e));
+    }
+  }
+  const unitsLoop = extractBlock(src, 'for (let k = startUnit; ; k++)');
+  ok('طلب ٤: مضخّة الوحدات تفحص تقدّم المهمّة وتعيد العدّاد',
+    !!unitsLoop && unitsLoop.body.includes('runProgressAdvances') && /quiet = 0;\s+lastRunPct = run\.pct;/.test(unitsLoop.body));
+  const growWhile = extractBlock(src, 'let lastRunPct = 0;');
+  ok('طلب ٤: مضخّة الملف النامي تفحص تقدّم المهمّة أيضاً',
+    !!growWhile && growWhile.body.includes('runProgressAdvances'));
 }
 
 console.log('');

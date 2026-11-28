@@ -20,6 +20,25 @@ const i18n = {
     set_notify: 'إشعارات الانتهاء + صوت خفيف',
     // مجموعة الإعدادات: عناوين الأقسام الخمسة (الترتيب مقصود: الأداء ← المراقبة ← التكامل ← النظام ← الأدوات)
     settings_title: 'الإعدادات',
+    // تصميم 0.3.0 («Clay & Coal»): ترويسة الشاشة وعناوين البطاقات الفرعية —
+    // نصوص جاءت في code.html بلا مفاتيح فأُعطيت مفاتيح لا تُترك عربية ثابتة.
+    settings_subtitle: 'تخصيص محرك الفصل، وتسريع الرسوميات، والمراقبة التلقائية، وبوت تيليجرام.',
+    settings_categories: 'فئات الإعدادات',
+    card_perf_desc: 'نموذج الفصل وذاكرة الرسوميات (GPU).',
+    set_cuda_desc: 'تشغيل نموذج الفصل على بطاقة الرسوميات المخصصة بدل المعالج الرئيسي.',
+    provider_line_label: 'المزوّد الفعّال حالياً:',
+    set_notify_desc: 'إشعار في مركز إشعارات ويندوز مع نغمة خفيفة عند انتهاء كل ملف.',
+    card_watch_desc: 'مراقبة مجلد مخصص ومعالجة ما يُودَع فيه تلقائياً.',
+    watch_enable_desc: 'مراقبة مجلد محدد ومعالجة أي ملف جديد يُسحب إليه في الخلفية.',
+    card_bridge_desc: 'ربط البرنامج بإضافة المتصفح لإرسال المقاطع مباشرة.',
+    btn_bridge_desc: 'إرسال روابط الفيديو بضغطة ومشاهدتها بعد المعالجة داخل الصفحة.',
+    card_tg_desc: 'استقبال الفيديوهات وعزل الموسيقى تلقائياً عبر مراسلة البوت.',
+    tg_pair_title: 'لوحة إعدادات واقتران البوت',
+    tg_pair_desc: 'إدخال توكن BotFather، واستخراج رمز الاقتران، وتحديد المعرّف الموثوق.',
+    card_system_desc: 'بدء التشغيل مع ويندوز وفحص التحديثات.',
+    card_tools_desc: 'صيانة أدوات تنزيل الوسائط والتشفير.',
+    set_ytdlp_auto_desc: 'فحص وتحديث yt-dlp دورياً لضمان استمرار عمل الروابط.',
+    card_about_desc: 'بيانات الإصدار، والترخيص، والمكتبات المفتوحة المصدر.',
     set_group_perf: 'الأداء والمعالجة',
     // تبويبات الشاشة المستقلة (نافذة الإعدادات) — والمفاتيح القائمة تُعاد
     // استعمالها حيث تطابق المعنى، وهذا المفتاح وحده جديد (لا مقابل له).
@@ -90,10 +109,8 @@ const i18n = {
     bridge_page_link: 'صفحة إضافة المتصفح — التثبيت والشرح',
     autostart_label: 'التشغيل مع بدء تشغيل ويندوز',
     autostart_hint: 'يقلع في الخلفية بلا نافذة، ليبقى بوت تيليجرام وتكامل المتصفح جاهزين — وتفتح النافذة متى شئت من أيقونة الشريط.',
-    autostart_ask_title: 'تشغيل HaramLite مع بدء تشغيل ويندوز؟',
-    autostart_ask_body: 'سيعمل البرنامج في الخلفية بلا فتح نافذة، فيبقى بوت تيليجرام وتكامل المتصفح جاهزين بعد كل إقلاع. يمكنك تغيير هذا في أي وقت من الإعدادات.',
-    autostart_yes: 'نعم، شغّله مع النظام',
-    autostart_no: 'لا، لاحقاً',
+    // نافذة السؤال حُذفت (طلب المالك 2026-11-24/١١ — التفعيل تلقائي نظيف:
+    // التثبيت يكتب مفتاح Run وبقية الإقلاعات تُفعَّل صامتةً).
     tg_title: 'بوت تيليجرام',
     tg_enable: 'تفعيل بوت تيليجرام',
     tg_token: 'توكن البوت (من BotFather)',
@@ -146,6 +163,8 @@ const i18n = {
     tg_pair_hint: 'أرسل هذا الرمز إلى بوتك في تيليجرام لربط حسابك (صالح 10 دقائق).',
     tg_advanced: 'إعدادات متقدمة: خادم Bot API محلي (حتى 2GB وبالجودة الأصلية)',
     tg_local_note: 'يُشغَّل الخادم من حسابك في my.telegram.org؛ اتركه فارغاً لاستخدام السحابة (حد 50MB إرسال / 20MB استلام).',
+    tg_local_confirm_loopback: 'خادم Bot API محلي ({url}) — التوكن يُرسل إلى خادم يعمل على جهازك. أتحفظ؟',
+    tg_local_confirm_external: 'تحذير: خادم Bot API خارج جهازك ({url}) — التوكن سيُرسل إليه خارج جهازك. أتأكّد الحفظ؟',
     tg_off: 'البوت متوقف',
     tg_on: 'البوت يعمل',
     tg_paired: 'مقترن',
@@ -256,6 +275,16 @@ const i18n = {
     sep_failed: 'فشل الفصل:',
     dl_done: 'تم التنزيل:',
     dl_failed: 'فشل التنزيل:',
+    // مالك 2026-11-24/٩-١٠ — قوائم التشغيل: نافذة العدد والتأكيد وحلقة التحميل.
+    pl_confirm_title: 'قائمة تشغيل',
+    pl_confirm_body: 'الرابط قائمة تشغيل فيها {n} فيديو. هل تريد تحميلها جميعاً؟ (كل واحد يُحقن مباشرة في طابور المعالجة ويُحذف بعد معالجته)',
+    pl_load_all: 'تحميل الكل',
+    pl_load_first: 'الأول فقط',
+    pl_cancel: 'إلغاء',
+    dl_playlist_progress: '📥 جارٍ التنزيل {k}/{n}…',
+    dl_playlist_done: 'اكتمل تحميل القائمة: {ok} بنجاح{fail}',
+    dl_playlist_cancelled: '🛑 أُوقِف تحميل القائمة — ما نُزِّل بقي في الطابور',
+    dl_playlist_stopped: 'توقّف التحميل بعد {n} فشلاً متتالياً — ما نُزِّل بقي في الطابور',
     batch_label: '📦 الدفعة:',
     batch_done: 'اكتملت الدفعة:',
     batch_failed_list: 'فشل:',
@@ -350,6 +379,7 @@ const i18n = {
     // في الاتجاهين بثوابت `E_*` في `bridge.rs`. ويحرس التقابلَ في الاتجاهين
     // `src/__tests__/errorTextSurface.test.ts`، ويُعرض عبر `errText`.
     'u.not_due': 'لم يحن موعد فحص التحديث بعد',
+    'u.busy': 'تحديث yt-dlp قيد التنفيذ بالفعل — انتظر انتهاءه',
     'u.fetch_failed': 'تعذّر فحص التحديث — تعذّر الوصول إلى بيانات الإصدار',
     'u.already_current': 'yt-dlp محدّث بالفعل',
     'u.sums_fetch_failed': 'تعذّر جلب ملف المجاميع الموقّعة',
@@ -372,6 +402,23 @@ const i18n = {
     err_no_audio: '⚠ No audio track in this file',
     set_notify: 'Completion notifications + sound',
     settings_title: 'Settings',
+    settings_subtitle: 'Tune the separation engine, GPU acceleration, the watch folder, and the Telegram bot.',
+    settings_categories: 'Categories',
+    card_perf_desc: 'The separation model and GPU memory.',
+    set_cuda_desc: 'Run the separation model on the dedicated GPU instead of the CPU.',
+    provider_line_label: 'Effective provider:',
+    set_notify_desc: 'A Windows notification with a soft chime when each file finishes.',
+    card_watch_desc: 'Watch a dedicated folder and process what lands in it automatically.',
+    watch_enable_desc: 'Watch a chosen folder and process new files dropped into it in the background.',
+    card_bridge_desc: 'Connect the app to the browser extension for one-click sending.',
+    btn_bridge_desc: 'Send video links in one click and watch the result in the page.',
+    card_tg_desc: 'Send videos to the bot and get the music isolated automatically.',
+    tg_pair_title: 'Bot setup and pairing',
+    tg_pair_desc: 'Enter the BotFather token, read the pairing code, and pin the trusted user ID.',
+    card_system_desc: 'Windows startup and update checks.',
+    card_tools_desc: 'Maintain the media download and encoding tools.',
+    set_ytdlp_auto_desc: 'Check and update yt-dlp periodically so downloads keep working.',
+    card_about_desc: 'Version, licence, and open-source libraries.',
     set_group_perf: 'Performance & processing',
     set_tab_update: 'Updates & maintenance',
     settings_back: 'Back',
@@ -430,10 +477,7 @@ const i18n = {
     bridge_page_link: 'Browser extension page — install and guide',
     autostart_label: 'Start with Windows',
     autostart_hint: 'Boots in the background with no window so the Telegram bot and browser integration stay ready — open the window any time from the tray icon.',
-    autostart_ask_title: 'Start HaramLite with Windows?',
-    autostart_ask_body: 'The app will run in the background without opening a window, so the Telegram bot and browser integration stay ready after every boot. You can change this any time in the settings.',
-    autostart_yes: 'Yes, start with Windows',
-    autostart_no: 'Not now',
+    // Same removal as the Arabic block (owner request 2026-11-24/11).
     tg_title: 'Telegram bot',
     tg_enable: 'Enable Telegram bot',
     tg_token: 'Bot token (from BotFather)',
@@ -469,6 +513,8 @@ const i18n = {
     tg_pair_hint: 'Send this code to your bot on Telegram to link your account (valid 10 minutes).',
     tg_advanced: 'Advanced: local Bot API server (up to 2GB, original quality)',
     tg_local_note: 'Run the server with your own credentials from my.telegram.org; leave empty to use the cloud (50MB send / 20MB receive).',
+    tg_local_confirm_loopback: 'Local Bot API server ({url}) — the token will be sent to a server running on your own machine. Save?',
+    tg_local_confirm_external: 'Warning: a Bot API server outside your machine ({url}) — the token will be sent to it outside your machine. Confirm saving?',
     tg_off: 'Bot stopped',
     tg_on: 'Bot running',
     tg_paired: 'Paired',
@@ -560,6 +606,16 @@ const i18n = {
     sep_failed: 'Separation failed:',
     dl_done: 'Downloaded:',
     dl_failed: 'Download failed:',
+    // Same semantic block as the Arabic one (owner request 2026-11-24/9-10).
+    pl_confirm_title: 'Playlist',
+    pl_confirm_body: 'The URL is a playlist with {n} videos. Download all of them? (each one is queued for processing directly and deleted after it is processed)',
+    pl_load_all: 'Download all',
+    pl_load_first: 'First only',
+    pl_cancel: 'Cancel',
+    dl_playlist_progress: '📥 Downloading {k}/{n}…',
+    dl_playlist_done: 'Playlist download complete: {ok} succeeded{fail}',
+    dl_playlist_cancelled: '🛑 Playlist download stopped — what was downloaded stays in the queue',
+    dl_playlist_stopped: 'Download stopped after {n} consecutive failures — what was downloaded stays in the queue',
     batch_label: '📦 Batch:',
     batch_done: 'Batch complete:',
     batch_failed_list: 'Failed:',
@@ -629,6 +685,7 @@ const i18n = {
     'code.unknown_message': 'Unknown message between the extension and the app',
     'code.bad_input': 'Invalid request',
     'u.not_due': 'The update check is not due yet',
+    'u.busy': 'A yt-dlp update is already in progress — wait for it to finish',
     'u.fetch_failed': 'The update check could not reach the release data',
     'u.already_current': 'yt-dlp is already up to date',
     'u.sums_fetch_failed': 'Could not fetch the signed checksum file',
@@ -717,7 +774,10 @@ export function applyLang(): void {
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
     const key = el.dataset.i18n as keyof (typeof i18n)['ar'];
-    el.innerHTML = i18n[lang][key];
+    // د10: حارس المفتاح المفقود، مثل فرعَي aria/title المجاورين — بلا الحارس
+    // يُكتب النصّ الحرفي «undefined» مكان التسمية. (د9: النصّ الساكن المقابل
+    // في index.html مُزامَن مع هذا الجدول، واختبار i18nParity يقيس التزامن.)
+    if (i18n[lang][key] !== undefined) el.innerHTML = i18n[lang][key];
   });
   // Accessible names for icon-only controls / regions, kept symmetric with the
   // visible label (WCAG 2.5.3 label in name).
@@ -742,12 +802,32 @@ export function currentLang(): 'ar' | 'en' {
 
 export { i18n };
 
+/** تلوين زرّي اللغة من **اللغة الحالية** — لا ترميز ثابت في HTML: كان «AR»
+ *  مضيئاً بحرف في الترميز فبقي كذلك بعد التبديل للإنجليزية فيبدو الزرّ
+ *  معطّلاً (النتيجة الثانية المقيسة للعطل). */
+function paintLangButtons(): void {
+  for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('#lang-toggle button[data-lang]'))) {
+    const active = b.dataset.lang === lang;
+    b.classList.toggle('text-clay-accent', active);
+    b.classList.toggle('font-bold', active);
+    b.classList.toggle('text-on-surface-variant', !active);
+  }
+}
+
 export function wireLang(): void {
-  document.getElementById('lang-toggle')?.addEventListener('click', () => {
-    lang = lang === 'ar' ? 'en' : 'ar';
+  document.getElementById('lang-toggle')?.addEventListener('click', (ev) => {
+    // ج-١ (0.3.0): «EN» يختار الإنجليزية و«AR» العربية — **لا قلب**: الضغط على
+    // لغتك الحالية لا يغيّر شيئاً (كان يقلب دائماً: «AR» وأنت عربي ⇒ إنجليزية).
+    const btn = (ev.target as HTMLElement).closest?.('button[data-lang]') as HTMLButtonElement | null;
+    if (!btn) return;
+    const want: 'ar' | 'en' = btn.dataset.lang === 'en' ? 'en' : 'ar';
+    if (want === lang) return;
+    lang = want;
     localStorage.setItem('hl.lang', lang);
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
+    paintLangButtons();
     location.reload(); // simplest reliable full relabel
   });
+  paintLangButtons();
 }

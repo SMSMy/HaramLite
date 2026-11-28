@@ -5,7 +5,7 @@
 > **What this file is:** documentation of every external component **distributed** with HaramLite (inside the installer or in GitHub releases), with its licence and its source.
 > **What it is not:** it is not legal advice — it is a technical record of measured facts, and every item I could not prove is marked **"needs verification"** and I did not invent a licence for it.
 >
-> **Last updated:** 2026-09-15 · **Reference version:** 0.2.5 (engine: an FFmpeg build under **LGPLv3**) · **Auditor:** an A→Z audit session + measurements of release 0.2.5.
+> **Last updated:** 2026-11-21 (m3: z5+z3+z11+z8 — see the review notes below) · **Reference version:** 0.2.5 (engine: an FFmpeg build under **LGPLv3**) · **Auditor:** an A→Z audit session + measurements of release 0.2.5.
 >
 > **A source-conformance review (2026-09-25 · on `0db0ade` · the version in the tree is 0.2.8):** **every
 > item** in this file was re-measured against **the shipped sources themselves** (`bin/**` · `models/**` ·
@@ -18,6 +18,13 @@
 >
 > **And the limit of this review:** what was measured is **conformance to the sources**, not **the
 > interpretation of licences** — and no licence type was changed in any item.
+>
+> **A 2026-11-21 review (m3/z5+z3):** the missing measured sizes were added to the two tables
+> (the model 66,762,490 bytes · `vc_redist` 25,635,768 bytes), the NVIDIA licence text finished
+> being shipped with the assets on `assets-v1` (section 2), and the fidelity guard
+> (`scripts/check-notices-fidelity.cjs` via `pnpm notices:fidelity`) measures every claim in
+> this file and its Arabic original against the tree's sources at every run — any edit without a
+> measurement is caught loudly.
 
 ---
 
@@ -29,7 +36,7 @@
 | FFprobe | `bin/ffprobe.exe` (125.9 MiB · 132,033,536 bytes) | `n8.1.2-52-g5a03dfa0f6-20260914` (the same build) | **LGPLv3** | ✅ the same configuration line · and the hash of our published asset is `sha256:01af86fa…5b94dab` |
 | yt-dlp | `bin/yt-dlp.exe` (17.0 MB · 17,840,399 bytes) | **`2026.08.19`** (measured 2026-09-25 with `yt-dlp --version` on the shipped binary) | **Unlicense** | ✅ the GitHub page: `yt-dlp/yt-dlp` · and the hash of our asset is `sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a` (pinned in `repair.rs` and `fetch_redist.js`) |
 | Separation model | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB) | UVR-MDX-NET | **MIT** — with mandatory attribution | ✅ its original is published in `TRvlvr/model_repo` (the `all_public_uvr_models` release) under the same name and size |
-| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB) | Microsoft | Microsoft's redistribution licence | ✅ the official page: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (its existence is verified) — and our obligation: including the reference to it alongside the distribution |
+| VC++ Redistributable | `vc_redist.x64.exe` (~24 MB · 25,635,768 bytes) | Microsoft | Microsoft's redistribution licence | ✅ the official page: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (its existence is verified) — and our obligation: including the reference to it alongside the distribution |
 
 > **Re-measured 2026-09-25:** the five components above are all present on disk with the exact byte
 > counts recorded here (the first four at the root of the source tree, and `vc_redist.x64.exe` inside
@@ -88,13 +95,13 @@
 > string **"1.1.2. Distribution Requirements"** is present in it. And the three version numbers above are
 > the ones the code actually pins: `$CUDA_VER = '12.8.2'` · `$CUDNN_VER = '9.12.0'` · `$ORT_VER = '1.22.0'`
 > in `.github/workflows/cuda-assets.yml`.
-**A required action:** the licence text, or an explicit reference to it, must be shipped with these assets in the release and in `assets-v1` — **not done yet.**
+**A required action — done 2026-11-21 (m3/z3):** the licence text now ships **with the assets themselves** on `assets-v1`: the `cuda-assets.yml` workflow extracts `LICENSE` from the **original cudart archive** (the same archive the shipped DLLs are copied from — so the text is version-exact, not a moving docs page; measured locally: 63,021 bytes containing "1.1.2 Distribution Requirements") and uploads it as `NVIDIA-CUDA-EULA.txt` via the payload array, and the post-upload verification includes it automatically. And with the assets inside the installer: a small reference file `licenses/NVIDIA-CUDA-REFERENCE.txt` (arriving via `"../licenses": "licenses"`) points to the shipped text and the named item — redistribution **with the assets** as the wording of item 1.1.2 requires, not a standalone copy in an MIT repository.
 
 ---
 
 ## ٣) Rust libraries (compiled into the binary)
 
-The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **597 packages, of which 596 are external**. The distribution by the licence field:
+The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **577 packages, of which 576 are external**. The distribution by the licence field:
 
 > **Measured 2026-09-25 on `0db0ade`:** **597 packages · 596 external** — matching exactly what was
 > recorded here. And **the number of distinct licence strings is ٣٢**, not ١٢: the table below was showing
@@ -102,21 +109,31 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 > (٧٠ packages), and among them are strings with an obligational effect (`BSD-3-Clause` ·
 > `CDLA-Permissive-2.0` · `0BSD` · `CC0-1.0`).
 > The table is now complete, **and the added rows are marked `[+]`** so that what changed in this review is known.
+>
+> **Re-measured 2026-11-21 (m3/z8):** removing the self-updater plugin pruned **20 packages** from the
+> graph (the plugin, `minisign-verify`, `zip`, and the `rustls-platform-verifier` chain with everything
+> under it) ⇒ **577 packages · 576 external**, and the distinct licence strings are still **٣٢** —
+> no string added and none dropped. Every count in the table was re-measured with
+> `cargo metadata --locked` — **five rows changed**: `MIT OR Apache-2.0` 282←269 · `MIT` 131←129 ·
+> `Apache-2.0 OR MIT` 57←55 · `Zlib OR Apache-2.0 OR MIT` 18←17 · `Apache-2.0 OR ISC OR MIT` 3←1.
+> **And from now on the fidelity guard measures every row of the table** (`pnpm notices:fidelity`),
+> not the totals line alone — so a package pruned or added while its table row stays put trips the
+> guard by name.
 
 | Licence | Number of packages |
 |---|---|
-| `MIT OR Apache-2.0` | 282 |
-| `MIT` | 131 |
-| `Apache-2.0 OR MIT` | 57 |
+| `MIT OR Apache-2.0` | 269 |
+| `MIT` | 129 |
+| `Apache-2.0 OR MIT` | 55 |
 | `MIT/Apache-2.0` | 28 |
-| `Zlib OR Apache-2.0 OR MIT` | 18 |
 | `Unicode-3.0` | 18 |
+| `Zlib OR Apache-2.0 OR MIT` | 17 |
 | `Unlicense OR MIT` | 9 |
 | `MPL-2.0` | 5 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 5 |
 | `ISC` | 5 |
 | `Apache-2.0` | 4 |
-| `Apache-2.0 OR ISC OR MIT` | 3 |
+| `Apache-2.0 OR ISC OR MIT` | 1 |
 | `[+] BSD-3-Clause` | 3 |
 | `[+] Apache-2.0/MIT` | 3 |
 | `[+] CDLA-Permissive-2.0` | 3 |
@@ -236,11 +253,10 @@ No external dependencies: `browser-extension/` is raw code with no libraries, ap
 - [x] **The corresponding FFmpeg source — discharged cleanly after the 0.2.5 switch**: the bundled binary is **LGPLv3** (`--enable-version3` without `--enable-gpl`), and the source revision is **declared by the binary itself** (`n8.1.2-52-g5a03dfa0f6`), and **the provider publishes its build scripts** (`BtbN/FFmpeg-Builds`: `build.sh` · `scripts.d/` · `variants/` · `patches/`) ⇒ the problem of "the provider's unpublished patches" that existed with `gyan.dev` has fallen away. And the hashes are pinned on `assets-v1`.
 - [ ] **Verifying that the bundled `bin/` really is LGPL bytes** on every release: `ffmpeg -version` must show the **absence** of `--enable-gpl`, and the file's hash must match the published asset (`ffmpeg-lgpl.exe`) — it is placed in the pre-release checklist.
 - [x] The model's licence is documented as **MIT** with the attribution required by UVR — see section ١.
-- [x] **The NVIDIA licence is referenced**: in this file (item 1.1.2) · in the `v0.2.3` release notes · in the notes of the `assets-v1` release itself (where the assets are distributed) and in the text of the `cuda-assets.yml` workflow for what follows it.
+- [x] **The NVIDIA licence is referenced**: in this file (item 1.1.2) · in the `v0.2.3` release notes · in the notes of the `assets-v1` release itself (where the assets are distributed) and in the text of the `cuda-assets.yml` workflow for what follows it. **And shipping its text was completed 2026-11-21 (m3/z3)**: `NVIDIA-CUDA-EULA.txt` is uploaded with the assets on `assets-v1` (extracted from the cudart archive itself), and `licenses/NVIDIA-CUDA-REFERENCE.txt` is a reference inside the installation folder — see section 2.
 - [x] The Tauri and plugin licences are confirmed: **MIT OR Apache-2.0** — section ٤.
 - [x] **The UVR attribution is visible to the user** — in "About the program" (`src/main.ts`: the attribution list: the model name + Ultimate Vocal Remover + Anjok07 and aufr33 + MIT + a link) and in the site footer (`docs/index.html`).
 - [x] The status of the Thmanyah font permission is up to date: **sent 2026-09-15 · and the reply arrived 2026-09-15** (Hatem Saud) = **a permission to embed in the product** + **a prohibition of public publication** + **a request to remove the 11 files from public repositories** — the details are in section ٥.
 - [ ] **Removing the 11 Thmanyah font files from the public repository** (and what follows from it: replacing the site fonts with OFL · and a font-injection mechanism in the CI build) — pending the owner's decision; the details are in section ٥.
-- [ ] **Shipping this file with the distribution — a counter-measurement (2026-09-25)**: three places in the published documentation say this file is "inside the installation folder" (`docs/RELEASE-0.2.5.md:99` · `docs/RELEASE-0.2.6.md:161` · `README.md`/`README.ar.md` in a looser wording). **And what is measured is that the bundle resources in `src-tauri/tauri.conf.json` are only four**: `"../bin"` · `"../models"` · `"../licenses"` · `"vc_redist.x64.exe"` — **and this file is not among them**, so it reaches the recipient only as a file in the repository on GitHub.
-  **And the limit of the measurement:** `tauri.conf.json` establishes **what is declared to the bundler**, not what settled into an installer built earlier — and an attempt to read the file table of a 0.2.7 installer locally **failed** (the payload is LZMA-compressed, and a control test on known names found none of them ⇒ the check is blind and nothing may be built on it).
-  So the item is **open**: either the file is added to `bundle.resources`, or the three places are corrected. **And `tauri.conf.json` was not modified in this round** (the owner's decision).
+- [x] **Shipping this file with the distribution — done 2026-11-21 (m3/z11)**: the 2026-09-25 measurement was true at its time — the bundle resources were only four and this file was not among them, so it reached the recipient only from GitHub. The decision now: **both notices files (the Arabic original and this English mirror) were added to `bundle.resources` with their two explicit paths** (the `vc_redist` pattern — no `*` wildcards): `"../THIRD-PARTY-NOTICES.md": "."` · `"../THIRD-PARTY-NOTICES.en.md": "."` — so both arrive in the installation folder with every future installer, and the "inside the installation folder" claims in `docs/RELEASE-0.2.5.md:99` and `docs/RELEASE-0.2.6.md:161` become true for everything after this tree.
+  **And the limit of the measurement:** `tauri.conf.json` establishes what is declared to the bundler, not what settled into an older installer — the final acceptance (both files present in the release build after building) is measured at closure, and the guard measures both directions of this claim at every run.

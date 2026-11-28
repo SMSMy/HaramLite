@@ -1,8 +1,11 @@
 {
   "name": "haramlite-rs",
   "private": true,
-  "version": "0.2.9",
+  "version": "0.3.0",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "predev": "tailwindcss -c ./tailwind.config.cjs -i ./src/input.css -o ./src/tailwind.css --minify",
     "dev": "vite",
@@ -23,11 +26,11 @@
     "fetch:resources": "node scripts/fetch-resources.cjs",
     "verify:resources": "node scripts/fetch-resources.cjs --verify-only",
     "versions:check": "node scripts/verify-versions.cjs",
-    "ext:guard": "node scripts/check-extension-sync.cjs && node scripts/check-css-toplevel.cjs && node scripts/check-extension-i18n.cjs && node scripts/check-extension-i18n-jsdom.cjs",
-    "ext:mutants": "node scripts/check-extension-mutants.cjs && node scripts/check-extension-i18n-mutants.cjs",
+    "ext:guard": "node scripts/check-extension-sync.cjs && node scripts/check-css-toplevel.cjs && node scripts/check-extension-i18n.cjs && node scripts/check-extension-i18n-jsdom.cjs && node scripts/check-extension-background.cjs && node scripts/check-incremental-watch.cjs && node scripts/check-incremental-watch.cjs --selfcheck",
+    "ext:mutants": "node scripts/check-extension-mutants.cjs && node scripts/check-extension-background.cjs --mutants scripts/check-extension-background-mutants.spec.cjs && node scripts/check-extension-i18n-mutants.cjs",
     "ext:i18n": "node scripts/check-extension-i18n.cjs",
     "ext:i18n:live": "node scripts/check-extension-i18n-jsdom.cjs",
-    "site:check": "node scripts/check-site-css.cjs && node scripts/check-site-pages.cjs && node scripts/check-site-tags.cjs && node scripts/check-site-arabic.cjs && node scripts/check-site-links.cjs && node scripts/site-footer-and-icon-buttons.cjs --check",
+    "site:check": "node scripts/check-site-css.cjs && node scripts/check-site-pages.cjs && node scripts/check-site-tags.cjs && node scripts/check-site-arabic.cjs && node scripts/check-site-links.cjs && node scripts/site-footer-and-icon-buttons.cjs --check && node scripts/check-docs-exclusions.cjs",
     "matrix:check": "node scripts/matrix-check.cjs",
     "browser:rows": "node scripts/check-browser-rows.mjs",
     "browser:rows:selfcheck": "node scripts/check-browser-rows.mjs --self-check",
@@ -35,11 +38,16 @@
     "separation:entry": "node scripts/check-separation-entry.cjs",
     "agent:doc": "node scripts/check-agent-doc-local.cjs",
     "agent:doc:selfcheck": "node scripts/check-agent-doc-local.cjs --self-check",
-    "notices:fidelity": "node ARCHIVE/notices-fidelity-verdict.cjs THIRD-PARTY-NOTICES.md THIRD-PARTY-NOTICES.en.md",
+    "notices:fidelity": "node scripts/check-notices-fidelity.cjs THIRD-PARTY-NOTICES.md THIRD-PARTY-NOTICES.en.md",
+    "notices:fidelity:selfcheck": "node scripts/check-notices-fidelity.cjs --selfcheck",
     "cuda:guard": "node scripts/check-cuda-assets.cjs",
     "release:assets": "node scripts/check-release-assets.cjs",
     "release:assets:cuda": "node scripts/check-release-assets.cjs --cuda-only --strict",
     "redist:guard": "node scripts/check-fetch-redist.cjs",
+    "atomic:guard": "node scripts/check-atomic-renames.cjs",
+    "atomic:guard:selfcheck": "node scripts/check-atomic-renames.cjs --selfcheck",
+    "icons:subset": "node scripts/build-icons-subset.cjs",
+    "icons:guard": "node scripts/check-icons-subset.cjs",
     "release:parity": "node scripts/check-release-parity.cjs",
     "site:latest-trust": "node scripts/check-site-latest-trust.cjs",
     "guards:selfcheck": "node scripts/check-guards-selfcheck.cjs",
@@ -49,13 +57,13 @@
     "rust:gates": "node scripts/check-rust-baselines.cjs",
     "rust:mutants": "node scripts/check-rust-mutants.cjs",
     "rust:mutants:selfcheck": "node scripts/check-rust-mutants.cjs --self-test",
+ "doc:commands": "node scripts/check-doc-commands.cjs",
     "fetch:only:guard": "node scripts/check-fetch-only.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.3",
-    "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-updater": "^2.11.0"
+    "@tauri-apps/plugin-opener": "^2"
   },
   "devDependencies": {
     "@tailwindcss/container-queries": "^0.1.1",

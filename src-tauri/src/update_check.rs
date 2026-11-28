@@ -240,15 +240,14 @@ fn read_cache(root: &Path) -> Option<Cache> {
     serde_json::from_str::<Cache>(&raw).ok()
 }
 
-/// كتابة ذرّية (tmp ثم rename كما في `yt_dlp::write_state`)، وفشل الكاش **لا
-/// يُفشل الفحص**: الجواب صحيح أصلاً، وأسوأ ما يحدث نداءٌ زائد في الإقلاع القادم.
+/// كتابة ذرّية عبر المساعد الموحّد (`atomic::write_atomic`: مؤقت فريد +
+/// `sync_all` + rename)، وفشل الكاش **لا يُفشل الفحص**: الجواب صحيح أصلاً،
+/// وأسوأ ما يحدث نداءٌ زائد في الإقلاع القادم.
 fn write_cache(root: &Path, cache: &Cache) {
     let path = cache_path(root);
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(root)?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(cache)?)?;
-        std::fs::rename(&tmp, &path)
+        let body = serde_json::to_string_pretty(cache)?;
+        crate::atomic::write_atomic(&path, body.as_bytes(), "json")
     };
     if let Err(e) = write() {
         tracing::warn!(target: "update", "تعذر حفظ كاش فحص التحديث في {}: {e}", path.display());

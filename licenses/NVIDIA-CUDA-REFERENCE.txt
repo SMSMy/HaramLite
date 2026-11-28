@@ -1,0 +1,31 @@
+رخصة أصول CUDA/cuDNN القابلة للتنزيل (زرّ تسريع الرسم)
+========================================================
+
+ملفات CUDA/cuDNN التي ينزّلها التطبيق عند الطلب (نشرة assets-v1، ولا تدخل
+المثبّت) تخضع لرخصة المستخدم النهائي لـNVIDIA CUDA (‏CUDA EULA) — والبند
+المعنيّ بالإعادة-التوزيع بالاسم هو «1.1.2 Distribution Requirements».
+
+نصّ الرخصة الكامل يُشحن **مع الأصول نفسها** في نشرة assets-v1، باسم الملف
+`NVIDIA-CUDA-EULA.txt` — مستخرجاً من أرشيف NVIDIA الأصلي الذي جاءت منه
+الملفات المشحونة، فالنصّ حتميّ النسخة. إعادة التوزيع **مع الأصول** كما يفرض
+البند 1.1.2، لا نسخة مستقلة في هذا المستودع.
+
+التفاصيل الكاملة: THIRD-PARTY-NOTICES.md (القسم ٢) في مستودع المشروع.
+
+============================================================================
+
+Licence of the downloadable CUDA/cuDNN assets (the GPU acceleration button)
+============================================================================
+
+The CUDA/cuDNN files the app downloads on demand (the assets-v1 release; they
+do not enter the installer) are governed by the NVIDIA CUDA end-user licence
+agreement (CUDA EULA) — the redistribution item, named verbatim, is
+"1.1.2 Distribution Requirements".
+
+The full licence text ships WITH the assets themselves on the assets-v1
+release, as the file NVIDIA-CUDA-EULA.txt — extracted from the very NVIDIA
+archive the shipped files came from, so the text is version-exact.
+Redistribution is WITH the assets, as item 1.1.2 requires — not a standalone
+copy in this repository.
+
+Full details: THIRD-PARTY-NOTICES.md (section 2) in the project repository.
