@@ -29,6 +29,7 @@ exclude:
   - RELEASE-0.2.7.md
   - RELEASE-0.2.8.md
   - RELEASE-0.2.9.md
+  - RELEASE-0.3.0.md
   - PLAN-*
   - EXT-*
   - THREAT-MODEL.md
