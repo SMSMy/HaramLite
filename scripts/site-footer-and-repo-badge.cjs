@@ -22,7 +22,7 @@ const docs = path.join(root, 'docs');
 const checkOnly = process.argv.includes('--check');
 
 const OLD = '<span data-i18n-ar="مبني على أساس مشروع" data-i18n-en="Built on the">مبني على أساس مشروع</span> <a class="text-clay-accent hover:underline" href="https://github.com/alganzory" rel="noreferrer" target="_blank" data-i18n-ar="المشروع الأصلي" data-i18n-en="The original project">المشروع الأصلي</a>';
-const NEW = '<span data-i18n-ar="الملهِم الأول:" data-i18n-en="First inspiration:">الملهِم الأول:</span> <a class="text-clay-accent hover:underline" href="https://github.com/alganzory" rel="noreferrer" target="_blank" title="HaramMute — المشروع الأصلي (بايثون)" data-i18n-ar="مشروع HaramMute" data-i18n-en="the HaramMute project">مشروع HaramMute</a>';
+const NEW = '<span data-i18n-ar="الملهِم الأول:" data-i18n-en="First inspiration:">الملهِم الأول:</span> <a class="text-clay-accent hover:underline" href="https://haram-mute.com" rel="noreferrer" target="_blank" title="HaramMute — المشروع الأصلي (بايثون)" data-i18n-ar="مشروع HaramMute" data-i18n-en="the HaramMute project">مشروع HaramMute</a>';
 
 // إسناد UVR يُنقل إلى قسم المطورين في الرئيسية
 const OLD_UVR = ' · <span data-i18n-ar="نموذج الفصل من Ultimate Vocal Remover (Anjok07 و aufr33) بترخيص MIT" data-i18n-en="Separation model by Ultimate Vocal Remover (Anjok07 &amp; aufr33), MIT-licensed">نموذج الفصل من Ultimate Vocal Remover (Anjok07 و aufr33) بترخيص MIT</span>';

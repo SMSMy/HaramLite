@@ -74,12 +74,8 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # TEMPORARY (user decision 2026-09-05): signing deferred — the secret
-          # is not set yet AND an empty string makes the signer fail decoding
-          # ("Missing comment in secret key"), so the line is removed entirely,
-          # not left empty. Restore both lines when the secret is added:
-          # TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          # TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v__VERSION__
           releaseName: 'HaramLite v__VERSION__'
@@ -87,11 +83,6 @@ jobs:
           releaseDraft: false
           prerelease: false
           updaterJsonPreferNsis: true
-          # TEMPORARY (user decision 2026-09-05): updater signing deferred —
-          # TAURI_SIGNING_PRIVATE_KEY is not set yet, so skip updater artifacts
-          # to keep releases green. Revert (delete this line) when the secret
-          # is added; the in-app updater UI already degrades gracefully.
-          includeUpdaterJson: false
 
       # ── ن-٣: دلّالات ORT لا تعود إلى حزمة MSI ─────────────────────────────
       # العطل المقيس (0.2.7 و0.2.8): MSI كان يحمل 199,942,176 بايت من دلّالات

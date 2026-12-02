@@ -50,6 +50,20 @@
 <span class="material-symbols-outlined text-tertiary text-lg" data-icon="bolt">bolt</span>
 <span class="text-xs text-tertiary flex-1 leading-relaxed" id="cuda-banner-text"></span>
 </div>
+<!-- شريط تنبيه تثبيت إضافة المتصفح (يُعرض عند تفعيل الجسر وعدم اتصال الإضافة، ويُخفى دائماً بالزر) -->
+<div class="hidden flex items-center gap-3 bg-clay-accent/10 border border-clay-accent/30 rounded-xl p-3" id="bridge-install-banner">
+<span class="material-symbols-outlined text-clay-accent text-lg" data-icon="extension">extension</span>
+<span class="text-xs text-cream-text flex-1 leading-relaxed" data-i18n="bridge_banner_text">تكامل المتصفح مفعّل — ثبّت إضافة المتصفح لإرسال المقاطع ومشاهدتها بلا موسيقى مباشرة.</span>
+<button class="bg-clay-accent text-coal-bg rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-clay-accent/90 cursor-pointer shrink-0" data-i18n="bridge_banner_install" id="btn-bridge-banner-install" type="button">تثبيت الإضافة</button>
+<button class="text-on-surface-variant hover:text-cream-text px-2 py-1 text-xs cursor-pointer shrink-0" data-i18n="bridge_banner_dismiss" id="btn-bridge-banner-dismiss" type="button">تجاهل</button>
+</div>
+<!-- شريط إشعار التحديث المتاح (يُعرض عند اكتشاف إصدار أحدث في الخلفية أو الفحص) -->
+<div class="hidden flex items-center gap-3 bg-clay-accent/10 border border-clay-accent/30 rounded-xl p-3" id="update-banner">
+<span class="material-symbols-outlined text-clay-accent text-lg" data-icon="system_update">system_update</span>
+<span class="text-xs text-cream-text flex-1 leading-relaxed" id="update-banner-text"></span>
+<button class="inline-flex items-center gap-1 bg-clay-accent text-coal-bg rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-clay-accent/90 cursor-pointer shrink-0" data-i18n="upd_install_now" id="btn-update-banner-install" type="button">تحديث وتثبيت الآن</button>
+<button class="text-on-surface-variant hover:text-cream-text px-2 py-1 text-xs cursor-pointer shrink-0" data-i18n="upd_banner_dismiss" id="btn-update-banner-dismiss" type="button">لاحقاً</button>
+</div>
 <!-- بطاقتا الوضع — حالة الاختيار تُرسم من `.selected` في styles.css (يبدّلها wireModes) -->
 <div class="grid grid-cols-2 gap-3.5">
 <button class="mode-card selected bg-coal-bg border border-border-muted rounded-xl p-3.5 flex flex-col items-start gap-1.5 text-right transition-all hover:bg-surface-container active:scale-[0.99] relative overflow-hidden group" data-mode="song" id="mode-song" type="button">
@@ -522,6 +536,9 @@
 </button>
 <p aria-live="polite" class="hidden text-xs text-on-surface-variant" id="update-status" role="status"></p>
 <button class="hidden items-center gap-1 text-clay-accent hover:underline text-xs cursor-pointer" data-i18n="upd_download" id="btn-update-download" type="button"></button>
+</div>
+<div class="hidden flex flex-col gap-1.5 pt-2" id="update-progress-wrap">
+<progress class="w-full h-1.5 rounded-full accent-clay-accent" id="update-progress" max="100" value="0"></progress>
 </div>
 </div>
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">

@@ -44,6 +44,7 @@ export function setTelegramApiHash(apiHash: string | null): void {
  *  unrelated pushSettings() keeps resending the known value instead of
  *  letting #[serde(default)] silently reset it to false. */
 let autostartAsked = false;
+let bridgeAutoAsked = false;
 
 /** سقف الفصول المتزامنة: **مطبَّع في الواجهة أيضاً** لا في الخلف وحده.
  *
@@ -62,6 +63,10 @@ export function clampConcurrentJobs(n: number): 1 | 2 {
 /** مرآة autostart_asked: كان main.ts يكتب المتغيّر مباشرة. */
 export function setAutostartAsked(next: boolean): void {
   autostartAsked = next;
+}
+
+export function setBridgeAutoAsked(next: boolean): void {
+  bridgeAutoAsked = next;
 }
 
 /* ── م٤: وضوح رسائل المجموعة (mentions-only) ─────────────────────────────
@@ -116,7 +121,9 @@ export function collectSettings(): RustSettings {
     // (`preview` و`preview_seconds` حُذفا مع «المعاينة السريعة» — جولة settings2
     // الرابعة: حُذف الحقلان من `Settings` في الرست أيضاً، فلا يُرسل ما لا يقبله.)
     keep_instrumental: localStorage.getItem('hl.keep_inst') === '1',
-    bridge_enabled: localStorage.getItem('hl.bridge') === '1',
+    bridge_enabled: localStorage.getItem('hl.bridge') !== '0',
+    bridge_auto_asked: bridgeAutoAsked,
+    bridge_hint_dismissed: localStorage.getItem('hl.bridge_hint_dismissed') === '1',
     // Sprint T1: Telegram bot (token + pairing live in Rust settings too).
     telegram_enabled: localStorage.getItem('hl.tg') === '1',
     // Secrets are NOT kept in localStorage (a second plaintext copy at rest,
@@ -125,11 +132,9 @@ export function collectSettings(): RustSettings {
     telegram_token: tgToken,
     telegram_user_id: localStorage.getItem('hl.tg_owner') || '',
     telegram_audio_only: localStorage.getItem('hl.tg_audio') === '1',
-    // م٥: هوية البوت (اسم HaramLite وصورته) — بنمط `telegram_audio_only` أعلاه.
-    // والحقل يُزامَن تلقائياً في الخلف عند كل `set_settings`، لكن **النتيجة
-    // الصريحة** (نجح/فشل بسببه) لا تأتي إلا من `telegram_set_bot_identity`؛
-    // فهذا الحقل يحفظ **اختيار المستخدم**، و`identity.applied` يقول **الواقع**.
-    telegram_bot_identity: localStorage.getItem('hl.tg_identity') === '1',
+    // م٥: هوية البوت (اسم HaramLite وصورته) — بنمط `ytdlp_auto_update` أعلاه:
+    // مفعّل افتراضياً للمستخدمين الجدد، مع حفظ الإطفاء الصريح (`'0'`).
+    telegram_bot_identity: localStorage.getItem('hl.tg_identity') !== '0',
     // م٤: مفتاح التخزين `hl.tg_group_mode` — مطبَّع عبر `groupModeFrom`،
     // فقيمة غير معروفة تُرسل `mentions` لا تمرّ كما هي إلى الخلف.
     telegram_group_mode: groupModeFrom(localStorage.getItem('hl.tg_group_mode')),
@@ -243,6 +248,7 @@ export async function seedSettings(): Promise<void> {
     if (!s || typeof s !== 'object') return;
     // 1.10: seed the autostart_asked mirror from backend truth (Rust-only field).
     if (typeof s.autostart_asked === 'boolean') autostartAsked = s.autostart_asked;
+    if (typeof s.bridge_auto_asked === 'boolean') bridgeAutoAsked = s.bridge_auto_asked;
     // ج2: بذرة مرآة آخر قيمة مؤكَّدة من حقيقة الخلف — نمط `autostartAsked`:
     // ما في settings.json ما كان ليُحفَظ إلا عبر البوابة، فهي «آخر قيمة
     // مؤكَّدة» وكل حفظٍ عَرَضيٍّ بعدها يمرّ بلا حوارٍ زائد (البوابة الرستية
@@ -253,8 +259,9 @@ export async function seedSettings(): Promise<void> {
     const bools: [keyof RustSettings, string][] = [
       ['cuda', 'hl.cuda'], ['notify', 'hl.notify'],
       ['keep_instrumental', 'hl.keep_inst'], ['watch_enabled', 'hl.watch'],
-      ['bridge_enabled', 'hl.bridge'],
+      ['bridge_enabled', 'hl.bridge'], ['bridge_hint_dismissed', 'hl.bridge_hint_dismissed'],
       ['telegram_enabled', 'hl.tg'], ['telegram_audio_only', 'hl.tg_audio'],
+      ['telegram_bot_identity', 'hl.tg_identity'],
     ];
     for (const [k, ls] of bools) {
       if (localStorage.getItem(ls) === null && s[k] !== undefined) {

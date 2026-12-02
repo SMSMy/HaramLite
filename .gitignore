@@ -104,6 +104,7 @@ cookies.txt
 /docs/PLAN-0.2.8.md
 # وأي خطة سبرنت قادمة بالاصطلاح نفسه تبقى محلية — فلا تُنسى فتُلتزم بالخطأ
 /docs/PLAN-0.*.md
+/docs/PLAN-3.1.md
 /docs/BACKLOG-0.3.md
 /docs/FUNCTIONAL_AUDIT.md
 /docs/REVIEW-AREAS.md
@@ -131,4 +132,6 @@ cookies.txt
 # ═══ حوالات التسليم وأحكام المراجعة وأداة التطوير المحلية (تبقى على القرص ولا تُتتبَّع) ═══
 /HANDOFF*.md
 /JUDGMENT*.md
+# أداة التطوير المحلية لإضافة Firefox (تُولَّد بـ pnpm ext:dev:firefox)
+dist-ext/
 .mimosa/

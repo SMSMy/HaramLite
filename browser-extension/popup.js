@@ -13,6 +13,8 @@ const el = {
   statusTitle: $('status-title'),
   statusChannel: $('status-channel'),
   offline: $('card-offline'),
+  outdated: $('card-outdated'),
+  outdatedBody: $('outdated-body'),
   target: $('card-target'),
   targetTitle: $('target-title'),
   targetUrl: $('target-url'),
@@ -89,6 +91,11 @@ const I18N = {
     'forbidden.title': 'رُفض اتصال هذه النسخة بالجسر',
     'forbidden.step1': 'تأكّد من استخدام الحزمة الرسمية للإضافة المطابِق معرّفها لقائمة الأذون.',
     'forbidden.step2': 'أعد تشغيل برنامج HaramLite ثم أعد فتح هذه القائمة.',
+    // توافق إصدار التطبيق
+    'outdated.title': 'نسخة تطبيق HaramLite قديمة',
+    'outdated.body': 'يُرجى تحديث تطبيق HaramLite إلى الإصدار 0.3.1 أو أحدث لضمان التوافق الكامل.',
+    'outdated.bodyVersion': 'الإصدار المتصل ({v}) أقدم من المطلوب (0.3.1) — حدّث التطبيق لضمان التوافق الكامل.',
+    'outdated.link': 'تنزيل أحدث إصدار ↗',
     // التبويب النشط
     'target.label': 'التبويب النشط حالياً:',
     // اختيار الوضع
@@ -176,6 +183,10 @@ const I18N = {
     'forbidden.title': 'Extension access rejected by native host',
     'forbidden.step1': 'Use the official extension build whose ID is listed in allowed_origins.',
     'forbidden.step2': 'Restart HaramLite, then reopen this popup.',
+    'outdated.title': 'HaramLite app is outdated',
+    'outdated.body': 'Please update the HaramLite desktop app to v0.3.1 or newer for full compatibility.',
+    'outdated.bodyVersion': 'Connected app (v{v}) is older than required (0.3.1) — update the app for full compatibility.',
+    'outdated.link': 'Download latest release ↗',
     'target.label': 'Current active tab:',
     'mode.clip.title': 'Clip mode',
     'mode.clip.desc': 'Remove the music only — keeps the dialogue clean',
@@ -369,6 +380,7 @@ function setLang(next, persist) {
   // إعادة رسم ما هو معروض الآن (الحالة والوضع وبطاقة الاكتمال وإشارة الإرسال) — لا إنشاء جديد.
   setState(STATE);
   paintMode();
+  if (OUTDATED_VIEW !== null) renderOutdated(OUTDATED_VIEW.outdated, OUTDATED_VIEW.version);
   if (DONE_VIEW) renderCompleted(DONE_VIEW.last, DONE_VIEW.provider);
   if (HINT_VIEW) showHint(HINT_VIEW.key, HINT_VIEW.ok);
   if (persist) {
@@ -397,6 +409,24 @@ function show(node, on) { node.classList.toggle('hidden', !on); }
 
 /* الحالة المعروضة وبطاقة الاكتمال **مسجَّلتان**: تبديل اللغة يعيد رسمهما بلغتها
  * الجديدة بلا انتظار دورة استطلاع (بند ٤). */
+const MIN_PROTOCOL_VERSION = 2;
+let OUTDATED_VIEW = null;
+
+function renderOutdated(outdated, version) {
+  OUTDATED_VIEW = { outdated: !!outdated, version: version || '' };
+  if (!el.outdated) return;
+  if (!outdated) {
+    show(el.outdated, false);
+    return;
+  }
+  if (el.outdatedBody) {
+    el.outdatedBody.textContent = version
+      ? fill(t('outdated.bodyVersion'), { v: String(version) })
+      : t('outdated.body');
+  }
+  show(el.outdated, true);
+}
+
 let STATE = 'ready';
 let DISCONNECT_ERR = null;
 let DONE_VIEW = null;
@@ -436,6 +466,8 @@ function setState(state, err) {
     show(el.completed, true);
     show(el.completedActions, true);
   } else if (state === 'disconnected') {
+    OUTDATED_VIEW = null;
+    show(el.outdated, false);
     const kind = disconnectKind(DISCONNECT_ERR);
     const titleNode = el.offline.querySelector('[data-i18n="offline.title"]');
     const stepsNode = el.offline.querySelector('.offline-steps:not(.forbidden-steps)');
@@ -746,6 +778,8 @@ function boot(got) {
 
   loadTarget();
   status().then((r) => {
+    const outdated = typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION;
+    renderOutdated(outdated, r.version || '');
     const st = (r && r.state) || {};
     if (st.running) {
       renderProgress(st, r.provider);

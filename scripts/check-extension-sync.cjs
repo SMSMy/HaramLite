@@ -1358,6 +1358,7 @@ const WANT_CONDITIONS = {
     "w.swState !== 'unfiltered' && video.muted === false", // ج-٣-تحوّل (§٢-2): تثبيت الكتم معلَّق في حالة بلا فلترة
     'w.pace',
     'w.held && !video.paused',
+    "audio.paused && !video.paused && !w.held && !w.stalled && !w.pace && w.swState === 'filtered' && inc && typeof inc.recoverPlayback === 'function'",
     'audio.paused',
     'Date.now() - (w.selfSeek || 0) < SELF_SEEK_MS',
     'isGap(video.currentTime || 0, kept)',
@@ -2512,6 +2513,27 @@ for (const asset of pageInjected) {
   const growWhile = extractBlock(src, 'let lastRunPct = 0;');
   ok('طلب ٤: مضخّة الملف النامي تفحص تقدّم المهمّة أيضاً',
     !!growWhile && growWhile.body.includes('runProgressAdvances'));
+}
+
+/* ── بند ٣ (0.3.1): ClipChunkDeck — فكّ قفل Standby + paused الحقيقي + تأخر nextK ─ */
+{
+  const deck = extractBlock(src, 'function createClipChunkDeck(');
+  ok('بند ٣: createClipChunkDeck تحتوي unlockStandby وفكّ قفل slotB بـ data:audio/wav',
+    !!deck && deck.body.includes('unlockStandby') && deck.body.includes('data:audio/wav;base64,'));
+  ok('بند ٣: audioDeck.play() يستدعي unlockStandby() داخل إيماءة المستخدم',
+    !!deck && /play\(\)\s*\{[\s\S]*?unlockStandby\(\);/.test(deck.body));
+  ok('بند ٣: get paused() يعكس activeSlot.paused عند !switching',
+    !!deck && /get paused\(\)\s*\{\s*return passthrough \? activeSlot\.paused : \(deckPaused \|\| \(!switching && activeSlot\.paused\)\);/.test(deck.body));
+  ok('بند ٣: انتهاء المقطع عند غياب nextK يُنادي seekCb فوراً قبل الجلب',
+    !!deck && deck.body.includes('if (seekCb && !aborted) seekCb();') && deck.body.includes('recoverPlayback'));
+  ok('بند ٣: activateEntry لا يُسكت رفض التشغيل بـ .catch(() => {})',
+    !!deck && !/activeSlot\.play\(\)\.catch\(\(\) => \{\}\)/.test(deck.body));
+  ok('بند ٣: cachedChunksList يعوّض هامش الدرزة bridgeMargin عند توفر المقطع التالي',
+    !!deck && deck.body.includes('bridgeMargin') && deck.body.includes('cache.has(e.k + 1)'));
+  ok('بند ٣: activateEntry يرتد إلى oldSlot المفتوح إن رفض standbySlot التشغيل',
+    !!deck && deck.body.includes('const failedSlot = activeSlot;') && deck.body.includes('activeSlot = oldSlot;'));
+  ok('بند ٣: unlockStandby يفتح standbySlot حتى لو سبق التحميل المسبق عليه',
+    !!deck && !deck.body.includes('if (standbyUnlocked || passthrough || slotChunk.has(standbySlot)) return;'));
 }
 
 console.log('');
