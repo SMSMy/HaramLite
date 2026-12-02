@@ -49,7 +49,7 @@ const FOOTER = `<footer class="w-full bg-surface-container-lowest border-t borde
 <div class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop grid gap-stack-lg sm:grid-cols-3 items-start text-center sm:text-start">
 <div class="flex flex-col items-center sm:items-start gap-stack-sm">
 <div class="flex items-center gap-stack-sm"><img src="@ICON@" alt="" width="20" height="20" class="w-5 h-5 rounded-sm"><span class="font-serif font-bold text-sm tracking-wide text-cream-text">Haram<span class="text-clay italic">Lite</span></span></div>
-<p class="font-mono-code text-mono-code text-on-surface-variant"><span data-i18n-ar="الملهِم الأول:" data-i18n-en="First inspiration:">الملهِم الأول:</span> <a class="text-clay-accent hover:underline" href="https://github.com/alganzory" rel="@HOME_REL@" target="_blank" title="HaramMute — المشروع الأصلي (بايثون)" data-i18n-ar="مشروع HaramMute" data-i18n-en="the HaramMute project">مشروع HaramMute</a></p>
+<p class="font-mono-code text-mono-code text-on-surface-variant"><span data-i18n-ar="الملهِم الأول:" data-i18n-en="First inspiration:">الملهِم الأول:</span> <a class="text-clay-accent hover:underline" href="https://haram-mute.com" rel="@HOME_REL@" target="_blank" title="HaramMute — المشروع الأصلي (بايثون)" data-i18n-ar="مشروع HaramMute" data-i18n-en="the HaramMute project">مشروع HaramMute</a></p>
 </div>
 <nav class="flex flex-col items-center sm:items-start gap-unit">
 <span ${HEAD} data-i18n-ar="الموقع" data-i18n-en="Site">الموقع</span>
@@ -107,7 +107,7 @@ function anchorsOf(html) {
 function homeRelTokens(html) {
   const tokens = new Set();
   for (const a of anchorsOf(html)) {
-    if (a.href !== 'https://github.com/alganzory') continue;
+    if (a.href !== 'https://haram-mute.com' && a.href !== 'https://github.com/alganzory') continue;
     for (const t of String(a.attrs.rel || '').split(/\s+/)) if (t) tokens.add(t);
   }
   return tokens;
@@ -119,12 +119,14 @@ function lossesIn(oldFooter, newBlock) {
   const next = anchorsOf(newBlock);
   for (const a of anchorsOf(oldFooter)) {
     if (!a.href) continue;
-    const same = next.find((n) => n.href === a.href);
+    const expectedHref = a.href === 'https://github.com/alganzory' ? 'https://haram-mute.com' : a.href;
+    const same = next.find((n) => n.href === expectedHref);
     if (!same) {
       lost.push(`الرابط ${a.href}`);
       continue;
     }
     for (const [k, v] of Object.entries(a.attrs)) {
+      if (k === 'href') continue;
       if (same.attrs[k] !== v) lost.push(`السمة ${k}="${v}" على ${a.href}`);
     }
   }

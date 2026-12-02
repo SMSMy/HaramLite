@@ -371,4 +371,27 @@ describe('م٥ · الحالات الدقيقة للهوية', () => {
     expect(box().checked, 'نصف التطبيق ليس تطبيقاً').toBe(false);
     expect(note().textContent).toContain(i18n.ar.tg_identity_partial);
   });
+
+  it('قبل ربط البوت: المربّع يعرض النيّة الافتراضية المفعّلة (hl.tg_identity !== 0) وعبارة سيُطبّق تلقائياً', async () => {
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === 'telegram_status') {
+        return {
+          running: false, last_error: '', last_activity: '', processed: 0, queue: 0,
+          paired_id: null, pairing_code_active: false,
+          identity: { applied: false, name: 'HaramLite', error: '' },
+        };
+      }
+      return null;
+    });
+    await mountWired();
+    expect(box().checked).toBe(true);
+    expect(note().textContent).toBe(i18n.ar.tg_identity_pending);
+
+    box().checked = false;
+    box().dispatchEvent(new Event('change'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localStorage.getItem('hl.tg_identity')).toBe('0');
+    expect(note().textContent).toBe(i18n.ar.tg_identity_off);
+    expect(h.invoke.mock.calls.some((c) => c[0] === 'telegram_set_bot_identity')).toBe(false);
+  });
 });

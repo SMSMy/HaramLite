@@ -4381,3 +4381,42 @@ RUN 1: exit=101  test result: FAILED. 40 passed; 1 failed; 0 ignored; … finish
 - `node scripts/check-extension-sync.cjs` (**580/580**) · `node scripts/check-extension-mutants.cjs` (**36/36**) · `node scripts/check-incremental-watch.cjs` (**56/0**) · `--selfcheck` (**22/22**) · `pnpm pack:ext` و`pnpm pack:ext:firefox` (`327.8 KB`: `335,619` B Chrome · `335,666` B Firefox) · `pnpm ext:guard` · `pnpm ext:mutants` (**53 مُسقَط / 10 ضابط / 0 ثقوب**) · `pnpm bridge:codes` (**44/0**) · `pnpm atomic:guard` (**13/13**).
 - `cargo fmt --check` · `cargo clippy --all-targets --offline` (صفر تحذيرات جديدة) · `cargo test --lib --offline -- --test-threads=1` (**570/0/11**) · `pnpm rust:mutants` (**3/3**).
 - إعادة البناء والتحقّق: `pnpm tauri build` و`pnpm release:verify` (`HaramLite.exe` **`37,017,600`** B · `MSI` **`234,885,120`** B · `NSIS` **`195,350,042`** B) · `pnpm browser:rows` (**49/0 عبر Chrome CDP**) · `pnpm matrix:check` · `pnpm release:parity` (**5/5**) · `pnpm versions:check` · `pnpm site:check`.
+
+## 2026-12-02 — المرحلة الأولى لإصدار 0.3.1 (البنود 1–9 · الإضافة 1.1.12 · تدوير مفتاح المُحدِّث · البناء الموقَّع)
+
+**المطالب / النطاق**: تقسيم [`docs/PLAN-3.1.md`](PLAN-3.1.md) إلى `0.3.1` (البنود 1–9: الاستقرار والتوافق والتحديث المباشر) و`0.3.2` (البندان 10–11 المعماريان)، مع إسقاط تعديل NTFS ACL البرمجي والاكتفاء بـ DPAPI.
+
+**الإصلاحات المنفَّذة**:
+- **`is_portable()` (`src-tauri/src/paths.rs`)**: تمييز النسخة المثبّتة عن المحمولة عبر إدخالات Uninstall مع تنظيف الاقتباسات ومقارنة غير حسّاسة لحالة الأحرف.
+- **فصل Native Messaging (`src-tauri/src/bridge.rs` · `src-tauri/src/main.rs` · `src-tauri/hooks.nsh`)**: ملف `com.harammute.haramlite.json` لـ Chromium (`allowed_origins` فقط) و`com.harammute.haramlite.firefox.json` لـ Firefox (`allowed_extensions` فقط)، وشفاء الترقية في `ensure_registered`/`is_registered`، وتنظيف الملفين في `HL_ISOLATE_AND_KILL`، وسكربت `pnpm ext:dev:firefox` (`dist-ext/firefox/` ضمن `.gitignore`).
+- **توافق الإضافة (`bridge.rs` · `browser-extension/manifest.json` · `popup.html` · `popup.js` · `content.js`)**: رفع الإضافة إلى `1.1.12` وإضافة `protocol_version: 2` و`version` في `ping`/`status` مع بطاقة وتوست التحذير للنسخ الأقدم وتصفير `OUTDATED_VIEW = null` عند الانقطاع.
+- **المُحدِّث المباشر والإشعار الخلفي (`src-tauri/Cargo.toml` · `package.json` · `tauri.conf.json` · `capabilities/default.json` · `.github/workflows/release.yml` · `scripts/generate-latest-json.mjs` · `src-tauri/src/update_check.rs` · `tray.rs` · `lib.rs` · `src/aboutUpdate.ts` · `THIRD-PARTY-NOTICES*.md`)**: إعادة `tauri-plugin-updater` (`2.12.0`) و`@tauri-apps/plugin-updater@~2.12.0`، قراءة `latest.json` مع تراجع إلى `releases/latest` ومنع التكرار بـ`notified_version`، بند ديناميكي في صينية النظام محفوظ عبر `refresh_lang`، استدعاء `prepare_for_update` قبل `downloadAndInstall`، انحياز `isPortableCopy()` للوضع الآمن (`true` عند الفشل)، وتقييد كتابة `Run` في `NSIS_HOOK_POSTINSTALL` بشرط `$UpdateMode <> 1`.
+- **تدوير مفتاح التحديث بعد تسريبه في Google Drive**: حذف `updater.key` القديم من المستودع وتوليد مفتاح جديد خارج مجلد المزامنة (`C:\Users\hshli\.tauri\haramlite-updater.key`) مع تحديث `updater.key.pub` و`pubkey` في `tauri.conf.json` وسر `TAURI_SIGNING_PRIVATE_KEY` في GitHub.
+- **الافتراضيات والروابط (`lib.rs` · `settings.rs` · `src/settings.ts` · `settingsPanel.ts` · `integration.ts` · `i18n.ts` · `aboutUpdate.ts` · `scripts/site-footer-*.cjs` · `docs/**/*.html`)**: التفعيل التلقائي الأول للجسر وبدء التشغيل في `setup()` (للمثبّتة فقط) وحذف ازدواج `enableAutostartOnce`، بانر تثبيت الإضافة (`https://haramlite.com/bridge.html`)، افتراضي `telegram_bot_identity: true` مع حماية الترقية للبوتات القائمة وإظهاره مفعّلاً كنية قبل الربط، وتصحيح رابط «HaramMute — الملهم الأول» إلى `https://haram-mute.com`.
+- **نظافة الأصول ورفع الإصدار**: حذف بقايا `.stub` والتحقّق بـ`node ./scripts/fetch_redist.js --verify` (5/5 أصول حقيقية)، ورفع إصدار التطبيق إلى `0.3.1` (`scripts/bump-version.cjs`).
+
+**البناء والتحقّق**:
+- `pnpm tauri build --ci` بتوقيع `TAURI_SIGNING_PRIVATE_KEY`: `HaramLite.exe` (`38,829,568` B) · `HaramLite_0.3.1_x64-setup.exe` (`195,817,575` B + `.sig` `420` B) · `HaramLite_0.3.1_x64_en-US.msi` (`228,999,168` B + `.sig` `420` B).
+- البوابات: `cargo test --lib --offline -- --test-threads=1` (**575/0/11** · المدرَج `586`) · `pnpm test:web` (**38 ملفاً · 467/467**) · `pnpm ext:guard` **exit 0** · `pnpm bridge:codes` (**44/0**) · `pnpm versions:check` (`0.3.1` والإضافة `1.1.12`) · `pnpm notices:fidelity` **exit 0** (`4 · 16 · 597 · 32 · 11`) · `pnpm site:check` **exit 0** (`21` صفحة) · `pnpm settings:parity` (**26=26**) · `pnpm atomic:guard` (**13/13**). التجربة الحية للمثبّت والترقية على جهاز المالك لم تُسجَّل بعد.
+
+## 2026-12-02 — إصلاح توقّف مشغّل يوتيوب كل ~3 دقائق (ClipChunkDeck) وحزمة Firefox ZIP للإضافة 1.1.12
+
+**المطالب / المقيس**: استمرار توقّف الصوت في مشغّل يوتيوب كل ~3 دقائق عند انتقال `ClipChunkDeck` من `slotA` إلى `slotB` (رفض Autoplay خارج إيماءة المستخدم مع كتم `.catch(() => {})`، تناقض `get paused()`، وغياب تنبيه `machineTick` عند تأخّر `nextK`)، وحاجة Firefox إلى حزمة `.zip`.
+
+**الإصلاحات المنفَّذة**:
+- فك قفل `slotB` داخل أول إيماءة مستخدم بملف صامت وتصحيح `get paused()` بحارس التبديل `switching` ومعالجة تأخّر `nextK` وإزالة الكتم الصامت للخطأ في `browser-extension/content.js`.
+- توسيع الاختبارات والحوارس في `src/__tests__/clipChunkDeck.test.ts` (8 اختبارات) و`scripts/check-incremental-watch.cjs` و`scripts/check-extension-sync.cjs`، وإعادة حزم `HaramLite-Bridge-1.1.12-chrome.zip` (`337,421` B) و`HaramLite-Bridge-1.1.12-firefox.zip` (`337,500` B) و`dist-ext/firefox/`.
+
+**التحقّق**: `pnpm test:web` (**38 ملفاً · 467/467**) · `pnpm ext:guard` **exit 0** (`check-incremental-watch --selfcheck` **22/22**) · `pnpm bridge:codes` (**44/0**).
+
+## 2026-12-02 — قياس زمن بدء yt-dlp وتثبيت البند 12 في خطة 0.3.2 (Single-Spawn + onedir · مؤجَّلان لما بعد 0.3.1)
+
+**القياس الفعلي قبل أول بايت تحميل**:
+- `download_media_inner()` (`src-tauri/src/yt_dlp.rs:2055-2139`) يُطلق `yt-dlp.exe` **مرتين** لكل رابط: `fetch_meta` (`--skip-download --dump-single-json`: **`4.69s`** و`665,088` محرف JSON لأخذ `id` و`title` فقط رغم تعليق `~1s`) + التنزيل الفعلي (**`4.70s`–`5.19s`**) ⇒ **`~9.5`–`10.3s`** قبل أول بايت.
+- تفصيل تشغيل واحد على النسخة الحية المُحدَّثة `2026.11.23` (`23,627,865` B): `1.15s` فك PyInstaller `onefile`/Defender (`--version` وحده = `1.69s`) + `0.79s` استيراد 1744 extractor + `2.76s` شبكة يوتيوب (`webpage` `1.34s` + `visionos` `0.28s` + `m3u8` `1.13s`) + `0.45s` تنظيف `_MEI*` عند الخروج.
+
+**افتراضات أُسقطت بالقياس**: `--js-runtimes node` أبطأ (`6.80s` مقابل `4.70`–`5.15s`)؛ `--extractor-args youtube:player_client=android_vr` أسرع (`3.21s`) لكنه يسقط إلى صيغة `18` (`360p`) بلا GVS PO Token؛ `--force-ipv4` بلا أثر (`4.56s` مقابل `4.54s`)؛ وSidecar Python المقيم مستبعَد لتعقيده مع Windows Job Object (`KILL_ON_JOB_CLOSE`) مقابل وفر ضئيل لا يمسّ زمن الشبكة.
+
+**القرار والقادم (`0.3.2`)**: إبقاء `0.3.1` مغلقاً للشحن كما هو، وتثبيت **البند 12** في المرحلة الثانية من [`docs/PLAN-3.1.md`](PLAN-3.1.md) (بجانب البندين 10 Managed Bots و11 TIGER ONNX):
+1. **`Single-Spawn` في `yt_dlp.rs`** مع سدّ الاستدراكات الخمسة المتحقّق منها: (أ) `--print "before_dl:HARAMLITE_META:%(.{id,title})j"` (قِيس حيّاً على `2026.11.23`: سطر JSON واحد مهروب ASCII) + `PYTHONUTF8=1`/`PYTHONIOENCODING=utf-8` وفكّه بـ`serde_json`؛ (ب) التحقّق من غياب حراس `is_live`/المدة/الحجم في `fetch_meta` (تأكّد بالقراءة أنها تقرأ `id` و`title` فقط) والنظر في `--match-filter "!is_live"`؛ (ج) تمرير `--no-simulate` صراحةً (قِيس من `--help`) وسياسة سطر أول صالح عند تعدد المخرجات؛ (د) تحليل URL صارم لنطاقات يوتيوب الرسمية ومسارات الفيديو المفرد فقط (`[A-Za-z0-9_-]{11}`) وفصل `audio_only` عن الفيديو الكامل في فحص الخانات المسبق مع ذرّية `promote_slot`؛ (هـ) تمرير `--cache-dir` عبر `paths::data_dir().join("ytdlp-cache")` في `paths.rs` وإزالة `--merge-output-format mp4` في مسار `audio_only`.
+2. **الانتقال إلى `yt-dlp_win.zip` (`onedir`، `22.81 MB` في `2026.11.23`)** مع تحديث `yt_dlp.rs` (فك آمن ضد zip-slip ومجلدات إصدارات بمؤشّر نشط) و`repair.rs` و`media.rs` و`fetch_redist.js` و`check-release-assets.cjs` و`THIRD-PARTY-NOTICES*.md`.

@@ -12,7 +12,7 @@
  * `browser_specific_settings`, which Chrome does not need.
  *
  * Usage:
- *   node scripts/pack-extension.js [--target chrome|firefox] [--out <path>]
+ *   node scripts/pack-extension.js [--target chrome|firefox] [--out <path>] [--unpacked <dir>]
  *
  * No dependencies: the zip is written by hand (deflate + CRC32 from node's zlib),
  * so packaging works on any machine with node and produces a deterministic file.
@@ -40,10 +40,11 @@ const FILES = [
 ];
 
 function parseArgs(argv) {
-  const out = { target: 'chrome', out: null };
+  const out = { target: 'chrome', out: null, unpacked: null };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--target') out.target = String(argv[++i] || 'chrome').toLowerCase();
     else if (argv[i] === '--out') out.out = argv[++i];
+    else if (argv[i] === '--unpacked') out.unpacked = argv[++i];
   }
   if (!['chrome', 'firefox'].includes(out.target)) {
     console.error(`unknown --target ${out.target} (expected chrome|firefox)`);
@@ -225,6 +226,18 @@ function main() {
   }
   /** ما يراه المراجع فعلاً: الرمز مُستبدَلاً برسالة لغة الافتراض. */
   const resolvedName = String(manifest.name).replace(/__MSG_([A-Za-z0-9_@]+)__/g, (_, k) => msgs[k] ?? `__MSG_${k}__`);
+
+  if (args.unpacked) {
+    const dir = path.resolve(ROOT, args.unpacked);
+    fs.rmSync(dir, { recursive: true, force: true });
+    for (const { name, data } of entries) {
+      const dst = path.join(dir, name);
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.writeFileSync(dst, data);
+    }
+    console.log(`unpacked ${entries.length} files (${args.target}) → ${dir}`);
+    return;
+  }
 
   const out =
     args.out ||

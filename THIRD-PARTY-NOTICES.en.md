@@ -101,7 +101,7 @@
 
 ## ٣) Rust libraries (compiled into the binary)
 
-The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **577 packages, of which 576 are external**. The distribution by the licence field:
+The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **594 packages, of which 593 are external**. The distribution by the licence field:
 
 > **Measured 2026-09-25 on `0db0ade`:** **597 packages · 596 external** — matching exactly what was
 > recorded here. And **the number of distinct licence strings is ٣٢**, not ١٢: the table below was showing
@@ -113,27 +113,30 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 > **Re-measured 2026-11-21 (m3/z8):** removing the self-updater plugin pruned **20 packages** from the
 > graph (the plugin, `minisign-verify`, `zip`, and the `rustls-platform-verifier` chain with everything
 > under it) ⇒ **577 packages · 576 external**, and the distinct licence strings are still **٣٢** —
-> no string added and none dropped. Every count in the table was re-measured with
-> `cargo metadata --locked` — **five rows changed**: `MIT OR Apache-2.0` 282←269 · `MIT` 131←129 ·
-> `Apache-2.0 OR MIT` 57←55 · `Zlib OR Apache-2.0 OR MIT` 18←17 · `Apache-2.0 OR ISC OR MIT` 3←1.
+> no string added and none dropped.
+>
+> **Re-measured for 0.3.1:** re-enabling `tauri-plugin-updater` with its unused Windows `zip`
+> feature disabled (the updater signs `.exe`/`.msi` directly, and dropping `zip 4.6.1` closes 6 CVEs)
+> ⇒ **594 packages · 593 external**, with the same **٣٢** distinct licence strings (`MIT OR Apache-2.0`
+> 280 · `MIT` 130 · `Apache-2.0 OR MIT` 57 · `Zlib OR Apache-2.0 OR MIT` 18 · `Apache-2.0 OR ISC OR MIT` 3).
 > **And from now on the fidelity guard measures every row of the table** (`pnpm notices:fidelity`),
 > not the totals line alone — so a package pruned or added while its table row stays put trips the
 > guard by name.
 
 | Licence | Number of packages |
 |---|---|
-| `MIT OR Apache-2.0` | 269 |
-| `MIT` | 129 |
-| `Apache-2.0 OR MIT` | 55 |
+| `MIT OR Apache-2.0` | 280 |
+| `MIT` | 130 |
+| `Apache-2.0 OR MIT` | 57 |
 | `MIT/Apache-2.0` | 28 |
 | `Unicode-3.0` | 18 |
-| `Zlib OR Apache-2.0 OR MIT` | 17 |
+| `Zlib OR Apache-2.0 OR MIT` | 18 |
 | `Unlicense OR MIT` | 9 |
 | `MPL-2.0` | 5 |
 | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | 5 |
 | `ISC` | 5 |
 | `Apache-2.0` | 4 |
-| `Apache-2.0 OR ISC OR MIT` | 1 |
+| `Apache-2.0 OR ISC OR MIT` | 3 |
 | `[+] BSD-3-Clause` | 3 |
 | `[+] Apache-2.0/MIT` | 3 |
 | `[+] CDLA-Permissive-2.0` | 3 |

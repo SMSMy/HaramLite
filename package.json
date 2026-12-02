@@ -1,7 +1,7 @@
 {
   "name": "haramlite-rs",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -17,6 +17,7 @@
     "preview": "vite preview",
     "pack:ext": "node ./scripts/pack-extension.js --target chrome",
     "pack:ext:firefox": "node ./scripts/pack-extension.js --target firefox",
+    "ext:dev:firefox": "node ./scripts/pack-extension.js --target firefox --unpacked dist-ext/firefox",
     "tauri": "tauri",
     "e2e:release": "pwsh -NoProfile -Command \"Set-Location src-tauri; cargo test --lib e2e_separation_is_measurable_on_generated_sample -- --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --lib e2e_full_pipeline_through_ffmpeg -- --ignored --nocapture\"",
     "settings:parity": "node scripts/check-settings-parity.cjs",
@@ -57,13 +58,14 @@
     "rust:gates": "node scripts/check-rust-baselines.cjs",
     "rust:mutants": "node scripts/check-rust-mutants.cjs",
     "rust:mutants:selfcheck": "node scripts/check-rust-mutants.cjs --self-test",
- "doc:commands": "node scripts/check-doc-commands.cjs",
+    "doc:commands": "node scripts/check-doc-commands.cjs",
     "fetch:only:guard": "node scripts/check-fetch-only.cjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.7.3",
-    "@tauri-apps/plugin-opener": "^2"
+    "@tauri-apps/plugin-opener": "^2",
+    "@tauri-apps/plugin-updater": "^2.12.0"
   },
   "devDependencies": {
     "@tailwindcss/container-queries": "^0.1.1",

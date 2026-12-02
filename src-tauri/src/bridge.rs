@@ -44,10 +44,11 @@ pub const CHROME_EXT_ID: &str = "jchaeejligdfbkgkbgneimclkagoopig";
 pub const CHROME_STORE_EXT_ID: Option<&str> = Some("kaijaffkolenjhfcbaepmjndheahhikg");
 pub const FIREFOX_EXT_ID: &str = "haramlite_bridge@harammute.app";
 
-/// The native-messaging host manifest (pure — unit-tested). `allowed_origins`
-/// carries the unpacked id and, once known, the published one; the Firefox
-/// side needs no such dance because its add-on id is chosen by us.
-fn host_manifest(exe: &Path) -> serde_json::Value {
+/// Chromium native-messaging host manifest (pure — unit-tested).
+/// Contains ONLY `allowed_origins` (no `allowed_extensions`, which Firefox uses
+/// and Chrome rejects/ignores; keeping them separate avoids Firefox rejecting
+/// unknown manifest keys).
+fn chrome_host_manifest(exe: &Path) -> serde_json::Value {
     let mut origins = vec![format!("chrome-extension://{CHROME_EXT_ID}/")];
     if let Some(store) = CHROME_STORE_EXT_ID {
         origins.push(format!("chrome-extension://{store}/"));
@@ -58,8 +59,33 @@ fn host_manifest(exe: &Path) -> serde_json::Value {
         "path": exe.to_string_lossy(),
         "type": "stdio",
         "allowed_origins": origins,
+    })
+}
+
+/// Firefox native-messaging host manifest (pure — unit-tested).
+/// Contains ONLY `allowed_extensions` (no `allowed_origins`, which Firefox MV3
+/// native messaging strictly rejects during schema validation).
+fn firefox_host_manifest(exe: &Path) -> serde_json::Value {
+    serde_json::json!({
+        "name": HOST_NAME,
+        "description": "HaramLite desktop bridge (Native Messaging)",
+        "path": exe.to_string_lossy(),
+        "type": "stdio",
         "allowed_extensions": [FIREFOX_EXT_ID],
     })
+}
+
+/// Resolve the calling extension's origin/id from native-host argv (skipping exe).
+/// Chrome passes `[chrome-extension://<id>/]`; Windows Firefox passes
+/// `[<path_to_manifest.json>, <extension_id>]`.
+pub fn native_caller_origin(args: &[String]) -> Option<&str> {
+    let first = args.first().map(|s| s.as_str())?;
+    if first.to_ascii_lowercase().ends_with(".json") {
+        if let Some(second) = args.get(1).map(|s| s.as_str()).filter(|s| !s.is_empty()) {
+            return Some(second);
+        }
+    }
+    Some(first)
 }
 
 /// Base data dir, overridable for tests (`HARAMLITE_DATA_DIR`) so unit tests
@@ -217,10 +243,11 @@ pub fn read_state() -> serde_json::Value {
 // ─────────────────────────────────────────────────────────────────────
 
 pub fn native_host_entry() -> i32 {
-    // كروم وفايرفوكس يضيفان أصل الإضافة المستدعية كوسيط أول — تسجيله هو الدليل
+    // كروم وفايرفوكس يضيفان أصل الإضافة المستدعية في وسائط التشغيل — تسجيله هو الدليل
     // الوحيد المتاح على الجهاز بأن إضافةً مثبَّتة فعلاً، وهو ما يسمح للتطبيق
     // بأن يوجّه المستخدم إلى صفحة الإضافة إن لم يتصل به متصفح قط.
-    record_host_seen(std::env::args().nth(1).as_deref());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    record_host_seen(native_caller_origin(&args));
     // Audit E-1: persistent stdio loop — the browser keeps ONE host process
     // per `connectNative` port and reuses it for every message, instead of
     // spawning and killing a process for each 1.5s poll (sendNativeMessage).
@@ -264,11 +291,21 @@ fn handle_host_message(msg: &serde_json::Value) {
     // به تُطابِق الإضافة الردّ بطلبه فيتجاهل المتأخر ولا يحلّ التالي.
     let rid = msg.get("id").and_then(|v| v.as_u64());
     match msg.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-        "ping" => reply_ok(rid, serde_json::json!({ "ok": true, "app": "HaramLite" })),
+        "ping" => reply_ok(
+            rid,
+            serde_json::json!({
+                "ok": true,
+                "app": "HaramLite",
+                "version": env!("CARGO_PKG_VERSION"),
+                "protocol_version": 2,
+            }),
+        ),
         "status" => reply_ok(
             rid,
             serde_json::json!({
                 "ok": true,
+                "version": env!("CARGO_PKG_VERSION"),
+                "protocol_version": 2,
                 "state": read_state(),
                 // Expert D2د: provider truth for the page CPU-only policy (the
                 // host process cannot see ACTIVE_PROVIDER — it reads the file).
@@ -2408,69 +2445,81 @@ pub fn host_drift_from(read: Result<String, ()>, expected: &str) -> HostDrift {
     }
 }
 
-/// Self-healing: called at every app startup — if the registry key vanished
-/// (cleaner tools, manual reset) but our host manifest still exists, rewrite
-/// the keys silently so the extension keeps working.
-///
-/// و-٥: ولم يبقَ الإصلاح صامتاً في حالة الانحراف **المقصود**: كل هدف يُقارن
-/// أولاً، وكل انحراف يُسجَّل بوصفه قبل أن يُصلَح. المفتاح المفقود (أول
-/// تفعيل) يبقى بلا تحذير — هو ليس عبثاً.
-pub fn ensure_registered() {
-    let manifest_path = crate::paths::data_dir()
-        .join("native-host")
-        .join(format!("{HOST_NAME}.json"));
-    if !manifest_path.is_file() {
-        return; // user never enabled integration — nothing to heal
+pub fn heal_manifests_in(base: &Path, exe: &Path) -> (PathBuf, PathBuf) {
+    let chrome_path = manifest_path_for(base);
+    let firefox_path = firefox_manifest_path_for(base);
+    if let Some(dir) = chrome_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
-    // Content refresh, not just the registry keys: an install that enabled the
-    // integration before the host manifest carried BOTH extension ids keeps the
-    // old file forever (the registry value still matches the path, so the check
-    // below sees nothing to do), and the browser would then refuse the
-    // store-published build of the extension. The file is ours, so rewriting it
-    // is safe — and silent when nothing moved.
-    if let Ok(exe) = std::env::current_exe() {
-        let want = host_manifest(&exe);
-        if manifest_is_stale(&manifest_path, &want) {
-            match std::fs::write(
-                &manifest_path,
-                serde_json::to_vec_pretty(&want).unwrap_or_default(),
-            ) {
-                Ok(()) => tracing::info!(
-                    target: "bridge",
-                    "حُدّث ملف مضيف التكامل (معرّفات الإضافة المقبولة)"
-                ),
-                Err(e) => tracing::warn!(target: "bridge", "تعذر تحديث ملف مضيف التكامل: {e}"),
-            }
+    let want_chrome = chrome_host_manifest(exe);
+    if manifest_is_stale(&chrome_path, &want_chrome) {
+        match std::fs::write(
+            &chrome_path,
+            serde_json::to_vec_pretty(&want_chrome).unwrap_or_default(),
+        ) {
+            Ok(()) => tracing::info!(
+                target: "bridge",
+                "حُدّث ملف مضيف التكامل لـChrome/Edge"
+            ),
+            Err(e) => tracing::warn!(target: "bridge", "تعذر تحديث مانيفست Chrome: {e}"),
         }
     }
-    let manifest_str = manifest_path.to_string_lossy().into_owned();
+    let want_firefox = firefox_host_manifest(exe);
+    if manifest_is_stale(&firefox_path, &want_firefox) {
+        match std::fs::write(
+            &firefox_path,
+            serde_json::to_vec_pretty(&want_firefox).unwrap_or_default(),
+        ) {
+            Ok(()) => tracing::info!(
+                target: "bridge",
+                "حُدّث ملف مضيف التكامل لـFirefox"
+            ),
+            Err(e) => tracing::warn!(target: "bridge", "تعذر تحديث مانيفست Firefox: {e}"),
+        }
+    }
+    (chrome_path, firefox_path)
+}
+
+/// Self-healing: called at every app startup — if the registry key vanished
+/// (cleaner tools, manual reset) or an upgrade left a legacy mixed manifest,
+/// rewrite the separate Chrome and Firefox manifests and registry keys.
+pub fn ensure_registered() {
+    let base = crate::paths::data_dir();
+    let chrome_manifest = manifest_path_for(&base);
+    let firefox_manifest = firefox_manifest_path_for(&base);
+    if !chrome_manifest.is_file() && !firefox_manifest.is_file() {
+        return; // user never enabled integration — nothing to heal
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = heal_manifests_in(&base, &exe);
+    }
+    let chrome_str = chrome_manifest.to_string_lossy().into_owned();
+    let firefox_str = firefox_manifest.to_string_lossy().into_owned();
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        for t in registry_targets() {
-            // cleanup: older builds wrote a NAMED VALUE under the parent key
-            // (Chrome never reads that) — remove it if present.
+        let pairs: Vec<(&str, &str)> = chromium_registry_targets()
+            .into_iter()
+            .map(|t| (t, chrome_str.as_str()))
+            .chain(std::iter::once((
+                MOZILLA_REGISTRY_TARGET,
+                firefox_str.as_str(),
+            )))
+            .collect();
+        for (t, expected_str) in pairs {
             if let Ok((parent, _)) = hkcu.create_subkey(t) {
                 let _ = parent.delete_value(HOST_NAME);
             }
-            // correct structure: a SUBKEY named after the host whose
-            // DEFAULT value points at the manifest JSON.
             if let Ok((key, _)) = hkcu.create_subkey(format!("{t}\\{HOST_NAME}")) {
                 let current: Result<String, _> = key.get_value("");
-                // و-٥: الانحراف يُقاس قبل الإصلاح لا بعده — القيمة المقروءة
-                // هي الدليل، وتصنيفها هو ما يُسجَّل للمستخدم. الخطأ هنا يعني
-                // «لا قيمة» (المفتاح أُنشئ للتوّ، أو نوع البيانات خاطئ).
-                let drift = host_drift_from(current.map_err(|_| ()), &manifest_str);
+                let drift = host_drift_from(current.map_err(|_| ()), expected_str);
                 if drift.needs_repair() {
-                    if key.set_value("", &manifest_str).is_ok() {
-                        // Readable state is not tampering; write it at info.
+                    if key.set_value("", &expected_str).is_ok() {
                         if drift == HostDrift::Missing {
                             tracing::info!(target: "bridge", "أُعيد تسجيل مضيف التكامل في {t}");
                         } else {
-                            // Tampering: the whole point is that the user can
-                            // see it — no silent healing of a redirected host.
                             tracing::warn!(
                                 target: "bridge",
                                 "تحذير أمني: تسجيل مضيف التكامل في {t} منحرف ({}) — أُعيد ضبطه إلى مسارنا. \
@@ -2491,8 +2540,18 @@ pub fn ensure_registered() {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = &manifest_str;
+        let _ = (&chrome_str, &firefox_str);
     }
+}
+
+const MOZILLA_REGISTRY_TARGET: &str = r"Software\Mozilla\NativeMessagingHosts";
+
+fn chromium_registry_targets() -> [&'static str; 3] {
+    [
+        r"Software\Google\Chrome\NativeMessagingHosts",
+        r"Software\Chromium\NativeMessagingHosts",
+        r"Software\Microsoft\Edge\NativeMessagingHosts",
+    ]
 }
 
 /// All native-messaging registry locations we manage (Chrome group + Firefox).
@@ -2501,13 +2560,19 @@ pub fn registry_targets() -> [&'static str; 4] {
         r"Software\Google\Chrome\NativeMessagingHosts",
         r"Software\Chromium\NativeMessagingHosts",
         r"Software\Microsoft\Edge\NativeMessagingHosts",
-        r"Software\Mozilla\NativeMessagingHosts",
+        MOZILLA_REGISTRY_TARGET,
     ]
 }
 
-/// Manifest location under any app-data base (pure — unit-tested)./// Production passes the Tauri app-data dir (same dir `register` writes).
+/// Chromium manifest location under any app-data base (pure — unit-tested).
 pub fn manifest_path_for(base: &Path) -> PathBuf {
     base.join("native-host").join(format!("{HOST_NAME}.json"))
+}
+
+/// Firefox manifest location under any app-data base (pure — unit-tested).
+pub fn firefox_manifest_path_for(base: &Path) -> PathBuf {
+    base.join("native-host")
+        .join(format!("{HOST_NAME}.firefox.json"))
 }
 
 /// Pure comparison: does a registry default value point at our manifest?
@@ -2529,46 +2594,48 @@ fn manifest_is_stale(path: &Path, want: &serde_json::Value) -> bool {
         .unwrap_or(true)
 }
 
-/// Live integration status: the manifest must exist AND at least one
-/// registry subkey must point at it. Either half missing → disabled.
-/// (Reads the real HKCU — runtime only; tests cover the pure pieces.)
+/// Live integration status: both Chrome and Firefox manifests must exist AND
+/// both browser families must point at their respective manifest.
 pub fn is_registered(app: &tauri::AppHandle) -> bool {
     let _ = app;
     let base = crate::paths::data_dir();
-    let manifest = manifest_path_for(&base);
-    if !manifest.is_file() {
+    let chrome_manifest = manifest_path_for(&base);
+    let firefox_manifest = firefox_manifest_path_for(&base);
+    if !chrome_manifest.is_file() || !firefox_manifest.is_file() {
         return false;
     }
-    let expected = manifest.to_string_lossy().into_owned();
+    let expected_chrome = chrome_manifest.to_string_lossy().into_owned();
+    let expected_firefox = firefox_manifest.to_string_lossy().into_owned();
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        for t in registry_targets() {
+        let chromium_ok = chromium_registry_targets().into_iter().any(|t| {
             let sub = format!("{t}\\{HOST_NAME}");
-            if let Ok(key) = hkcu.open_subkey(&sub) {
-                let actual: Result<String, _> = key.get_value("");
-                if is_subkey_match(actual.as_deref().ok(), &expected) {
-                    return true;
-                }
-            }
-        }
-        false
+            hkcu.open_subkey(&sub)
+                .and_then(|k| k.get_value::<String, _>(""))
+                .map(|actual| is_subkey_match(Some(&actual), &expected_chrome))
+                .unwrap_or(false)
+        });
+        let firefox_ok = hkcu
+            .open_subkey(format!("{MOZILLA_REGISTRY_TARGET}\\{HOST_NAME}"))
+            .and_then(|k| k.get_value::<String, _>(""))
+            .map(|actual| is_subkey_match(Some(&actual), &expected_firefox))
+            .unwrap_or(false);
+        chromium_ok && firefox_ok
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = expected;
-        // Non-Windows hosts have no registry: manifest presence is the status.
+        let _ = (&expected_chrome, &expected_firefox);
         true
     }
 }
 
 /// Disable integration: remove every registry subkey we manage (missing is
-/// fine) and delete the host manifest so startup self-heal stays quiet.
-/// Mirror of `register` — the checkbox-off path.
+/// fine) and delete both host manifests so startup self-heal stays quiet.
 pub fn unregister(app: &tauri::AppHandle) -> Result<String, String> {
-    let _ = app; // the data dir is resolved globally now (paths::data_dir)
+    let _ = app;
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::HKEY_CURRENT_USER;
@@ -2576,7 +2643,6 @@ pub fn unregister(app: &tauri::AppHandle) -> Result<String, String> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
         for t in registry_targets() {
             let sub = format!("{t}\\{HOST_NAME}");
-            // Best-effort: absent keys and legacy values simply vanish.
             if let Ok((parent, _)) = hkcu.create_subkey(t) {
                 let _ = parent.delete_value(HOST_NAME);
             }
@@ -2584,11 +2650,36 @@ pub fn unregister(app: &tauri::AppHandle) -> Result<String, String> {
         }
     }
     let base = crate::paths::data_dir();
-    let manifest = manifest_path_for(&base);
-    if manifest.is_file() {
-        std::fs::remove_file(&manifest).map_err(|e| e.to_string())?;
+    for manifest in [manifest_path_for(&base), firefox_manifest_path_for(&base)] {
+        if manifest.is_file() {
+            std::fs::remove_file(&manifest).map_err(|e| e.to_string())?;
+        }
     }
     Ok("أُوقف التكامل مع المتصفح — أُزيلت المفاتيح والمانيفست ✓".into())
+}
+
+#[cfg(target_os = "windows")]
+fn write_and_verify_registry(
+    hkcu: &winreg::RegKey,
+    target: &str,
+    manifest_str: &str,
+) -> Result<(), String> {
+    let (parent, _) = hkcu.create_subkey(target).map_err(|e| e.to_string())?;
+    let _ = parent.delete_value(HOST_NAME);
+    let (key, _) = hkcu
+        .create_subkey(format!("{target}\\{HOST_NAME}"))
+        .map_err(|e| e.to_string())?;
+    key.set_value("", &manifest_str)
+        .map_err(|e| e.to_string())?;
+    let read_back: String = key
+        .get_value("")
+        .map_err(|e| format!("كُتب المفتاح لكن تعذر التحقق منه: {e} — أعد المحاولة"))?;
+    if read_back != manifest_str {
+        return Err(format!(
+            "تحقق التسجيل فشل: القيمة المكتوبة لا تطابق ({target})"
+        ));
+    }
+    Ok(())
 }
 
 pub fn register(app: &tauri::AppHandle, browser: &str) -> Result<String, String> {
@@ -2598,51 +2689,51 @@ pub fn register(app: &tauri::AppHandle, browser: &str) -> Result<String, String>
     let dir = base.join("native-host");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
 
-    let manifest_path = dir.join(format!("{HOST_NAME}.json"));
-    let manifest = host_manifest(&exe);
-    std::fs::write(
-        &manifest_path,
-        serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
-    )
-    .map_err(|e| e.to_string())?;
+    let mode = browser.to_ascii_lowercase();
+    let wants_all = mode == "all";
+    let wants_firefox = wants_all || mode == "firefox";
+    let wants_chrome = wants_all || mode != "firefox";
 
-    // A2: write the registry keys AND verify them by reading back — no more
-    // silent "success" that leaves the user confused by Chrome's cache.
+    let chrome_path = manifest_path_for(&base);
+    let firefox_path = firefox_manifest_path_for(&base);
+
+    if wants_chrome {
+        let m = chrome_host_manifest(&exe);
+        std::fs::write(
+            &chrome_path,
+            serde_json::to_vec_pretty(&m).unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if wants_firefox {
+        let m = firefox_host_manifest(&exe);
+        std::fs::write(
+            &firefox_path,
+            serde_json::to_vec_pretty(&m).unwrap_or_default(),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     #[cfg(target_os = "windows")]
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let targets: &[&str] = match browser.to_ascii_lowercase().as_str() {
-            "firefox" => &[r"Software\Mozilla\NativeMessagingHosts"],
-            _ => &[
-                r"Software\Google\Chrome\NativeMessagingHosts",
-                r"Software\Chromium\NativeMessagingHosts",
-                r"Software\Microsoft\Edge\NativeMessagingHosts",
-            ],
-        };
-        let manifest_str = manifest_path.to_string_lossy().into_owned();
-        for t in targets {
-            // remove any legacy wrongly-placed named value under the parent
-            let (parent, _) = hkcu.create_subkey(t).map_err(|e| e.to_string())?;
-            let _ = parent.delete_value(HOST_NAME);
-            // Chrome/Firefox expect a SUBKEY whose default value is the path
-            let (key, _) = hkcu
-                .create_subkey(format!("{t}\\{HOST_NAME}"))
-                .map_err(|e| e.to_string())?;
-            key.set_value("", &manifest_str)
-                .map_err(|e| e.to_string())?;
-            // verification: read back exactly what we just wrote
-            let read_back: String = key
-                .get_value("")
-                .map_err(|e| format!("كُتب المفتاح لكن تعذر التحقق منه: {e} — أعد المحاولة"))?;
-            if read_back != manifest_str {
-                return Err(format!("تحقق التسجيل فشل: القيمة المكتوبة لا تطابق ({t})"));
+        if wants_chrome {
+            let manifest_str = chrome_path.to_string_lossy().into_owned();
+            for t in chromium_registry_targets() {
+                write_and_verify_registry(&hkcu, t, &manifest_str)?;
             }
+        }
+        if wants_firefox {
+            let manifest_str = firefox_path.to_string_lossy().into_owned();
+            write_and_verify_registry(&hkcu, MOZILLA_REGISTRY_TARGET, &manifest_str)?;
         }
     }
 
-    let browser_name = if browser.eq_ignore_ascii_case("firefox") {
+    let browser_name = if wants_all {
+        "Chrome/Edge وFirefox"
+    } else if wants_firefox {
         "Firefox"
     } else {
         "Chrome/Edge"
@@ -2672,7 +2763,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("host.json");
-        let want = host_manifest(Path::new("C:\\x\\HaramLite.exe"));
+        let want = chrome_host_manifest(Path::new("C:\\x\\HaramLite.exe"));
 
         // Missing / malformed ⇒ rewrite.
         assert!(manifest_is_stale(&p, &want));
@@ -2706,7 +2797,8 @@ mod tests {
     /// would let an extension we do not control drive this app.
     #[test]
     fn host_manifest_allows_only_trusted_ids() {
-        let m = host_manifest(Path::new("C:\\x\\HaramLite.exe"));
+        let exe = Path::new("C:\\x\\HaramLite.exe");
+        let m = chrome_host_manifest(exe);
         let origins: Vec<String> = m["allowed_origins"]
             .as_array()
             .expect("allowed_origins")
@@ -2723,8 +2815,6 @@ mod tests {
                 "store id declared but not allowed: {origins:?}"
             );
         } else {
-            // Until the listing exists there is nothing else to trust: exactly
-            // one origin, never a wildcard and never somebody else's extension.
             assert_eq!(origins.len(), 1, "unexpected extra origins: {origins:?}");
         }
         assert!(
@@ -2735,11 +2825,75 @@ mod tests {
         );
         assert_eq!(m["name"], HOST_NAME);
         assert_eq!(m["type"], "stdio");
-        assert_eq!(m["allowed_extensions"][0], FIREFOX_EXT_ID);
+        assert!(
+            m.get("allowed_extensions").is_none(),
+            "Chrome manifest must not contain allowed_extensions"
+        );
         assert!(m["path"]
             .as_str()
             .unwrap_or_default()
             .ends_with("HaramLite.exe"));
+
+        let ff = firefox_host_manifest(exe);
+        assert_eq!(ff["name"], HOST_NAME);
+        assert_eq!(ff["type"], "stdio");
+        assert_eq!(
+            ff["allowed_extensions"],
+            serde_json::json!([FIREFOX_EXT_ID])
+        );
+        assert!(
+            ff.get("allowed_origins").is_none(),
+            "Firefox manifest must not contain allowed_origins"
+        );
+    }
+
+    #[test]
+    fn native_caller_origin_extracts_firefox_extension_id() {
+        let chrome = vec!["chrome-extension://jchaeejligdfbkgkbgneimclkagoopig/".to_string()];
+        assert_eq!(
+            native_caller_origin(&chrome),
+            Some("chrome-extension://jchaeejligdfbkgkbgneimclkagoopig/")
+        );
+
+        let firefox = vec![
+            r"C:\Users\u\AppData\Local\com.harammute.haramlite\native-host\com.harammute.haramlite.firefox.json"
+                .to_string(),
+            FIREFOX_EXT_ID.to_string(),
+        ];
+        assert_eq!(native_caller_origin(&firefox), Some(FIREFOX_EXT_ID));
+        assert_eq!(native_caller_origin(&[]), None);
+    }
+
+    #[test]
+    fn upgrade_from_mixed_manifest_heals_into_separate_chrome_and_firefox_files() {
+        let base = std::env::temp_dir().join(format!("hl_heal_upgrade_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let nh = base.join("native-host");
+        std::fs::create_dir_all(&nh).unwrap();
+        let legacy_chrome = manifest_path_for(&base);
+        std::fs::write(
+            &legacy_chrome,
+            serde_json::json!({
+                "name": HOST_NAME,
+                "path": r"C:\x\HaramLite.exe",
+                "type": "stdio",
+                "allowed_origins": [format!("chrome-extension://{CHROME_EXT_ID}/")],
+                "allowed_extensions": [FIREFOX_EXT_ID],
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (c_path, f_path) = heal_manifests_in(&base, Path::new(r"C:\x\HaramLite.exe"));
+        let c_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&c_path).unwrap()).unwrap();
+        let f_val: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&f_path).unwrap()).unwrap();
+        assert!(c_val.get("allowed_origins").is_some());
+        assert!(c_val.get("allowed_extensions").is_none());
+        assert!(f_val.get("allowed_extensions").is_some());
+        assert!(f_val.get("allowed_origins").is_none());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     fn nanos() -> u128 {

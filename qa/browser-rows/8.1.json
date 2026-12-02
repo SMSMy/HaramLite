@@ -22,11 +22,11 @@
     },
     {
       "key": "i18nBoundNodes",
-      "value": 23
+      "value": 26
     },
     {
       "key": "i18nBoundNodesNaiveRegex",
-      "value": 23
+      "value": 26
     },
     {
       "key": "dirAr",
@@ -89,19 +89,19 @@
       "value": "clip"
     }
   ],
-  "outputs_sha256": "1d1194ab1078ae76074dc298450a44a33bd759924caf3e02a0344e66f10f7044",
+  "outputs_sha256": "45e5e2961bdb61907a50d8f58ab88d599c3267bcee2ccafa1aa8a224b00c06d6",
   "surface": [
     {
       "path": "browser-extension/popup.html",
-      "sha256": "cda238711f53a0068fa00000b73288909396ddabc942c18e81eac58bcded4147"
+      "sha256": "498086ff11d1d1717f1d3b2d123b68138ea28fbb0a6f60f57c898cb0b931927e"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "6c789de13178cbec41ce246b0669e2cf682e85ebe92f6f73e3f32b496e983757"
+      "sha256": "64f10304007fb256c452238d7feb9916704c3310a3d6f8a88795fcc0ab099a1d"
     },
     {
       "path": "browser-extension/manifest.json",
-      "sha256": "a5ef41d46fb737a4f6977c9d3daeefdb6f41dcf1a99895552bf79656730ea619"
+      "sha256": "54425125444425bd0c92e8fdf91a4e3de67206bc74d3deb1e8a23bb485bb46f2"
     },
     {
       "path": "scripts/check-browser-rows.mjs",

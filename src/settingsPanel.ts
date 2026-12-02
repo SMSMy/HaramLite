@@ -20,9 +20,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { errText, t } from './i18n';
 import { openSettingsScreen } from './settingsScreen';
-import { groupModeFrom, notifyWatchUiChanged, pushSettings, watchOutKindFrom, type RustSettings } from './settings';
+import { groupModeFrom, notifyWatchUiChanged, pushSettings, setBridgeAutoAsked, watchOutKindFrom, type RustSettings } from './settings';
 import { showCudaHint, updateCudaBanner, refreshProviderLine, type CudaStatus } from './cuda';
-import { enableAutostartOnce, refreshAutostart, refreshBridgeExt } from './integration';
+import { refreshAutostart, refreshBridgeExt } from './integration';
 import { refreshYtdlpUpdateUi } from './ytdlpUi';
 
 export function wireSettings(): void {
@@ -105,6 +105,7 @@ export function wireSettings(): void {
       pushSettings();
     });
   }
+  void refreshAutostart();
 
   // ق-١: يقرّر هذا المفتاح هل يفحص الإقلاع تحديث yt-dlp أصلاً (lib.rs)، فإن
   // أُطفئ لم يُنادَ ensure_updated ولا مرة — والصفّ يشرح الثمن بدل أن يمرّ صامتاً.
@@ -219,17 +220,19 @@ export function wireSettings(): void {
       const cb = document.getElementById('setting-watch') as HTMLInputElement | null;
       if (cb) cb.checked = s.watch_enabled;
     }
+    if (typeof s.bridge_auto_asked === 'boolean') {
+      setBridgeAutoAsked(s.bridge_auto_asked);
+    }
+    if (typeof s.bridge_hint_dismissed === 'boolean') {
+      localStorage.setItem('hl.bridge_hint_dismissed', s.bridge_hint_dismissed ? '1' : '0');
+    }
     if (typeof s.bridge_enabled === 'boolean') {
       localStorage.setItem('hl.bridge', s.bridge_enabled ? '1' : '0');
       const cb = document.getElementById('setting-bridge') as HTMLInputElement | null;
       if (cb) cb.checked = s.bridge_enabled;
-  void refreshBridgeExt();
-  void refreshAutostart();
-  // طلب المالك 2026-11-24/١١: التفعيل الصامت مرة واحدة لا نافذة سؤال.
-  void invoke<{ enabled: boolean }>('autostart_status')
-    .then((r) => enableAutostartOnce(s.autostart_asked === true, !!r.enabled))
-    .catch(() => { /* لا تفعيل إن تعذّرت القراءة */ });
+      void refreshBridgeExt();
     }
+    void refreshAutostart();
     // Sprint T1: the Telegram worker rewrites these itself on a successful
     // pairing, so the panel must follow backend truth (never a stale cache).
     if (typeof s.telegram_enabled === 'boolean') {

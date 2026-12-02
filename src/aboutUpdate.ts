@@ -13,7 +13,9 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import { check } from '@tauri-apps/plugin-updater';
 import { currentLang, errText, t } from './i18n';
 /* **`trapFocus` أُسقط من الاستيراد في حلّ دمج `agent/texts2`** — وهو الخطّ الوحيد
  * الذي مسّته يدي في هذا الملف. وسببه: `texts2` يستورد `trapFocus` لأن نسخته تُبقي
@@ -24,6 +26,7 @@ import { currentLang, errText, t } from './i18n';
  * فيه التركيز أصلاً. (وHEAD كان يستورد `showToast` وحدها ⇒ فالملف يعود إلى ما كان.) */
 import { showToast } from './util';
 import * as session from './session';
+import { openSettingsScreen, showTab } from './settingsScreen';
 
 /* ── about + report (Sprint B3/B4) ──────────────────────────────────── */
 type Credit = { name: string; url?: string; ar: string; en: string };
@@ -37,7 +40,7 @@ function fillAbout(): void {
     { name: 'yt-dlp', ar: 'تنزيل الوسائط', en: 'media downloads' },
     { name: 'Thmanyah Typeface', ar: 'الخط العربي', en: 'Arabic typeface' },
     { name: 'Material Symbols', ar: 'الأيقونات', en: 'icons' },
-    { name: 'HaramMute', url: 'https://github.com/alganzory', ar: 'الملهم الأول', en: 'The first inspiration' },
+    { name: 'HaramMute', url: 'https://haram-mute.com', ar: 'الملهم الأول', en: 'The first inspiration' },
   ];
   const desc = (c: Credit): string => (currentLang() === 'ar' ? c.ar : c.en);
   const link = (text: string, url: string): string =>
@@ -101,6 +104,9 @@ type UpdateStatus = {
 
 const UPDATE_PAGE_FALLBACK = 'https://github.com/SMSMy/HaramLite/releases/latest';
 
+let updateInstalling = false;
+let dismissedBannerVersion: string | null = null;
+
 /** نصّ الصفّ: نجاحاً أو فشلاً. `isError` يلوّنه ويعلن سبب الخطأ للقارئ. */
 function setUpdRow(text: string, isError: boolean): void {
   const el = document.getElementById('update-status');
@@ -111,14 +117,143 @@ function setUpdRow(text: string, isError: boolean): void {
   el.classList.remove('hidden');
 }
 
-/** زرّ صفحة التنزيل يظهر عند وجود أحدث فقط، ويحمل رابطه في `data-url`. */
-function setUpdDownload(url: string | null): void {
+/** زرّ التحديث المباشر (أو صفحة التنزيل في النسخة المحمولة) يظهر عند وجود أحدث فقط. */
+function setUpdDownload(url: string | null, portable = false): void {
   const btn = document.getElementById('btn-update-download');
   if (!btn) return;
   btn.classList.toggle('hidden', !url);
   btn.classList.toggle('flex', !!url);
-  if (url) btn.dataset.url = url;
-  else delete btn.dataset.url;
+  if (url) {
+    btn.dataset.url = url;
+    if (portable) {
+      btn.innerHTML = t('upd_download');
+    } else {
+      btn.textContent = t('upd_install_now');
+    }
+  } else {
+    delete btn.dataset.url;
+  }
+}
+
+function setUpdateProgress(pct: number | null): void {
+  const wrap = document.getElementById('update-progress-wrap');
+  const bar = document.getElementById('update-progress') as HTMLProgressElement | null;
+  if (wrap) wrap.classList.toggle('hidden', pct === null);
+  if (bar && pct !== null) bar.value = Math.max(0, Math.min(100, pct));
+}
+
+function setUpdateBanner(version: string | null, url: string | null, portable = false): void {
+  const banner = document.getElementById('update-banner');
+  const textEl = document.getElementById('update-banner-text');
+  const installBtn = document.getElementById('btn-update-banner-install');
+  if (!banner) return;
+  if (!version || dismissedBannerVersion === version) {
+    banner.classList.add('hidden');
+    return;
+  }
+  if (textEl) textEl.textContent = t('upd_banner_text', { v: version });
+  if (installBtn) {
+    installBtn.dataset.url = url || UPDATE_PAGE_FALLBACK;
+    installBtn.dataset.version = version;
+    installBtn.dataset.portable = portable ? '1' : '0';
+    if (portable) {
+      installBtn.innerHTML = t('upd_download');
+    } else {
+      installBtn.textContent = t('upd_install_now');
+    }
+  }
+  banner.classList.remove('hidden');
+}
+
+async function isPortableCopy(): Promise<boolean> {
+  return invoke<boolean>('is_portable').catch(() => true);
+}
+
+async function openFallbackUrl(url: string): Promise<void> {
+  try {
+    await openUrl(url);
+  } catch (e) {
+    setUpdRow(`${t('upd_open_failed')} — ${errText(e)}`, true);
+    showToast(t('upd_open_failed'));
+    invoke('push_log', { level: 'warn', message: `open download page failed: ${String(e)}` });
+  }
+}
+
+export async function applyUpdateAvailable(st: UpdateStatus, showAvailableToast: boolean): Promise<void> {
+  if (!st.update_available || !st.latest) {
+    setUpdDownload(null);
+    setUpdateBanner(null, null);
+    return;
+  }
+  const url = st.download_url || UPDATE_PAGE_FALLBACK;
+  const portable = await isPortableCopy();
+  setUpdRow(t('upd_found', { v: st.latest }), false);
+  setUpdDownload(url, portable);
+  setUpdateBanner(st.latest, url, portable);
+  invoke('push_log', {
+    level: 'info',
+    message: `update available: v${st.latest} (current v${st.current}${st.from_cache ? ', cached' : ''})`,
+  });
+  if (showAvailableToast) showToast(`${t('upd_avail')} v${st.latest}`);
+}
+
+export async function installAvailableUpdate(fallbackUrl: string): Promise<void> {
+  if (updateInstalling) return;
+  updateInstalling = true;
+  const dlBtn = document.getElementById('btn-update-download') as HTMLButtonElement | null;
+  const bannerBtn = document.getElementById('btn-update-banner-install') as HTMLButtonElement | null;
+  try {
+    if (await isPortableCopy()) {
+      await openFallbackUrl(fallbackUrl);
+      return;
+    }
+    const jobs = await invoke<unknown[]>('active_jobs').catch(() => []);
+    if (Array.isArray(jobs) && jobs.length > 0) {
+      const msg = t('upd_busy_jobs');
+      setUpdRow(msg, true);
+      showToast(msg);
+      return;
+    }
+
+    if (dlBtn) dlBtn.disabled = true;
+    if (bannerBtn) bannerBtn.disabled = true;
+    setUpdateProgress(0);
+    setUpdRow(t('upd_downloading', { pct: 0 }), false);
+
+    const update = await check();
+    if (!update) throw new Error('no updater artifact');
+
+    await invoke('prepare_for_update').catch(() => {});
+
+    let total = 0;
+    let downloaded = 0;
+    await update.downloadAndInstall((ev) => {
+      if (ev.event === 'Started') {
+        total = ev.data.contentLength ?? 0;
+      } else if (ev.event === 'Progress') {
+        downloaded += ev.data.chunkLength;
+        const pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+        setUpdateProgress(pct);
+        setUpdRow(t('upd_downloading', { pct }), false);
+      } else if (ev.event === 'Finished') {
+        setUpdateProgress(100);
+        setUpdRow(t('upd_installing'), false);
+      }
+    });
+
+    await invoke('relaunch_app');
+  } catch (e) {
+    invoke('push_log', { level: 'warn', message: `direct update failed: ${errText(e)}` });
+    setUpdateProgress(null);
+    const msg = t('upd_install_fallback');
+    setUpdRow(msg, true);
+    showToast(msg);
+    await openFallbackUrl(fallbackUrl);
+  } finally {
+    updateInstalling = false;
+    if (dlBtn) dlBtn.disabled = false;
+    if (bannerBtn) bannerBtn.disabled = false;
+  }
 }
 
 /**
@@ -149,16 +284,11 @@ async function runUpdateCheck(force: boolean): Promise<UpdateStatus | null> {
     }
 
     if (st.update_available && st.latest) {
-      setUpdRow(t('upd_found', { v: st.latest }), false);
-      setUpdDownload(st.download_url || UPDATE_PAGE_FALLBACK);
-      invoke('push_log', {
-        level: 'info',
-        message: `update available: v${st.latest} (current v${st.current}${st.from_cache ? ', cached' : ''})`,
-      });
-      if (force) showToast(`${t('upd_avail')} v${st.latest}`);
+      await applyUpdateAvailable(st, force);
       return st;
     }
 
+    setUpdateBanner(null, null);
     if (force) {
       setUpdRow(t('upd_uptodate', { v: st.current }), false);
       setUpdDownload(null);
@@ -191,11 +321,33 @@ export function wireUpdateCheck(): void {
   document.getElementById('btn-update-download')?.addEventListener('click', () => {
     const btn = document.getElementById('btn-update-download');
     const url = btn?.dataset.url || UPDATE_PAGE_FALLBACK;
-    // فشل الفتح أيضاً لا يمرّ بصمت: نصّ في الصفّ + إشعار + سطر في السجل.
-    void openUrl(url).catch((e) => {
-      setUpdRow(`${t('upd_open_failed')} — ${errText(e)}`, true);
-      showToast(t('upd_open_failed'));
-      invoke('push_log', { level: 'warn', message: `open download page failed: ${String(e)}` });
-    });
+    void installAvailableUpdate(url);
   });
+  document.getElementById('btn-update-banner-install')?.addEventListener('click', () => {
+    const btn = document.getElementById('btn-update-banner-install');
+    const url = btn?.dataset.url || UPDATE_PAGE_FALLBACK;
+    void (async () => {
+      const portable = btn?.dataset.portable === '1' || (await isPortableCopy());
+      if (portable) {
+        await openFallbackUrl(url);
+        return;
+      }
+      openSettingsScreen(document);
+      showTab(document, 'update');
+      await installAvailableUpdate(url);
+    })();
+  });
+  document.getElementById('btn-update-banner-dismiss')?.addEventListener('click', () => {
+    const btn = document.getElementById('btn-update-banner-install');
+    const ver = btn?.dataset.version;
+    if (ver) dismissedBannerVersion = ver;
+    document.getElementById('update-banner')?.classList.add('hidden');
+  });
+  void listen<UpdateStatus>('update-available', (ev) => {
+    if (ev?.payload) void applyUpdateAvailable(ev.payload, false);
+  }).catch(() => {});
+  void listen('open-updates-tab', () => {
+    openSettingsScreen(document);
+    showTab(document, 'update');
+  }).catch(() => {});
 }

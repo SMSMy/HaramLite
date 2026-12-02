@@ -26,7 +26,7 @@
         <button type="button" class="lang-btn" id="lang-ar" data-i18n="lang.ar" aria-pressed="false"></button>
         <button type="button" class="lang-btn" id="lang-en" data-i18n="lang.en" aria-pressed="false"></button>
       </div>
-      <span class="version-tag">v1.1.11</span>
+      <span class="version-tag">v1.1.12</span>
     </header>
 
     <div class="popup-content">
@@ -51,6 +51,16 @@
           <li><span data-i18n="offline.step2"></span> <code data-i18n="offline.step2code"></code>.</li>
           <li data-i18n="offline.step3"></li>
         </ol>
+      </div>
+
+      <!-- بطاقة التحذير عند قدم نسخة التطبيق -->
+      <div class="outdated-box hidden" id="card-outdated">
+        <h3>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
+          <span data-i18n="outdated.title"></span>
+        </h3>
+        <p id="outdated-body" data-i18n="outdated.body"></p>
+        <a href="https://github.com/SMSMy/HaramLite/releases/latest" target="_blank" rel="noreferrer" class="footer-link" data-i18n="outdated.link"></a>
       </div>
 
       <!-- 2) التبويب النشط -->

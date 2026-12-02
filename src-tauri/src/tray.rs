@@ -18,9 +18,22 @@ use std::sync::OnceLock;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const TRAY_ID: &str = "haramlite-tray";
+
+fn pending_update() -> &'static Mutex<Option<String>> {
+    static PENDING: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(None))
+}
+
+pub fn update_label(lang: &str, version: &str) -> String {
+    if lang == "en" {
+        format!("Update available: v{version} — Install now")
+    } else {
+        format!("تحديث متاح: v{version} — التثبيت الآن")
+    }
+}
 
 struct Labels {
     show: &'static str,
@@ -61,7 +74,23 @@ fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
     let results = MenuItem::with_id(app, "tray_results", l.results, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "tray_quit", l.quit, true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    Menu::with_items(app, &[&show, &results, &sep, &quit])
+    let update_ver = pending_update()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if let Some(ver) = update_ver {
+        let upd = MenuItem::with_id(
+            app,
+            "tray_update",
+            update_label(lang, &ver),
+            true,
+            None::<&str>,
+        )?;
+        let sep_upd = PredefinedMenuItem::separator(app)?;
+        Menu::with_items(app, &[&upd, &sep_upd, &show, &results, &sep, &quit])
+    } else {
+        Menu::with_items(app, &[&show, &results, &sep, &quit])
+    }
 }
 
 /// Create the tray icon. Called once from `setup`.
@@ -79,6 +108,10 @@ pub fn init(app: &AppHandle, lang: &str) {
         // Left click shows the window; the menu belongs to the right button.
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
+            "tray_update" => {
+                show_main(app);
+                let _ = app.emit("open-updates-tab", ());
+            }
             "tray_show" => show_main(app),
             "tray_results" => {
                 let dir = crate::results_dir();
@@ -146,6 +179,33 @@ pub fn refresh_lang(app: &AppHandle, lang: &str) {
     }
 }
 
+/// إظهار أو إزالة عنصر «تحديث متاح» في قائمة أيقونة الشريط مع الحفاظ عليه عند تبديل اللغة.
+pub fn set_update_available(app: &AppHandle, version: Option<&str>) {
+    {
+        let mut guard = pending_update().lock().unwrap_or_else(|p| p.into_inner());
+        let next = version.map(|s| s.to_string());
+        if *guard == next {
+            return;
+        }
+        *guard = next;
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let lang = last_lang()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    match build_menu(app, &lang) {
+        Ok(menu) => {
+            if let Err(e) = tray.set_menu(Some(menu)) {
+                tracing::warn!(target: "app", "تعذر تحديث قائمة الشريط بعنصر التحديث: {e}");
+            }
+        }
+        Err(e) => tracing::warn!(target: "app", "تعذر بناء قائمة الشريط لعنصر التحديث: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +222,7 @@ mod tests {
         assert_eq!(labels("").show, "فتح النافذة");
         assert_eq!(labels("de").quit, "إغلاق البرنامج");
         assert_eq!(labels("en").quit, "Quit HaramLite");
+        assert!(update_label("ar", "0.3.1").contains("0.3.1"));
+        assert!(update_label("en", "0.3.1").contains("0.3.1"));
     }
 }

@@ -1,6 +1,7 @@
 mod atomic;
 mod autostart;
 mod bridge;
+pub use bridge::FIREFOX_EXT_ID;
 mod calibrate;
 mod cli;
 mod cuda_runtime;
@@ -511,6 +512,11 @@ fn ytdlp_local_version() -> Option<String> {
     yt_dlp::local_version()
 }
 
+#[tauri::command]
+fn is_portable() -> bool {
+    paths::is_portable()
+}
+
 /// هـ.١/هـ.٤: فحص الإصدار من `releases/latest` على GitHub (بلا توقيع وبلا
 /// `latest.json`). إصدار التطبيق الحالي يُقرأ من الحزمة نفسها —
 /// `package_info().version`، أي `tauri.conf.json` — لا من سلسلة مكتوبة بيد،
@@ -524,9 +530,26 @@ async fn check_update(
     force: bool,
 ) -> Result<update_check::UpdateStatus, String> {
     let current = app.package_info().version.to_string();
-    tauri::async_runtime::spawn_blocking(move || update_check::check(&current, force))
+    let status = tauri::async_runtime::spawn_blocking(move || update_check::check(&current, force))
         .await
-        .map_err(|e| format!("update worker failed: {e}"))
+        .map_err(|e| format!("update worker failed: {e}"))?;
+    if status.update_available {
+        tray::set_update_available(&app, status.latest.as_deref());
+    } else if status.error.is_none() {
+        tray::set_update_available(&app, None);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn prepare_for_update() {
+    clear_crash_marker();
+}
+
+#[tauri::command]
+fn relaunch_app(app: tauri::AppHandle) {
+    clear_crash_marker();
+    app.restart();
 }
 
 /// Sprint B2: system notification for completion events. On Windows this
@@ -1761,13 +1784,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        // م٣/ز8 — سطر إضافة المُحدِّث الذاتي حُذف من هنا (كان
-        // `.plugin(tauri_plugin_updater::Builder::new().build())`): التحديث الذاتي لم يكن
-        // نافذاً أصلاً — `plugins.updater.active=false` في tauri.conf.json، التوقيع مؤجَّل
-        // بقرار المالك، و`includeUpdaterJson: false` في سير الإصدار. الإزالة الكاملة
-        // (الاعتماد · هذا السطر · الصلاحية · سطر مصفوفة الاختبار) تشحن 0.3.0 بلا إضافة
-        // معطَّلة، ومقطع `plugins.updater` يُبقى في tauri.conf.json **عمداً** (موثَّق في
-        // docs/AUDIT.md) ليظل مفتاح إعادة التفعيل مستقبلاً بصمةً واحدة.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             cancel_flag: Arc::new(AtomicBool::new(false)),
             settings: shared_settings.clone(),
@@ -1922,6 +1939,32 @@ pub fn run() {
             telegram::init(app.handle().clone());
             telegram::apply_settings(&loaded);
             let auto_update_ytdlp = loaded.ytdlp_auto_update;
+            let mut settings_dirty = false;
+            #[cfg(target_os = "windows")]
+            if !paths::is_portable() && !loaded.autostart_asked {
+                if !autostart::is_enabled() {
+                    match autostart::set_enabled(true) {
+                        Ok(()) => tracing::info!(target: "app", "فُعّل التشغيل مع بدء تشغيل ويندوز تلقائياً (أول تشغيل للنسخة المثبّتة)"),
+                        Err(e) => tracing::warn!(target: "app", "تعذر تفعيل التشغيل التلقائي مع ويندوز: {e}"),
+                    }
+                }
+                loaded.autostart_asked = true;
+                settings_dirty = true;
+            }
+            if !loaded.bridge_auto_asked {
+                match bridge::register(app.handle(), "all") {
+                    Ok(msg) => tracing::info!(target: "bridge", "تفعيل تكامل المتصفح تلقائياً: {msg}"),
+                    Err(e) => tracing::warn!(target: "bridge", "تعذر التفعيل التلقائي لتكامل المتصفح: {e}"),
+                }
+                loaded.bridge_enabled = true;
+                loaded.bridge_auto_asked = true;
+                settings_dirty = true;
+            }
+            if settings_dirty {
+                if let Err(e) = settings::save(&app_data, &loaded) {
+                    tracing::warn!(target: "app", "تعذر حفظ الإعدادات بعد التهيئة الأولى: {e}");
+                }
+            }
             {
                 let state = app.state::<AppState>();
                 let mut cur = state
@@ -1966,6 +2009,56 @@ pub fn run() {
                     }
                 })
                 .ok();
+
+            // Background app update check (initial 15s delay, then every 24h).
+            let upd_handle = app.handle().clone();
+            let upd_data = app_data.clone();
+            let upd_settings = app.state::<AppState>().settings.clone();
+            let current_ver = app.package_info().version.to_string();
+            std::thread::Builder::new()
+                .name("bg-update-check".into())
+                .spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    loop {
+                        let st = update_check::check(&current_ver, false);
+                        if st.update_available {
+                            if let Some(ver) = st.latest.clone() {
+                                tray::set_update_available(&upd_handle, Some(&ver));
+                                use tauri::Emitter;
+                                let _ = upd_handle.emit("update-available", &st);
+                                if update_check::should_notify_version(&upd_data, &ver) {
+                                    let is_en = upd_settings
+                                        .lock()
+                                        .map(|s| s.lang == "en")
+                                        .unwrap_or(false);
+                                    let (title, body) = if is_en {
+                                        (
+                                            format!("HaramLite v{ver} is available"),
+                                            "Click the tray icon or open the Updates tab to install."
+                                                .to_string(),
+                                        )
+                                    } else {
+                                        (
+                                            format!("يتوفر تحديث جديد HaramLite ({ver})"),
+                                            "انقر على أيقونة النظام أو افتح تبويب التحديثات للتثبيت."
+                                                .to_string(),
+                                        )
+                                    };
+                                    use tauri_plugin_notification::NotificationExt;
+                                    let _ = upd_handle
+                                        .notification()
+                                        .builder()
+                                        .title(&title)
+                                        .body(&body)
+                                        .show();
+                                    update_check::mark_notified_version(&upd_data, &ver);
+                                }
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(24 * 60 * 60));
+                    }
+                })
+                .ok();
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1991,7 +2084,10 @@ pub fn run() {
             download_playlist_item_cmd,
             update_ytdlp,
             ytdlp_local_version,
+            is_portable,
             check_update,
+            prepare_for_update,
+            relaunch_app,
             notify_done,
             health_check_cmd,
             repair_component,
@@ -2696,10 +2792,9 @@ mod open_file_tests {
                 "opener:allow-open-path",
                 "opener:allow-open-url",
                 "dialog:default",
-                "notification:default"
+                "notification:default",
+                "updater:default"
             ],
-            // م٣/ز8: `updater:default` حُذفت من القدرة ومن هنا معاً — مصفوفة
-            // الصلاحيات تُعلَن هنا وتُقاس من capabilities/default.json في كل تشغيل.
             "توسيع صلاحيات بلا سبب مقيس: {perms:?}"
         );
         assert!(

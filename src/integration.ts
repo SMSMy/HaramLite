@@ -411,17 +411,16 @@ export function wireTelegram(): void {
     pushSettings();
   });
 
+  let onIdentityStatus: ((st: TgStatus) => void) | null = null;
   wireBotIdentity();
 
-  /** م٥: هوية البوت — **المربّع يعكس الواقع لا النيّة**.
+  /** م٥: هوية البوت — **المربّع يعكس الواقع بعد الربط والنيّة قبله**.
    *
    *  و`applied` مصدره `telegram_status().identity.applied` (واقعٌ من القرص في
    *  الخلف: `refresh_identity_status` تقرأ ملف الحالة)، والنتيجة الصريحة من
-   *  `telegram_set_bot_identity`. فلا يُعلن التطبيق قبل أن يصير `applied`
-   *  صحيحاً، ولا يُعلن العكس قبل أن يصير خاطئاً، **والفشل يُعيد المربّع إلى
-   *  حالته الحقيقية** ويُعلن سببه (`Err` بنصّه أو `identity.error`).
-   *  و`checked` هنا **لا يُقرأ من localStorage**: التخزين يحمل ما أراده المستخدم،
-   *  والمربّع يعرض ما جرى. */
+   *  `telegram_set_bot_identity`. قبل ربط أي بوت أو إدخال توكن يعكس المربع
+   *  تفضيل المستخدم المحفوظ (`hl.tg_identity !== '0'`) مع بيان أنه سيُطبّق عند الربط،
+   *  وبعد الربط يعرض الواقع المقاس وحده (`applied`/`mismatch`/`partial`). */
   function wireBotIdentity(): void {
     const box = document.getElementById('tg-bot-identity') as HTMLInputElement | null;
     const note = document.getElementById('tg-identity-note');
@@ -430,6 +429,10 @@ export function wireTelegram(): void {
     const statsBtn = document.getElementById('tg-stats');
     const statsBody = document.getElementById('tg-stats-body');
     if (!box) return;
+
+    let botLinked = false;
+    const isBotLinked = (st: TgStatus): boolean =>
+      Boolean(st.running || st.paired_id || token?.value.trim());
 
     const setNote = (text: string, isError = false): void => {
       if (!note) return;
@@ -441,7 +444,7 @@ export function wireTelegram(): void {
     /** يعرض حمولة الهوية بحكم `identityVerdict` — **موضع واحد** لكل الحالات.
      *  والمربّع يتبع `applied` (ما فعلناه) في كل الحالات إلا «المختلف»
      *  و«المجهول»: فيهما يتبع **الحيّ** لأن الراية وحدها قد تكذب. */
-    const renderIdentity = (id: TgIdentity | null | undefined): void => {
+    const renderIdentity = (id: TgIdentity | null | undefined, linked = botLinked): void => {
       const v = identityVerdict(id);
       switch (v.state) {
         case 'error':
@@ -459,16 +462,31 @@ export function wireTelegram(): void {
           setNote(t('tg_identity_partial'), true);
           return;
         default:
-          box.checked = !!id?.applied;
-          setNote(id?.applied ? t('tg_identity_on', { name: v.live }) : t('tg_identity_off'));
+          if (id?.applied) {
+            box.checked = true;
+            setNote(t('tg_identity_on', { name: v.live }));
+          } else if (!linked) {
+            const want = localStorage.getItem('hl.tg_identity') !== '0';
+            box.checked = want;
+            setNote(want ? t('tg_identity_pending') : t('tg_identity_off'));
+          } else {
+            box.checked = false;
+            setNote(t('tg_identity_off'));
+          }
       }
     };
 
-    // الواقع عند التركيب — من قراءة الخلف وحدها، لا من التخزين.
+    onIdentityStatus = (st) => {
+      botLinked = isBotLinked(st);
+      renderIdentity(st.identity, botLinked);
+    };
+
+    // الواقع عند التركيب — من قراءة الخلف وحدها، أو النيّة المحفوظة قبل ربط أي بوت.
     void (async () => {
       try {
         const st = await invoke<TgStatus>('telegram_status');
-        renderIdentity(st.identity);
+        botLinked = isBotLinked(st);
+        renderIdentity(st.identity, botLinked);
       } catch {
         // لا قراءة ⇒ لا ادّعاء: المربّع مُعطَّل حتى تُعرف الحقيقة.
         box.checked = false;
@@ -480,6 +498,13 @@ export function wireTelegram(): void {
     box.addEventListener('change', () => {
       const want = box.checked; // ما أراده المستخدم الآن
       const before = !want;     // ما كان عليه قبل الضغطة (للعودة عند الفشل)
+      const linkedNow = botLinked || Boolean(token?.value.trim());
+      if (!linkedNow) {
+        localStorage.setItem('hl.tg_identity', want ? '1' : '0');
+        pushSettings();
+        setNote(want ? t('tg_identity_pending') : t('tg_identity_off'));
+        return;
+      }
       box.disabled = true;
       setNote(t('tg_identity_working'));
       void (async () => {
@@ -488,7 +513,7 @@ export function wireTelegram(): void {
           localStorage.setItem('hl.tg_identity', r.applied ? '1' : '0');
           pushSettings();
           // **والحكم للواقع**: الحمولة من الخلف، و`identityVerdict` تحكمها.
-          renderIdentity(r);
+          renderIdentity(r, true);
         } catch (e) {
           // تفاؤل كاذب ممنوع: يُعاد المربّع إلى حالته السابقة ويُعلن السبب.
           box.checked = before;
@@ -548,6 +573,7 @@ export function wireTelegram(): void {
   async function refresh(withCode: boolean): Promise<void> {
     try {
       const st = await invoke<TgStatus>('telegram_status');
+      onIdentityStatus?.(st);
       if (statusEl) {
         const bits: string[] = [st.running ? t('tg_on') : t('tg_off')];
         bits.push(st.paired_id ? `${t('tg_paired')}: ${st.paired_id}` : t('tg_pairing'));
@@ -703,13 +729,22 @@ export function wireBridge(): void {
       if (url) void openUrl(url).catch((err) => console.error('openUrl failed', err));
     });
 
+  document.getElementById('btn-bridge-banner-install')?.addEventListener('click', () => {
+    void openUrl('https://haramlite.com/bridge.html').catch((err) => console.error('openUrl failed', err));
+  });
+  document.getElementById('btn-bridge-banner-dismiss')?.addEventListener('click', () => {
+    localStorage.setItem('hl.bridge_hint_dismissed', '1');
+    document.getElementById('bridge-install-banner')?.classList.add('hidden');
+    pushSettings();
+  });
+
   // Init: backend ground truth wins over any stale cache — status known at
   // a glance and reconciled into settings so it survives restarts truthfully.
   void (async () => {
     try {
       const st = await invoke<{ enabled: boolean }>('bridge_status');
       if (cb) cb.checked = st.enabled;
-      if ((localStorage.getItem('hl.bridge') === '1') !== st.enabled) {
+      if ((localStorage.getItem('hl.bridge') !== '0') !== st.enabled) {
         localStorage.setItem('hl.bridge', st.enabled ? '1' : '0');
         pushSettings();
         invoke('push_log', { level: 'info', message: `bridge checkbox reconciled to ${st.enabled}` });
@@ -821,6 +856,12 @@ export function renderBridgeExt(info: BridgeExt | null): void {
     const showLink = !bridgeOff && !info!.extension_now;
     link.classList.toggle('hidden', !showLink);
     link.classList.toggle('flex', showLink);
+  }
+  const banner = document.getElementById('bridge-install-banner');
+  if (banner) {
+    const showBanner = !!info && info.enabled && !info.extension_seen && !info.extension_now
+      && localStorage.getItem('hl.bridge_hint_dismissed') !== '1';
+    banner.classList.toggle('hidden', !showBanner);
   }
 }
 

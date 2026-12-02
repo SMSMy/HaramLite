@@ -15,8 +15,11 @@
   ; VALUE_NAME = "HaramLite" · command_line = "مسار مقتبس" --hidden-start)
   ; فتكون الحقيقة واحدة من اللحظة الأولى بلا نافذة سؤال. والإطفاء من
   ; الإعدادات يبقى حراً (النواة تقرأ الريجستري كمصدر وحيد للحقيقة).
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HaramLite" '"$INSTDIR\${MAINBINARYNAME}.exe" --hidden-start'
-  DetailPrint "HaramLite: enabled with Windows startup (remove any time in settings)"
+  ; عند التحديث التلقائي (`$UpdateMode = 1`) نحترم اختيار المستخدم السابق ولا نعيد فرض المفتاح.
+  ${If} $UpdateMode <> 1
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HaramLite" '"$INSTDIR\${MAINBINARYNAME}.exe" --hidden-start'
+    DetailPrint "HaramLite: enabled with Windows startup (remove any time in settings)"
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
@@ -43,6 +46,7 @@
   DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\com.harammute.haramlite"
   DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.harammute.haramlite"
   Delete "$LOCALAPPDATA\com.harammute.haramlite\native-host\com.harammute.haramlite.json"
+  Delete "$LOCALAPPDATA\com.harammute.haramlite\native-host\com.harammute.haramlite.firefox.json"
   DetailPrint "HaramLite: إغلاق النسخ العاملة (ثلاث جولات ضد إعادة الإشعال)..."
   StrCpy $R9 0
   ${Do}
@@ -56,6 +60,13 @@
     Sleep 1500
     IntOp $R9 $R9 + 1
   ${LoopWhile} $R9 < 3
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  ; في التحديث المباشر (/UPDATE) يتجاوز المثبّت reinst_uninstall، لذا نعزل المضيف ونقتل العمليات هنا.
+  ${If} $UpdateMode = 1
+    !insertmacro HL_ISOLATE_AND_KILL
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL

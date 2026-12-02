@@ -171,6 +171,8 @@
       // غائب، والتفصيل عربي، والقارئ غير عربي ⇒ جملة إنجليزية، **والسبب لا
       // يُفقد**: يُصدَر في سجلّ الصفحة وفي سجلّ التطبيق (انظر `errText`).
       'err.engine_untranslated': 'فشل المحرّك — التفصيل في سجلّ التطبيق',
+      'outdated.warn': '⚠ نسخة تطبيق HaramLite قديمة — يُرجى التحديث إلى 0.3.1 أو أحدث',
+      'outdated.warnVersion': '⚠ نسخة تطبيق HaramLite ({v}) قديمة — يُرجى التحديث إلى 0.3.1 أو أحدث',
     },
     en: {
       'btn.proc.idle': 'Process this video',
@@ -258,6 +260,8 @@
       'sub.engine_slot_wait': 'The separation slot never became available (timeout or overlap refused)',
       'sub.engine_other': 'An unclassified engine fault',
       'err.engine_untranslated': 'Engine failed — the app reported the reason in Arabic; the full text is in the app log and the page console',
+      'outdated.warn': '⚠ Your HaramLite desktop app is outdated — please update to v0.3.1 or newer',
+      'outdated.warnVersion': '⚠ Your HaramLite desktop app (v{v}) is outdated — please update to v0.3.1 or newer',
     },
   };
 
@@ -1796,6 +1800,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     if (!entries || typeof tFull !== 'number' || !isFinite(tFull)) return NaN;
     for (const c of entries) {
       if (!c) continue;
+      if (tFull >= c.fullStart && tFull < c.fullEnd) {
+        return c.fullStart + mapFullToCut(tFull, c.chunkKept);
+      }
+    }
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const c = entries[i];
+      if (!c) continue;
       if (tFull >= c.fullStart - 0.05 && tFull <= c.fullEnd + 0.05) {
         return c.fullStart + mapFullToCut(tFull, c.chunkKept);
       }
@@ -1830,6 +1841,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    *  ذاكرة محدودة بـ 4 مقاطع LRU، إخلاء ذري عبر `revokeObjectURL`، توحيد الطلبات
    *  بـ`inFlight`، تبديل سلس بين عنصري `<audio>`، وطلب أولوية تلقائي عند التقديم. */
   function createClipChunkDeck(vidEl, onProg, estimateSecs, keptOut) {
+    const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
     const slotA = new Audio();
     const slotB = new Audio();
     slotA.preload = 'auto';
@@ -1837,6 +1849,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     let activeSlot = slotA;
     let standbySlot = slotB;
     let passthrough = false;
+    let standbyUnlocked = false;
+    let switching = false;
     let activeK = null;
     let prefetchedK = null;
     let deckPaused = true;
@@ -1871,6 +1885,33 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const writeDeckRate = (deckEl, r) => { try { deckEl.playbackRate = r; } catch { /* gone */ } };
     const writeDeckMuted = (deckEl, m) => { try { deckEl.muted = m; } catch { /* gone */ } };
     const writeDeckVol = (deckEl, v) => { try { deckEl.volume = v; } catch { /* gone */ } };
+
+    const unlockStandby = () => {
+      if (standbyUnlocked || passthrough) return;
+      const target = standbySlot;
+      standbyUnlocked = true;
+      if (!slotChunk.has(target)) target.src = SILENT_WAV_DATA_URI;
+      writeDeckMuted(target, true);
+      const p = target.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (target !== activeSlot) {
+            try { target.pause(); } catch { /* gone */ }
+            writeDeckTime(target, 0);
+          }
+          writeDeckMuted(target, deckMuted);
+        }).catch(() => {
+          standbyUnlocked = false;
+          writeDeckMuted(target, deckMuted);
+        });
+      } else {
+        if (target !== activeSlot) {
+          try { target.pause(); } catch { /* gone */ }
+          writeDeckTime(target, 0);
+        }
+        writeDeckMuted(target, deckMuted);
+      }
+    };
 
     const emitDeck = (ev) => {
       const set = listeners[ev];
@@ -1960,17 +2001,56 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     };
 
     const activateEntry = (entry, localT) => {
-      if (activeK !== null && activeK !== entry.k) {
-        const oldSlot = activeSlot;
+      let oldSlot = null;
+      const switchedChunk = activeK !== entry.k;
+      if (activeK !== null && switchedChunk) {
+        oldSlot = activeSlot;
         const nextSlot = standbySlot;
-        try { oldSlot.pause(); } catch { /* gone */ }
+        switching = true;
         activeSlot = nextSlot;
         standbySlot = oldSlot;
       }
       activeK = entry.k;
       touchLru(entry.k);
       loadSlot(activeSlot, entry, localT);
-      if (!deckPaused) activeSlot.play().catch(() => {});
+      if (switchedChunk) prefetchNext(entry.k, () => aborted);
+      if (!deckPaused) {
+        const playPromise = activeSlot.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          playPromise.then(() => {
+            if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+            switching = false;
+          }).catch((err) => {
+            if (oldSlot && !aborted && !deckPaused && activeK === entry.k) {
+              const failedSlot = activeSlot;
+              try { failedSlot.pause(); } catch { /* gone */ }
+              activeSlot = oldSlot;
+              standbySlot = failedSlot;
+              loadSlot(activeSlot, entry, localT);
+              const retry = activeSlot.play();
+              if (retry && typeof retry.then === 'function') {
+                retry.then(() => {
+                  switching = false;
+                }).catch((err2) => {
+                  switching = false;
+                  hlLog(fill(t('log.watch.endFailed'), { e: String(err2 || err || 'play') }));
+                });
+                return;
+              }
+            } else if (oldSlot) {
+              try { oldSlot.pause(); } catch { /* gone */ }
+            }
+            switching = false;
+            if (!oldSlot) hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'play') }));
+          });
+        } else {
+          if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+          switching = false;
+        }
+      } else {
+        if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+        switching = false;
+      }
     };
 
     const prefetchNext = (k, checkCancel) => {
@@ -1995,7 +2075,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
             meta.pendingLocalT = null;
             writeDeckTime(slot, targetLocal);
           }
-          if (slot === activeSlot && !deckPaused && slot.paused) slot.play().catch(() => {});
+          if (slot === activeSlot && !deckPaused && slot.paused) {
+            slot.play().catch((err) => hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'play') })));
+          }
         }
         if (slot === activeSlot && (!firstMetaFired || passthrough)) {
           firstMetaFired = true;
@@ -2016,17 +2098,23 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           if (seekCb && !aborted) seekCb();
           return;
         }
+        const lastChunk = latestChunks.length ? latestChunks[latestChunks.length - 1] : null;
+        if (knownRunDone && lastChunk && endedK >= lastChunk.k) {
+          emitDeck('ended');
+          return;
+        }
         if (nextK !== null) {
+          if (seekCb && !aborted) seekCb();
           void ensureChunk(nextK, () => aborted).then((ne) => {
             if (ne && !aborted && activeK === endedK) {
               activateEntry(ne, 0);
               prefetchNext(nextK, () => aborted);
               if (seekCb && !aborted) seekCb();
             }
-          }).catch(() => {});
+          }).catch((err) => {
+            hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'chunk') }));
+          });
         }
-        const lastChunk = latestChunks.length ? latestChunks[latestChunks.length - 1] : null;
-        if (knownRunDone && lastChunk && endedK >= lastChunk.k) emitDeck('ended');
       });
     };
     bindSlot(slotA);
@@ -2034,11 +2122,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
 
     const cachedChunksList = () => {
       const out = [];
+      const lastK = latestChunks.length ? latestChunks[latestChunks.length - 1].k : null;
       for (const e of cache.values()) {
-        const dur = Math.max(e.duration || e.chunk.cutDur || 0, 0.1);
+        const dur = Math.max(e.duration || 0, e.chunk.cutDur || 0, 0.1);
+        const bridgeMargin = (cache.has(e.k + 1) || (knownRunDone && lastK !== null && e.k >= lastK)) ? 0.1 : 0;
         out.push({
           start: e.chunk.fullStart,
-          end: e.chunk.fullStart + dur,
+          end: e.chunk.fullStart + dur + bridgeMargin,
           fullStart: e.chunk.fullStart,
           fullEnd: e.chunk.fullEnd,
           chunkKept: e.chunk.chunkKept,
@@ -2132,9 +2222,17 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         const target = typeof val === 'number' && isFinite(val) ? val : 0;
         let best = null;
         for (const e of cache.values()) {
-          const dur = Math.max(e.duration || e.chunk.cutDur || 0, 0.1);
-          if (target >= e.chunk.fullStart - 0.05 && target <= e.chunk.fullStart + dur + 0.05) {
+          const dur = Math.max(e.duration || 0, e.chunk.cutDur || 0, 0.1);
+          if (target >= e.chunk.fullStart && target < e.chunk.fullStart + dur) {
             best = e; break;
+          }
+        }
+        if (!best) {
+          for (const e of cache.values()) {
+            const dur = Math.max(e.duration || 0, e.chunk.cutDur || 0, 0.1);
+            if (target >= e.chunk.fullStart - 0.05 && target <= e.chunk.fullStart + dur + 0.05) {
+              best = e; break;
+            }
           }
         }
         if (!best && activeK !== null) best = cache.get(activeK) || null;
@@ -2157,7 +2255,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           end: (i) => (ranges[i] ? ranges[i].end : 0),
         };
       },
-      get paused() { return passthrough ? activeSlot.paused : deckPaused; },
+      get paused() { return passthrough ? activeSlot.paused : (deckPaused || (!switching && activeSlot.paused)); },
       get muted() { return passthrough ? activeSlot.muted : deckMuted; },
       set muted(m) { deckMuted = !!m; writeDeckMuted(slotA, deckMuted); writeDeckMuted(slotB, deckMuted); },
       get volume() { return passthrough ? activeSlot.volume : deckVol; },
@@ -2166,6 +2264,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       set playbackRate(r) { deckRate = Number(r) || 1; writeDeckRate(slotA, deckRate); writeDeckRate(slotB, deckRate); },
       play() {
         deckPaused = false;
+        unlockStandby();
         return activeSlot.play().catch((e) => { if (!passthrough) throw e; });
       },
       pause() {
@@ -2215,15 +2314,20 @@ function keptStretchAround(kept, gapStart, gapEnd) {
                 activateEntry(entry, localT);
                 hlLog(fill(t('log.watch.unit'), { k: targetChunk.k + 1, s: targetChunk.fullEnd.toFixed(1) }));
                 markReady();
-                if (seekCb && !aborted) seekCb();
               }
+              if (seekCb && !aborted) seekCb();
             }
             const nextChunk = res.chunks.find((c) => c.k === targetChunk.k + 1);
             if (nextChunk && !cache.has(nextChunk.k) && !inFlight.has(nextChunk.k)) {
               const ne = await ensureChunk(nextChunk.k, () => aborted);
-              if (ne && !aborted && standbySlot !== activeSlot && ne.k !== activeK) {
-                prefetchedK = ne.k;
-                loadSlot(standbySlot, ne, 0);
+              if (ne && !aborted && ne.k !== activeK) {
+                if (activeK !== null && ne.k === activeK + 1 && activeSlot.ended) {
+                  activateEntry(ne, 0);
+                } else if (standbySlot !== activeSlot) {
+                  prefetchedK = ne.k;
+                  loadSlot(standbySlot, ne, 0);
+                }
+                if (seekCb && !aborted) seekCb();
               }
             }
             quiet = 0;
@@ -2257,6 +2361,17 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       }
     })();
 
+    const recoverPlayback = () => {
+      if (aborted || passthrough || deckPaused || switching) return;
+      if (!activeSlot.paused || activeK === null) return;
+      const p = activeSlot.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch((err) => {
+          hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'recover') }));
+        });
+      }
+    };
+
     return {
       url: 'hl-clip-deck:',
       audioDeck,
@@ -2264,6 +2379,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       seekServe,
       abort,
       ready,
+      recoverPlayback,
       markDone: () => { knownRunDone = true; },
       diskReadyAt: (tFull) => knownRunDone || !!chunkIndexForTime(latestChunks, tFull),
       mapTime: (tFull) => clipChunkMapTime(cachedChunksList(), tFull),
@@ -3215,6 +3331,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // looped the seams. Correct only a freely playing audio.
       // Asymmetric: catch up FORWARD if audio lags; never rewind a lead —
       // a 0.35s skip is inaudible, a 0.35s rewind is a repeated word.
+      if (audio.paused && !video.paused && !w.held && !w.stalled && !w.pace && w.swState === 'filtered' && inc && typeof inc.recoverPlayback === 'function') {
+        inc.recoverPlayback();
+      }
       if (audio.paused) return;
       if (Date.now() - (w.selfSeek || 0) < SELF_SEEK_MS) return;
       if (isGap(video.currentTime || 0, kept)) return;
@@ -3396,6 +3515,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   // **وتُعيد true إن امتلأت LAST** — ليعيد startWatch الفحص عند الطلب بدل
   // الرفض الصامت (قياس حيّ 2026-10-07: فحصُ التحميل يسبق جهوزية قناة
   // الـnative فتسقط الحالة والزرّ ميت رغم وجود مهمّة مكتملة للفيديو).
+  const MIN_PROTOCOL_VERSION = 2;
+  let outdatedAppWarned = false;
+
   async function checkStatusForCurrentVideo() {
     LAST = null;
     LAST_STATE = null;
@@ -3403,6 +3525,10 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     setWatchBtn('disabled');
     try {
       const r = await native({ type: 'status' });
+      if (r && (typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION) && !outdatedAppWarned) {
+        outdatedAppWarned = true;
+        toast(r.version ? fill(t('outdated.warnVersion'), { v: String(r.version) }) : t('outdated.warn'), 6000);
+      }
       const st = r && r.state;
       LAST_STATE = st || null;
       const last = st && st.last;

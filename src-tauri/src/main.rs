@@ -6,14 +6,21 @@ fn main() {
 
     // Native Messaging host (Sprint E): browsers do NOT pass --native-host.
     // Chrome invokes:  <exe> chrome-extension://<id>/ [--parent-window=<hwnd>]
-    // Firefox invokes: <exe> <extension-id>          (e.g. name@org.app)
+    // Firefox invokes: <exe> <path_to_manifest.json> <extension-id>
     // Anything that looks like one of those is a host call, not a CLI call.
-    let is_native = args.iter().any(|a| {
-        a == "--native-host"
-            || a.starts_with("chrome-extension://")
-            || a.starts_with("moz-extension://")
-            || (a.contains('@') && !a.contains('/') && !a.contains('\\') && a.ends_with(".app"))
-    });
+    let firefox_manifest_call = args.len() >= 2
+        && args[0].to_ascii_lowercase().contains("native-host")
+        && args[0].to_ascii_lowercase().ends_with(".json")
+        && args[1].contains('@')
+        && !args[1].contains('/')
+        && !args[1].contains('\\');
+    let is_native = firefox_manifest_call
+        || args.iter().any(|a| {
+            a == "--native-host"
+                || a.starts_with("chrome-extension://")
+                || a.starts_with("moz-extension://")
+                || a == haramlite_rs_lib::FIREFOX_EXT_ID
+        });
     if is_native {
         std::process::exit(haramlite_rs_lib::native_host_entry());
     }

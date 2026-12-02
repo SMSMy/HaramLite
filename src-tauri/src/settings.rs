@@ -41,6 +41,10 @@ pub struct Settings {
     pub watch_max_size_mb: u64, // disk guard: reject larger files
     pub watch_rescan_secs: u64, // periodic rescan (notify misses events)
     pub bridge_enabled: bool,   // browser-integration checkbox (Sprint E3)
+    /// هل جُرِّب التفعيل التلقائي الأول لتكامل المتصفح؟ (مرّة واحدة فقط)
+    pub bridge_auto_asked: bool,
+    /// هل أخفى المستخدم شريط التنبيه لتثبيت إضافة المتصفح؟
+    pub bridge_hint_dismissed: bool,
     /// هل سُئل المستخدم عن التشغيل مع النظام مرة واحدة؟ (يُسأل مرة واحدة فقط)
     pub autostart_asked: bool,
     // ── Telegram bot (Sprint T1) ──
@@ -85,7 +89,9 @@ impl Default for Settings {
             watch_out_kind: "auto".into(),
             watch_max_size_mb: 2048,
             watch_rescan_secs: 60,
-            bridge_enabled: false,
+            bridge_enabled: true,
+            bridge_auto_asked: false,
+            bridge_hint_dismissed: false,
             autostart_asked: false,
             telegram_enabled: false,
             telegram_token: String::new(),
@@ -95,7 +101,7 @@ impl Default for Settings {
             telegram_api_hash: String::new(),
             telegram_local_url: String::new(),
             telegram_group_mode: GROUP_MODE_MENTIONS.to_string(),
-            telegram_bot_identity: false,
+            telegram_bot_identity: true,
         }
     }
 }
@@ -142,6 +148,22 @@ pub fn load(app_data: &Path) -> Settings {
     match std::fs::read_to_string(&p) {
         Ok(s) => {
             let mut v: Settings = serde_json::from_str(&s).unwrap_or_default();
+            // حماية الترقية: ملف قديم يحمل توكن بوت قائم ولا يذكر `telegram_bot_identity`
+            // صراحةً يُبقي الهوية مُطفأة كي لا نكتب فوق اسم وصورة بوت قائم دون علم صاحبه.
+            if let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&s) {
+                let has_token = raw_val
+                    .get("telegram_token")
+                    .and_then(|t| t.as_str())
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
+                let has_identity_key = raw_val
+                    .as_object()
+                    .map(|m| m.contains_key("telegram_bot_identity"))
+                    .unwrap_or(false);
+                if has_token && !has_identity_key {
+                    v.telegram_bot_identity = false;
+                }
+            }
             // Secrets are sealed at rest (seal.rs). Open them in memory here so
             // the rest of the app only ever sees plaintext — and so an upgrade
             // from a plaintext file keeps working before the first re-save.
@@ -426,6 +448,43 @@ mod tests {
         // وملف بناء قديم لا يعرف الحقل ⇒ الافتراضيّ.
         std::fs::write(path(&dir), r#"{"lang":"ar"}"#).unwrap();
         assert_eq!(load(&dir).telegram_group_mode, GROUP_MODE_MENTIONS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn telegram_bot_identity_defaults_true_for_new_and_preserves_legacy_bots() {
+        assert!(Settings::default().telegram_bot_identity);
+        assert!(Settings::default().bridge_enabled);
+
+        let dir = tmp("tg_id_legacy");
+        // ملف قديم به توكن قائم وبلا مفتاح telegram_bot_identity ⇒ يُحافَظ على false
+        std::fs::write(
+            path(&dir),
+            r#"{"telegram_token":"123456:OLD_BOT","telegram_enabled":true}"#,
+        )
+        .unwrap();
+        assert!(
+            !load(&dir).telegram_bot_identity,
+            "legacy bot without explicit key must keep identity off"
+        );
+
+        // ملف قديم بلا توكن ⇒ يأخذ الافتراضي true
+        std::fs::write(path(&dir), r#"{"lang":"ar"}"#).unwrap();
+        assert!(load(&dir).telegram_bot_identity);
+
+        // قيمة صريحة تُحترم في الحالتين
+        std::fs::write(
+            path(&dir),
+            r#"{"telegram_token":"123456:OLD_BOT","telegram_bot_identity":true}"#,
+        )
+        .unwrap();
+        assert!(load(&dir).telegram_bot_identity);
+        std::fs::write(
+            path(&dir),
+            r#"{"telegram_token":"123456:OLD_BOT","telegram_bot_identity":false}"#,
+        )
+        .unwrap();
+        assert!(!load(&dir).telegram_bot_identity);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

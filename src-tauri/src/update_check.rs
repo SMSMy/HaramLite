@@ -19,7 +19,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// نقطة النهاية الوحيدة — إصدار واحد، لا قائمة إصدارات ولا ملف تحديثات.
+/// نقطة النهاية الأساسية (ملف المُحدِّث الرسمي بلا حدّ 60 طلباً/ساعة).
+const LATEST_JSON_URL: &str =
+    "https://github.com/SMSMy/HaramLite/releases/latest/download/latest.json";
+/// نقطة النهاية الاحتياطية — واجهة GitHub العامة (تُستعمل عند غياب latest.json).
 const LATEST_API: &str = "https://api.github.com/repos/SMSMy/HaramLite/releases/latest";
 /// صفحة التنزيل الاحتياطية: تُعاد في مسار الفشل فلا يعود رابط فارغ أبداً.
 const RELEASES_PAGE: &str = "https://github.com/SMSMy/HaramLite/releases/latest";
@@ -181,6 +184,44 @@ pub fn status_from_payload(current: &str, body: &str) -> Result<UpdateStatus, St
     ))
 }
 
+/// يقرأ حمولة `latest.json` (ملف المُحدِّث الرسمي) ويبني الحالة — **دالّة نقيّة**.
+pub fn status_from_latest_json(current: &str, body: &str) -> Result<UpdateStatus, String> {
+    let v: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| format!("تعذر قراءة latest.json (JSON غير صالح): {e}"))?;
+    let raw_ver = v
+        .get("version")
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .trim();
+    if raw_ver.is_empty() {
+        return Err("ملف latest.json لا يحتوي حقل version".to_string());
+    }
+    let latest = raw_ver
+        .strip_prefix('v')
+        .or_else(|| raw_ver.strip_prefix('V'))
+        .unwrap_or(raw_ver)
+        .to_string();
+    let download_url = format!("{TAG_PAGE_BASE}/v{latest}");
+    Ok(UpdateStatus::from_latest(
+        current,
+        Some(latest),
+        &download_url,
+        false,
+    ))
+}
+
+fn parse_status_body(current: &str, body: &str) -> Result<UpdateStatus, String> {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        if v.get("tag_name").is_some() || v.get("message").is_some() {
+            return status_from_payload(current, body);
+        }
+        if v.get("version").is_some() {
+            return status_from_latest_json(current, body);
+        }
+    }
+    status_from_payload(current, body)
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // النداء الوحيد
 // ─────────────────────────────────────────────────────────────────────
@@ -216,7 +257,10 @@ fn fetch_body(url: &str, timeout: Duration) -> Result<String, String> {
 }
 
 fn fetch_latest() -> Result<String, String> {
-    fetch_body(LATEST_API, TIMEOUT)
+    match fetch_body(LATEST_JSON_URL, TIMEOUT) {
+        Ok(body) if status_from_latest_json("0.0.0", &body).is_ok() => Ok(body),
+        _ => fetch_body(LATEST_API, TIMEOUT),
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -229,6 +273,8 @@ struct Cache {
     checked_at: u64,
     latest: String,
     download_url: String,
+    #[serde(default)]
+    notified_version: Option<String>,
 }
 
 fn cache_path(root: &Path) -> PathBuf {
@@ -285,15 +331,19 @@ fn check_with(
     }
 
     match fetch() {
-        Ok(body) => match status_from_payload(current, &body) {
+        Ok(body) => match parse_status_body(current, &body) {
             Ok(status) => {
                 if let Some(latest) = status.latest.clone() {
+                    let prev_notified = read_cache(root)
+                        .and_then(|c| c.notified_version)
+                        .filter(|v| v == &latest);
                     write_cache(
                         root,
                         &Cache {
                             checked_at: now,
                             latest,
                             download_url: status.download_url.clone(),
+                            notified_version: prev_notified,
                         },
                     );
                 }
@@ -304,6 +354,39 @@ fn check_with(
         // لا كاش للفشل (هـ.٤): عثرة عابرة لا تُخفي تحديثاً ٢٤ ساعة.
         Err(msg) => UpdateStatus::failed(current, msg),
     }
+}
+
+/// هل ينبغي إطلاق إشعار نظام جديد للإصدار `version` (لم يُبلَّغ عنه سابقاً)؟
+pub fn should_notify_version(root: &Path, version: &str) -> bool {
+    let target = version.trim();
+    if target.is_empty() {
+        return false;
+    }
+    read_cache(root)
+        .and_then(|c| c.notified_version)
+        .map(|prev| prev != target)
+        .unwrap_or(true)
+}
+
+/// تسجيل `version` كإصدار تمّ الإشعار عنه لمنع تكرار التنبيه عند الإقلاع التالي.
+pub fn mark_notified_version(root: &Path, version: &str) {
+    let target = version.trim().to_string();
+    if target.is_empty() {
+        return;
+    }
+    let cache = match read_cache(root) {
+        Some(mut c) => {
+            c.notified_version = Some(target);
+            c
+        }
+        None => Cache {
+            checked_at: now_secs(),
+            latest: target.clone(),
+            download_url: format!("{TAG_PAGE_BASE}/v{target}"),
+            notified_version: Some(target),
+        },
+    };
+    write_cache(root, &cache);
 }
 
 /// الواجهة الإنتاجية: كاش في مجلد بيانات التطبيق (`%LOCALAPPDATA%\
@@ -640,6 +723,7 @@ mod tests {
                 checked_at: now,
                 latest: "0.2.5".into(),
                 download_url: format!("{TAG_PAGE_BASE}/v0.2.5"),
+                notified_version: None,
             },
         );
         let on_old = check_with(&stale_root, "0.2.4", false, now + 60, &|| {
@@ -664,5 +748,37 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&stale_root);
+    }
+
+    #[test]
+    fn latest_json_parsing_and_notified_version_deduplication() {
+        let latest_json = r#"{
+            "version": "0.3.1",
+            "notes": "Release 0.3.1",
+            "platforms": { "windows-x86_64": { "signature": "sig", "url": "https://example.com/setup.exe" } }
+        }"#;
+        let st = status_from_latest_json("0.3.0", latest_json).expect("latest.json parses");
+        assert!(st.update_available);
+        assert_eq!(st.latest.as_deref(), Some("0.3.1"));
+        assert_eq!(
+            st.download_url,
+            "https://github.com/SMSMy/HaramLite/releases/tag/v0.3.1"
+        );
+
+        let root = tmpdir("notify_dedup");
+        let _ = check_with(&root, "0.3.0", false, 1_800_000_000, &|| {
+            Ok(latest_json.to_string())
+        });
+        assert!(should_notify_version(&root, "0.3.1"));
+        mark_notified_version(&root, "0.3.1");
+        assert!(!should_notify_version(&root, "0.3.1"));
+        assert!(should_notify_version(&root, "0.3.2"));
+
+        // إعادة الفحص لنفس الإصدار لا تمسح notified_version
+        let _ = check_with(&root, "0.3.0", true, 1_800_000_100, &|| {
+            Ok(latest_json.to_string())
+        });
+        assert!(!should_notify_version(&root, "0.3.1"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

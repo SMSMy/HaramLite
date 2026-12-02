@@ -1,7 +1,7 @@
 {
   "why": "خطّ أساس مقيس لبوّابات Rust — يُحدَّث بـ--update بعد مراجعة السبب، ولا يُخفَّض لتُمرَّر بوّابة.",
   "clippy_unique_warnings": 14,
-  "tests_passed": 570,
+  "tests_passed": 575,
   "tests_ignored": 11,
   "tests": [
     "atomic::tests::a_failed_write_keeps_the_old_file_and_leaves_no_temp",
@@ -45,6 +45,7 @@
     "bridge::tests::host_seen_recency_boundaries",
     "bridge::tests::last_payload_carries_a_distinguishing_mode_and_the_served_map",
     "bridge::tests::log_note_clamps_level_and_length",
+    "bridge::tests::native_caller_origin_extracts_firefox_extension_id",
     "bridge::tests::native_host_child_runs_the_real_loop",
     "bridge::tests::non_http_schemes_are_rejected_at_host_and_dispatcher",
     "bridge::tests::page_audio_absent_without_outputs",
@@ -64,6 +65,7 @@
     "bridge::tests::the_link_request_without_or_with_legacy_ts_is_accepted",
     "bridge::tests::the_sweep_keeps_final_unit_files_and_clears_everything_else",
     "bridge::tests::the_watch_flag_takes_the_temp_dir_and_explicit_modes_keep_saving",
+    "bridge::tests::upgrade_from_mixed_manifest_heals_into_separate_chrome_and_firefox_files",
     "bridge::tests::watch_mode_parses_explicit_only",
     "bridge::tests::watch_request_dispatches_temp_job",
     "bridge::tests::watch_with_explicit_clip_keeps_both_dimensions",
@@ -195,6 +197,7 @@
     "p2_tests::uninstall_entry_dead_measures_each_shape",
     "p2_tests::watch_settings_apply_keeps_the_test_binary_loadable",
     "paths::tests::data_dir_precedence_is_override_then_local_then_roaming",
+    "paths::tests::is_installed_dir_distinguishes_installed_from_portable_paths",
     "paths::tests::migration_copies_verifies_then_removes_the_old_tree",
     "paths::tests::migration_never_runs_twice_and_never_touches_a_fresh_install",
     "paths::tests::migration_reports_failure_and_keeps_the_original_when_the_copy_fails",
@@ -312,6 +315,7 @@
     "settings::tests::needs_sealing_detects_only_a_cleartext_secret",
     "settings::tests::removed_preview_keys_in_an_old_file_still_load",
     "settings::tests::settings_round_trip_and_secrets_never_land_in_the_clear",
+    "settings::tests::telegram_bot_identity_defaults_true_for_new_and_preserves_legacy_bots",
     "settings::tests::telegram_group_mode_defaults_to_mentions_and_clamps_unknown_values",
     "settings::tests::ytdlp_auto_update_is_on_by_default_and_survives_an_old_file",
     "silence::tests::a_full_cover_range_is_identical_to_no_range_at_all",
@@ -514,6 +518,7 @@
     "update_check::tests::a_forged_older_version_detects_the_published_release",
     "update_check::tests::an_unreachable_github_is_an_arabic_message_not_a_panic",
     "update_check::tests::http_status_codes_map_to_comprehensible_arabic",
+    "update_check::tests::latest_json_parsing_and_notified_version_deduplication",
     "update_check::tests::the_24h_cache_answers_without_a_network_call",
     "update_check::tests::the_current_version_reports_up_to_date",
     "update_check::tests::version_comparison_is_numeric_and_puts_prereleases_below_stable",
@@ -579,5 +584,5 @@
     "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
     "clippy": "clippy 0.1.95 (59807616e1 2026-04-14)"
   },
-  "measured_at": "2026-11-28 · قياس محلي"
+  "measured_at": "2026-12-02 · قياس محلي"
 }

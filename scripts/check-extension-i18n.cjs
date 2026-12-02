@@ -1239,7 +1239,7 @@ const TARGETS = [
       },
       direction: true,
       navigatorLang: true,
-      placeholders: { n: 4, why: '{q} في الطابور · {s} الثواني · {e} نصّ الخطأ · و{e} في `code.engine_error` (م٦-ج: تفصيل خطأ المحرّك الخام داخل نصّه المترجم)' },
+      placeholders: { n: 5, why: '{q} في الطابور · {s} الثواني · {e} نصّ الخطأ · و{e} في `code.engine_error` (م٦-ج: تفصيل خطأ المحرّك الخام داخل نصّه المترجم) · و{v} في `outdated.bodyVersion` لإصدار التطبيق المتصل' },
       computedT: {
         n: 2,
         why: 'موضعان في applyI18n() يقرآن المفتاح من data-i18n/data-i18n-attr؛ والمفاتيح مجموعة مغلقة يفحص auditHtml وجود كل عنصرها في الجدول باللغتين',
@@ -1267,8 +1267,8 @@ const TARGETS = [
     tableFrom: 'browser-extension/popup.js',
     declared: {
       bindings: {
-        text: 23, attr: 2,
-        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٣ نصّاً (منها زرّا مبدّل اللغة «lang.ar»/«lang.en» — بند ٤) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
+        text: 26, attr: 2,
+        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٦ نصّاً (٢٣ القائمة + ٣ بطاقة تحذير إصدار التطبيق outdated.*) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
       },
     },
   },

@@ -73,6 +73,8 @@ export const SETTINGS_TAB_MAP: Readonly<Record<string, SettingsTab>> = Object.fr
   'btn-update-check': 'update',
   'update-status': 'update',
   'btn-update-download': 'update',
+  'update-progress-wrap': 'update',
+  'update-progress': 'update',
   'setting-ytdlp-auto': 'update',
   'btn-upd-ytdlp': 'update',
   'ytdlp-auto-status': 'update',
@@ -226,6 +228,18 @@ export const SETTINGS_FIELDS_WITHOUT_CONTROL: readonly { field: string; why: str
         '(`enableAutostartOnce` في integration.ts — طلب المالك 2026-11-24/١١: ' +
         'تفعيل صامت بدل نافذة السؤال المحذوفة) كي لا يُعاد التفعيل فوق قرار ' +
         'المستخدم بإطفائه. ولا معنى لسطح يضبطها.',
+    },
+    {
+      field: 'bridge_auto_asked',
+      why:
+        'حالة داخلية مرّة واحدة لتمييز التفعيل التلقائي الأول لتكامل المتصفح عن ' +
+        'تعطيل المستخدم اليدوي اللاحق (على غرار autostart_asked) — لا سطح يضبطها.',
+    },
+    {
+      field: 'bridge_hint_dismissed',
+      why:
+        'حالة إخفاء دائم لشريط تنبيه تثبيت إضافة المتصفح في الواجهة الرئيسية ' +
+        '(`#bridge-install-banner`) — يضبطها زر الإغلاق في الشريط لا الإعدادات.',
     },
   ]);
 

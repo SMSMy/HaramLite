@@ -53,6 +53,119 @@ pub fn legacy_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_default().join(APP_DIR_NAME)
 }
 
+fn normalize_dir_key(p: &Path) -> String {
+    let raw = p.to_string_lossy();
+    let cleaned = raw.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let candidate = Path::new(cleaned);
+    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    let s = resolved.to_string_lossy();
+    let s = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    #[cfg(target_os = "windows")]
+    {
+        s.trim_end_matches(['\\', '/']).to_lowercase()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        s.trim_end_matches(['\\', '/']).to_string()
+    }
+}
+
+/// Pure helper: does `exe_dir` match any recorded install location?
+pub fn is_installed_dir(exe_dir: &Path, install_dirs: &[String]) -> bool {
+    let target = normalize_dir_key(exe_dir);
+    if target.is_empty() {
+        return false;
+    }
+    install_dirs
+        .iter()
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .any(|d| normalize_dir_key(Path::new(d)) == target)
+}
+
+/// Extract parent directory from a Windows UninstallString (`"C:\...\uninstall.exe" /NS`).
+pub fn extract_exe_dir_from_uninstall_string(uninstall_string: &str) -> Option<String> {
+    let raw = uninstall_string.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path_str = if let Some(stripped) = raw.strip_prefix('"') {
+        stripped.split('"').next().unwrap_or("").trim()
+    } else {
+        raw.split_whitespace().next().unwrap_or("")
+    };
+    if path_str.is_empty() {
+        return None;
+    }
+    Path::new(path_str)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// Returns true when running as a portable build (exe dir does not match any
+/// registered Windows NSIS Uninstall entry for HaramLite).
+pub fn is_portable() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+        use winreg::RegKey;
+
+        let Ok(exe) = std::env::current_exe() else {
+            return true;
+        };
+        let Some(exe_dir) = exe.parent() else {
+            return true;
+        };
+
+        let mut install_dirs = Vec::new();
+        let roots = [
+            RegKey::predef(HKEY_CURRENT_USER),
+            RegKey::predef(HKEY_LOCAL_MACHINE),
+        ];
+        let paths = [
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ];
+        for root in &roots {
+            for rel in paths {
+                let Ok(key) = root.open_subkey_with_flags(rel, KEY_READ) else {
+                    continue;
+                };
+                for sub in key.enum_keys().flatten() {
+                    let Ok(sk) = key.open_subkey_with_flags(&sub, KEY_READ) else {
+                        continue;
+                    };
+                    let display: String = sk.get_value("DisplayName").unwrap_or_default();
+                    let matches_name = display.to_ascii_lowercase().starts_with("haramlite")
+                        || sub.to_ascii_lowercase().contains("haramlite");
+                    if !matches_name {
+                        continue;
+                    }
+                    if let Ok(loc) = sk.get_value::<String, _>("InstallLocation") {
+                        if !loc.trim().is_empty() {
+                            install_dirs.push(loc);
+                        }
+                    }
+                    if let Ok(us) = sk.get_value::<String, _>("UninstallString") {
+                        if let Some(parent) = extract_exe_dir_from_uninstall_string(&us) {
+                            install_dirs.push(parent);
+                        }
+                    }
+                }
+            }
+        }
+        !is_installed_dir(exe_dir, &install_dirs)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Migration {
     /// Nothing to do: already migrated, or no legacy data at all.
@@ -301,5 +414,38 @@ mod tests {
             roaming.join(APP_DIR_NAME)
         );
         assert!(resolve_data_dir(None, None, None).ends_with(APP_DIR_NAME));
+    }
+
+    #[test]
+    fn is_installed_dir_distinguishes_installed_from_portable_paths() {
+        let installed = vec![r"C:\Program Files\HaramLite\".to_string()];
+        assert!(is_installed_dir(
+            Path::new(r"C:\Program Files\HaramLite"),
+            &installed
+        ));
+        assert!(is_installed_dir(
+            Path::new(r"c:\program files\haramlite\"),
+            &installed
+        ));
+        // NSIS يكتب InstallLocation محاطاً باقتباسات أحياناً: "\"$INSTDIR\""
+        let quoted = vec![r#""C:\Program Files\HaramLite\""#.to_string()];
+        assert!(is_installed_dir(
+            Path::new(r"C:\Program Files\HaramLite"),
+            &quoted
+        ));
+        assert!(!is_installed_dir(
+            Path::new(r"C:\Users\demo\Downloads\HaramLite-portable"),
+            &installed
+        ));
+        assert!(!is_installed_dir(
+            Path::new(r"C:\Program Files\HaramLite"),
+            &[]
+        ));
+        assert_eq!(
+            extract_exe_dir_from_uninstall_string(
+                r#""C:\Users\u\AppData\Local\HaramLite\uninstall.exe" /NS"#
+            ),
+            Some(r"C:\Users\u\AppData\Local\HaramLite".to_string())
+        );
     }
 }

@@ -139,3 +139,29 @@ describe('١-ج (تحضير) · wireBridge يقرأ bridge_status عند الإ�
     expect(status().textContent, 'wireBridge لم يعرض حالة backend').toContain('الجسر موقوف');
   });
 });
+
+describe('شريط تنبيه تثبيت إضافة المتصفح (#bridge-install-banner)', () => {
+  beforeEach(() => {
+    h.invoke.mockClear();
+    localStorage.clear();
+    mountApp();
+  });
+
+  it('يظهر عند تفعيل الجسر وعدم اتصال أي إضافة، ويختفي عند التجاهل أو الاتصال', () => {
+    const banner = () => document.getElementById('bridge-install-banner') as HTMLElement;
+    expect(banner(), '#bridge-install-banner موجود').not.toBeNull();
+
+    renderBridgeExt(NEVER as never);
+    expect(banner().classList.contains('hidden'), 'يظهر عندما enabled=true ولم تتصل إضافة').toBe(false);
+
+    renderBridgeExt(NOW as never);
+    expect(banner().classList.contains('hidden'), 'يختفي عند اتصال الإضافة').toBe(true);
+
+    renderBridgeExt(OFF as never);
+    expect(banner().classList.contains('hidden'), 'يختفي عند إيقاف الجسر').toBe(true);
+
+    localStorage.setItem('hl.bridge_hint_dismissed', '1');
+    renderBridgeExt(NEVER as never);
+    expect(banner().classList.contains('hidden'), 'يختفي بعد التجاهل الدائم').toBe(true);
+  });
+});
