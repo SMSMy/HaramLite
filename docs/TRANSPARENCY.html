@@ -69,7 +69,7 @@
   <div class="max-w-4xl mx-auto px-6 pt-12 md:pt-16">
     <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-clay/15 text-clay text-xs font-semibold border border-clay/30 mb-5">
       <span class="material-symbols-outlined text-[14px]">policy</span>
-      <span data-i18n-ar="تدقيق من الشيفرة · 0.3.1" data-i18n-en="Audited from the source · 0.3.1">تدقيق من الشيفرة · <span class="js-release-tag">0.3.1</span></span>
+      <span data-i18n-ar="تدقيق من الشيفرة · 0.3.2" data-i18n-en="Audited from the source · 0.3.2">تدقيق من الشيفرة · <span class="js-release-tag">0.3.2</span></span>
     </div>
     <h1 class="text-3xl sm:text-4xl md:text-5xl font-extrabold text-cream-text tracking-tight leading-[1.3] mb-6" data-i18n-ar="الشفافية: ما يعمل على جهازك، وما يتصل بالإنترنت، وما لا يغادر جهازك" data-i18n-en="Transparency: what runs on your machine, what reaches the network, what never leaves">الشفافية: ما يعمل على جهازك، وما يتصل بالإنترنت، وما لا يغادر جهازك</h1>
     <p class="text-sand-400 text-sm sm:text-base leading-relaxed mb-4" data-i18n-ar="هذه الصفحة لا تشرح نوايا، بل تصف سلوك الشيفرة كما هي في هذا الإصدار. كل سطر فيها يعود إلى ملف وسطر في المستودع العام، والقائمة أدناه <b>مغلقة</b>: ما ليس فيها لا يحدث." data-i18n-en="This page does not describe intentions, it describes what the code actually does in this release. Every line points back to a file and a line in the public repository, and the list below is <b>closed</b>: what is not in it does not happen.">هذه الصفحة لا تشرح نوايا، بل تصف سلوك الشيفرة كما هي في هذا الإصدار. كل سطر فيها يعود إلى ملف وسطر في المستودع العام، والقائمة أدناه <b>مغلقة</b>: ما ليس فيها لا يحدث.</p>
@@ -192,6 +192,11 @@
               <td class="p-3 align-top" data-i18n-ar="لا يعمل إطلاقاً بلا رمز تضعه أنت وتفعّل الميزة؛ ورسائلك هناك تمرّ بخوادم تيليجرام كأي محادثة عادية." data-i18n-en="It does nothing at all without a token you supply and the feature switched on; your messages there pass through Telegram like any ordinary chat.">لا يعمل إطلاقاً بلا رمز تضعه أنت وتفعّل الميزة؛ ورسائلك هناك تمرّ بخوادم تيليجرام كأي محادثة عادية.</td>
             </tr>
             <tr class="border-t border-coal-700/60">
+              <td class="p-3 align-top" data-i18n-ar="الربط التلقائي لبوت تيليجرام بالباركود (اختياري)" data-i18n-en="One-click Telegram QR pairing (optional)">الربط التلقائي لبوت تيليجرام بالباركود (اختياري)</td>
+              <td class="p-3 align-top" data-i18n-ar="وسيط tg.haramlite.com (Cloudflare Workers + D1)" data-i18n-en="tg.haramlite.com broker (Cloudflare Workers + D1)">وسيط tg.haramlite.com (Cloudflare Workers + D1)</td>
+              <td class="p-3 align-top" data-i18n-ar="يُنشئ البوت المُدار ويدوّر توكنه عند طلبك فقط؛ وتشفير D1 يحمي من تسريب القاعدة وحدها بينما يظل المشغّل أو مخترق حساب Cloudflare قادراً على جلب التوكن ما دام البوت مُداراً، وإدخال توكن BotFather يدوياً يبقيك بلا وسيط." data-i18n-en="Provisions and rotates managed bot tokens only when you opt in; D1 encryption defends against DB-only leaks, while the operator or a Cloudflare account compromise can still request the token as long as the bot remains managed. Manual @BotFather entry stays 100% broker-free.">يُنشئ البوت المُدار ويدوّر توكنه عند طلبك فقط؛ وتشفير D1 يحمي من تسريب القاعدة وحدها بينما يظل المشغّل أو مخترق حساب Cloudflare قادراً على جلب التوكن ما دام البوت مُداراً، وإدخال توكن BotFather يدوياً يبقيك بلا وسيط.</td>
+            </tr>
+            <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="الإضافة نفسها" data-i18n-en="The extension itself">الإضافة نفسها</td>
               <td class="p-3 align-top text-status-ok font-bold" data-i18n-ar="لا شيء — صفر طلبات شبكة" data-i18n-en="Nothing — zero network requests">لا شيء — صفر طلبات شبكة</td>
               <td class="p-3 align-top" data-i18n-ar="ما تقرأه هو رابط التبويب الذي تطلبه، ويمرّ إلى تطبيقك على جهازك عبر Native Messaging." data-i18n-en="What it reads is the tab URL you asked for, and it travels to your own app over Native Messaging.">ما تقرأه هو رابط التبويب الذي تطلبه، ويمرّ إلى تطبيقك على جهازك عبر Native Messaging.</td>
@@ -254,7 +259,7 @@
         <div class="flex items-center gap-2 text-status-ok font-bold text-xs mb-2">
           <span>✓</span><span data-i18n-ar="الرموز السرية مشفّرة" data-i18n-en="Secret tokens are encrypted">الرموز السرية مشفّرة</span>
         </div>
-        <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="رمز بوت تيليجرام و<code>api_hash</code> محفوظان بحماية Windows DPAPI ومرتبطان بجهازك — ولا يُخزَّنان كنصّ صريح على القرص." data-i18n-en="The Telegram bot token and <code>api_hash</code> are kept under Windows DPAPI protection and bound to your machine — they are not stored as plain text on disk.">رمز بوت تيليجرام و<code>api_hash</code> محفوظان بحماية Windows DPAPI ومرتبطان بجهازك — ولا يُخزَّنان كنصّ صريح على القرص.</p>
+        <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="رمز بوت تيليجرام ومفتاح التدوير و<code>api_hash</code> محفوظة بحماية Windows DPAPI ومرتبطة بحسابك وجهازك — ولا تُخزَّن كنصّ صريح على القرص." data-i18n-en="The Telegram bot token, managed rotate token, and <code>api_hash</code> are kept under Windows DPAPI protection and bound to your Windows account and machine — they are not stored as plain text on disk.">رمز بوت تيليجرام ومفتاح التدوير و<code>api_hash</code> محفوظة بحماية Windows DPAPI ومرتبطة بحسابك وجهازك — ولا تُخزَّن كنصّ صريح على القرص.</p>
       </div>
     </div>
 

@@ -18,6 +18,32 @@
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-03
+
+### ربط بوت تيليجرام السريع (Telegram Managed Bots)
+- **إنشاء وربط البوت عبر `@HaramLite_bot` والوسيط `https://tg.haramlite.com` (`worker/` Cloudflare Worker + D1)**:
+  تدفق اقتران بمسح QR أو رابط مباشر وعزل `nonce`/`secret` داخل Rust مع عدّاد جيل لإغلاق سباق إلغاء `pair_start`،
+  وإبقاء وضع الإدخال اليدوي متاحاً في الواجهة.
+- **حماية التوكن وتدويره والهوية التلقائية (`telegram.rs` · `tg_managed.rs` · `settings.rs`)**:
+  تشفير `telegram_token` و`telegram_rotate_token` بـ DPAPI عند الحفظ، ودعم تدوير التوكن يدوياً وتلقائياً
+  عند `401 Unauthorized`، وإصلاح سباق إيقاف خيط الاستطلاع (`clear_running_if_current`)، وتتبع `bot_id`
+  داخل `BotIdentityState` لرفع صورة البوت واسمه تلقائياً لكل بوت مُدار جديد مع إعادة محاولة تسجيل
+  الأوامر على أول رسالة، وتحديث واجهة الإعدادات (الانتظار كل `1500ms` واختصار الشروح) ووثائق الخصوصية ونموذج التهديد.
+
+### تسريع بدء `yt-dlp` وتحديثه (`Single-Spawn` + `yt-dlp_win.zip` `onedir`)
+- **تشغيل موحّد في إطلاق واحد (`yt_dlp.rs`)**:
+  الاعتماد على `--print before_dl:HARAMLITE_META:%(.{id,title})j` و`--no-simulate` و`--match-filter !is_live`
+  (رفض صريح للبث المباشر الحيّ) و`--cache-dir` الموحّد، مع محلّل صارم لنطاقات يوتيوب الرسمية ومعرّفات الفيديو
+  المفردة (`[A-Za-z0-9_-]{11}`), وعزل خانات الصوت عن الفيديو الكامل وترقيتها ذرّياً بـ `promote_slot`.
+- **حزمة `yt-dlp_win.zip` `onedir` (`2026.11.23`) ومحلّل ZIP الآمن (`zip_extract.rs` · `repair.rs` · `media.rs` · `scripts/fetch*`)**:
+  رفع `yt-dlp_win.zip` على قناة `assets-v1` مع إبقاء `yt-dlp.exe` لتوافق `0.3.1`، وفك الأرشيف بـ Rust خالص
+  (`flate2` + `crc32fast`) محصَّن ضد `zip-slip` والروابط الرمزية وانفجارات الضغط والتكرار والأسماء المحجوزة،
+  مع التبديل الذرّي عبر دليل مؤقّت و`rollback` وتفعيل مسار `paths::data_dir()` البديل عند تثبيت `perMachine`.
+
+### السحابة والمؤجَّلات
+- **إصلاح `CodeQL Analyze (rust)` (`.github/workflows/codeql.yml`)**: الانتقال إلى `build-mode: none` وإزالة خطوة البناء اليدوي.
+- **مؤجَّل بوعي**: دمج نموذج `tiger_music_dmlfix.onnx` مؤجَّل إلى `0.4.0`، وتعدّد حسابات تيليجرام مؤجَّل إلى `0.3.3`+.
+
 ## [0.3.1] — 2026-12-02
 
 التفاصيل القياسية وسجلّ الالتزامات في [`docs/RELEASE-0.3.1.md`](docs/RELEASE-0.3.1.md).

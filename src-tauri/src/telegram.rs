@@ -390,6 +390,8 @@ pub struct TgConfig {
     /// م٤: وضع المجموعة (يُقرأ من الإعدادات ويدخل مقارنة إعادة التشغيل —
     /// تغييره يجب أن يبني عاملاً جديداً لا أن يبقى القديم).
     pub group_mode: GroupMode,
+    /// البند 10 (0.3.2): بوت مُدار عبر وسيط `tg.haramlite.com` (يُفعّل قاطع الدائرة عند 401).
+    pub managed: bool,
 }
 
 impl TgConfig {
@@ -420,6 +422,7 @@ impl TgConfig {
             } else {
                 GroupMode::Mentions
             },
+            managed: s.telegram_managed,
         }
     }
 
@@ -2076,6 +2079,10 @@ const NON_SENT: &[&str] = &[    // ① أسماء اللغات بلغتها (`La
     "لا هوية مطب\u{64e}\u{651}قة مخز\u{64e}\u{651}نة — لا اسم سابق ي\u{64f}عاد",
     "تعذ\u{651}رت مقابلة اسم البوت بالخادم: {e}",
     "تعذ\u{651}رت قراءة اسم البوت قبل القرار: {e}",
+    // البند 10 (0.3.2): أخطاء إيقاف عامل البوت المُدار عند 401 — تُعرَض في واجهة البرنامج لا في تلغرام.
+    "توقّف البوت: رفض تيليجرام التوكن (401) بعد استنفاد محاولة التدوير التلقائي — أعد الربط عبر QR أو أدخل توكناً يدوياً.",
+    "توقّف البوت: فشل التدوير التلقائي بعد خطأ 401 ({e}) — أعد الربط عبر QR أو أدخل توكناً يدوياً.",
+    "تأجّل تدوير توكن البوت بعد خطأ 401 — إعادة المحاولة خلال {} ثانية ({detail})",
 ];
 
 /// هل المحرف من النطاق العربي؟ (يُستعمل في التنبيه على نصٍّ بلا ترجمة، وفي حارسَي
@@ -2298,7 +2305,14 @@ fn call(cfg: &TgConfig, method: &str, body: &Value, timeout: Duration) -> Result
         }
         // Telegram answers 4xx with a JSON body that explains itself — keep it.
         Err(ureq::Error::Status(code, r)) => match r.into_json::<Value>() {
-            Ok(v) => Err(redact(&cfg.token, describe(&v))),
+            Ok(v) => {
+                let d = redact(&cfg.token, describe(&v));
+                if code == 401 && !d.contains("Unauthorized") {
+                    Err(format!("HTTP 401: {d}"))
+                } else {
+                    Err(d)
+                }
+            }
             Err(_) => Err(format!("HTTP {code}")),
         },
         Err(e) => Err(redact(&cfg.token, e.to_string())),
@@ -3407,6 +3421,8 @@ struct PollState {
     pinned: HashSet<i64>,
     /// من أُخبر مرّةً أنه غير مسموح: «رسالة **واحدة** موجزة» حرفاً لا سيلاً.
     notified: HashSet<(i64, i64)>,
+    /// هل نجح تسجيل أوامر المالك في محادثته الخاصة؟ (يُعاد عند أول رسالة من المالك إن فشل قبل /start.)
+    commands_registered: bool,
 }
 
 // ── م٤: طلبات الموافقة (الوضع الموسَّع) ────────────────────────────────────
@@ -3738,7 +3754,7 @@ pub fn apply_settings(s: &Settings) {
         // `photo_applied` جزءٌ من «هل هناك أثر لنا؟»: تطبيقٌ فشل نصفه يترك
         // صورةً بلا اسم، وإلغاءُ المربّع يجب أن يُزيلها (عطل ٦).
         let st = load_identity_state(&data).unwrap_or_default();
-        if identity_needs_call(&st, wanted) {
+        if identity_needs_call_for(&st, wanted, &bot_id_of_token(&want.token)) {
             let _ = std::thread::Builder::new()
                 .name("tg-identity".into())
                 .spawn(move || match sync_bot_identity(&cfg, &data, wanted) {
@@ -3790,7 +3806,6 @@ pub fn apply_settings(s: &Settings) {
         cfg: want.clone(),
         stop: stop.clone(),
     });
-    drop(guard);
     {
         let mut st = status().lock().unwrap_or_else(|p| p.into_inner());
         st.running = true;
@@ -3798,6 +3813,7 @@ pub fn apply_settings(s: &Settings) {
         st.paired_id = want.owner_id;
         st.queue = 0;
     }
+    drop(guard);
     tracing::info!(
         target: "telegram",
         "بوت تيليجرام يعمل{} ({})",
@@ -3883,6 +3899,145 @@ fn sync_backlog(
     (0, false)
 }
 
+static LAST_AUTO_ROTATE_EPOCH: AtomicU64 = AtomicU64::new(0);
+const AUTO_ROTATE_COOLDOWN_SECS: u64 = 120;
+
+fn is_unauthorized_error(err: &str) -> bool {
+    err.contains("HTTP 401") || err.contains("Unauthorized")
+}
+
+#[derive(Debug)]
+enum RecoveryAction {
+    NotManaged,
+    Recovered(Box<Settings>),
+    RetryAfter { secs: u64, detail: String },
+    StopWorker(String),
+}
+
+const MAX_401_RETRY_WAITS: u8 = 2;
+
+fn try_managed_401_recovery_with<F>(
+    managed: bool,
+    already_tried: &mut bool,
+    wait_retries: &mut u8,
+    now_epoch: u64,
+    last_epoch: &AtomicU64,
+    rotate_fn: F,
+) -> RecoveryAction
+where
+    F: FnOnce() -> crate::tg_managed::RotateAttempt,
+{
+    if !managed {
+        return RecoveryAction::NotManaged;
+    }
+    let prev = last_epoch.load(Ordering::SeqCst);
+    if *already_tried || (prev > 0 && now_epoch.saturating_sub(prev) < AUTO_ROTATE_COOLDOWN_SECS) {
+        return RecoveryAction::StopWorker(
+            "توقّف البوت: رفض تيليجرام التوكن (401) بعد استنفاد محاولة التدوير التلقائي — أعد الربط عبر QR أو أدخل توكناً يدوياً.".into(),
+        );
+    }
+    match rotate_fn() {
+        crate::tg_managed::RotateAttempt::Rotated(updated) => {
+            *already_tried = true;
+            last_epoch.store(now_epoch, Ordering::SeqCst);
+            RecoveryAction::Recovered(updated)
+        }
+        crate::tg_managed::RotateAttempt::RetryLater {
+            retry_after,
+            detail,
+        } => {
+            if *wait_retries < MAX_401_RETRY_WAITS {
+                *wait_retries += 1;
+                RecoveryAction::RetryAfter {
+                    secs: retry_after.clamp(1, 60),
+                    detail,
+                }
+            } else {
+                *already_tried = true;
+                let e = detail;
+                RecoveryAction::StopWorker(format!(
+                    "توقّف البوت: فشل التدوير التلقائي بعد خطأ 401 ({e}) — أعد الربط عبر QR أو أدخل توكناً يدوياً."
+                ))
+            }
+        }
+        crate::tg_managed::RotateAttempt::Fatal(e) => {
+            *already_tried = true;
+            last_epoch.store(now_epoch, Ordering::SeqCst);
+            RecoveryAction::StopWorker(format!(
+                "توقّف البوت: فشل التدوير التلقائي بعد خطأ 401 ({e}) — أعد الربط عبر QR أو أدخل توكناً يدوياً."
+            ))
+        }
+    }
+}
+
+fn try_managed_401_recovery(
+    managed: bool,
+    already_tried: &mut bool,
+    wait_retries: &mut u8,
+) -> RecoveryAction {
+    let now_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    try_managed_401_recovery_with(
+        managed,
+        already_tried,
+        wait_retries,
+        now_epoch,
+        &LAST_AUTO_ROTATE_EPOCH,
+        || {
+            crate::tg_managed::try_rotate_managed_bot_and_ack(
+                &crate::paths::data_dir(),
+                &crate::tg_managed::broker_url(),
+            )
+        },
+    )
+}
+
+fn sleep_interruptible(secs: u64, stop: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        std::thread::sleep(rem.min(Duration::from_millis(250)));
+    }
+}
+
+fn sync_rotated_settings(updated: &Settings, cfg: &mut TgConfig) {
+    use tauri::{Emitter, Manager};
+    cfg.token = updated.telegram_token.clone();
+    if let Ok(mut guard) = handle().lock() {
+        if let Some(rt) = guard.as_mut() {
+            rt.cfg.token = updated.telegram_token.clone();
+        }
+    }
+    if let Some(app) = APP.get() {
+        if let Some(state) = app.try_state::<crate::AppState>() {
+            if let Ok(mut mem) = state.settings.lock() {
+                *mem = updated.clone();
+            }
+        }
+        if let Ok(mut v) = serde_json::to_value(updated) {
+            v["telegram_rotate_token"] = serde_json::Value::Null;
+            let _ = app.emit("settings-changed", v);
+        }
+    }
+}
+
+fn clear_running_if_current(stop: &Arc<AtomicBool>) -> bool {
+    // Lock order: handle() BEFORE status() (matches apply_settings).
+    let guard = handle().lock().unwrap_or_else(|p| p.into_inner());
+    let is_current = match guard.as_ref() {
+        Some(rt) => Arc::ptr_eq(&rt.stop, stop),
+        None => true,
+    };
+    if is_current {
+        if let Ok(mut st) = status().lock() {
+            st.running = false;
+        }
+    }
+    is_current
+}
+
 fn spawn_poll_thread(
     cfg: TgConfig,
     stop: Arc<AtomicBool>,
@@ -3893,13 +4048,16 @@ fn spawn_poll_thread(
         .name("telegram-poll".into())
         .spawn(move || {
             use tauri::Emitter;
+            let cfg_cell = std::cell::RefCell::new(cfg);
+            let rotated_401 = std::cell::Cell::new(false);
+            let wait_retries_401 = std::cell::Cell::new(0u8);
             // أوامر البوت تُسجَّل عند كل تشغيل: قائمة `/help` **هي** قائمة
             // `setMyCommands`، فلا يُعلَن أمرٌ لا يعمل ولا يعمل أمرٌ لم يُعلَن.
-            register_commands(&cfg);
+            let mut commands_registered = register_commands(&cfg_cell.borrow());
             // **هوية البوت مرة واحدة** (م٤): المنشن والردّ على رسالته يُقاسان
             // بها، وتعذّرها لا يُسقط البوت — يُسجَّل تحذير وتبقى الهوية فارغة
             // فتُقرأ الرسائل كما كانت (وضعٌ أضيق لا سلوك مخترع).
-            let identity = fetch_identity(&cfg);
+            let mut identity = fetch_identity(&cfg_cell.borrow());
             if !identity.known() {
                 tracing::warn!(target: "telegram", "تعذّر قراءة هوية البوت (getMe) — المنشن لن يُعرَف");
             }
@@ -3920,21 +4078,74 @@ fn spawn_poll_thread(
             );
             // **ج1**: مزامنة التراكم قبل الحلقة — إسقاطُ الروابط المتراكمة
             // لا يُختصّ بمحاولةٍ واحدة تعثرت فيه الشبكة.
-            let probe = || {
-                call(
-                    &cfg,
-                    "getUpdates",
-                    &json!({ "offset": -1 }),
-                    Duration::from_secs(20),
-                )
-                .map(|v| offset_of_updates(&v))
+            let probe = || -> Result<i64, String> {
+                let res = {
+                    let cur = cfg_cell.borrow();
+                    call(
+                        &cur,
+                        "getUpdates",
+                        &json!({ "offset": -1 }),
+                        Duration::from_secs(20),
+                    )
+                };
+                match res {
+                    Ok(v) => Ok(offset_of_updates(&v)),
+                    Err(e) if is_unauthorized_error(&e) => loop {
+                        let managed = cfg_cell.borrow().managed;
+                        let mut tried = rotated_401.get();
+                        let mut waits = wait_retries_401.get();
+                        let act = try_managed_401_recovery(managed, &mut tried, &mut waits);
+                        rotated_401.set(tried);
+                        wait_retries_401.set(waits);
+                        match act {
+                            RecoveryAction::NotManaged => break Err(e),
+                            RecoveryAction::Recovered(updated) => {
+                                sync_rotated_settings(&updated, &mut cfg_cell.borrow_mut());
+                                let cur = cfg_cell.borrow();
+                                break call(
+                                    &cur,
+                                    "getUpdates",
+                                    &json!({ "offset": -1 }),
+                                    Duration::from_secs(20),
+                                )
+                                .map(|v| offset_of_updates(&v));
+                            }
+                            RecoveryAction::RetryAfter { secs, detail } => {
+                                tracing::warn!(
+                                    target: "telegram",
+                                    "تأجّل تدوير توكن البوت بعد خطأ 401 — إعادة المحاولة خلال {} ثانية ({detail})",
+                                    secs
+                                );
+                                sleep_interruptible(secs, &stop);
+                                if stop.load(Ordering::SeqCst) {
+                                    break Err(e);
+                                }
+                            }
+                            RecoveryAction::StopWorker(msg) => {
+                                set_error(msg.clone());
+                                let _ = clear_running_if_current(&stop);
+                                stop.store(true, Ordering::SeqCst);
+                                break Err(msg);
+                            }
+                        }
+                    },
+                    Err(e) => Err(e),
+                }
             };
             let pause = || std::thread::sleep(Duration::from_secs(5));
             let (mut offset, synced) = sync_backlog(&probe, &pause, &stop);
             if synced {
+                if rotated_401.get() {
+                    let cur = cfg_cell.borrow();
+                    commands_registered = register_commands(&cur);
+                    if !identity.known() {
+                        identity = fetch_identity(&cur);
+                    }
+                }
                 let mut poll = PollState {
                     identity,
                     access,
+                    commands_registered,
                     ..Default::default()
                 };
                 while !stop.load(Ordering::SeqCst) {
@@ -3942,11 +4153,16 @@ fn spawn_poll_thread(
                     // أصلاً فالتكلفة صفر عمليّاً): ما تجاوز عمره من معلَّقات
                     // وبطاقات يُمسح بسجلٍّ مسمّى.
                     let _ = sweep_expired_at(&mut poll, now_ms());
-                    match get_updates(&cfg, offset) {
+                    let poll_res = {
+                        let cur = cfg_cell.borrow();
+                        get_updates(&cur, offset)
+                    };
+                    match poll_res {
                         Ok(updates) => {
                             if let Ok(mut st) = status().lock() {
                                 st.last_error.clear();
                             }
+                            let cur = cfg_cell.borrow().clone();
                             for u in updates {
                                 if let Some(id) = u.get("update_id").and_then(Value::as_i64) {
                                     offset = offset.max(id + 1);
@@ -3954,10 +4170,43 @@ fn spawn_poll_thread(
                                 if stop.load(Ordering::SeqCst) {
                                     break;
                                 }
-                                handle_update(&cfg, &mut poll, &oversize, &u, &tx);
+                                handle_update(&cur, &mut poll, &oversize, &u, &tx);
                             }
                         }
                         Err(e) => {
+                            if is_unauthorized_error(&e) {
+                                let managed = cfg_cell.borrow().managed;
+                                let mut tried = rotated_401.get();
+                                let mut waits = wait_retries_401.get();
+                                let act = try_managed_401_recovery(managed, &mut tried, &mut waits);
+                                rotated_401.set(tried);
+                                wait_retries_401.set(waits);
+                                match act {
+                                    RecoveryAction::Recovered(updated) => {
+                                        sync_rotated_settings(&updated, &mut cfg_cell.borrow_mut());
+                                        if let Ok(mut st) = status().lock() {
+                                            st.last_error.clear();
+                                        }
+                                        let _ = APP.get().map(|a| a.emit("telegram-status", status_json()));
+                                        continue;
+                                    }
+                                    RecoveryAction::RetryAfter { secs, detail } => {
+                                        tracing::warn!(
+                                            target: "telegram",
+                                            "تأجّل تدوير توكن البوت بعد خطأ 401 — إعادة المحاولة خلال {} ثانية ({detail})",
+                                            secs
+                                        );
+                                        sleep_interruptible(secs, &stop);
+                                        continue;
+                                    }
+                                    RecoveryAction::StopWorker(msg) => {
+                                        set_error(msg);
+                                        let _ = clear_running_if_current(&stop);
+                                        break;
+                                    }
+                                    RecoveryAction::NotManaged => {}
+                                }
+                            }
                             set_error(e);
                             // Backoff: a bad token must not spin the CPU.
                             std::thread::sleep(Duration::from_secs(5));
@@ -3965,7 +4214,9 @@ fn spawn_poll_thread(
                     }
                 }
             }
-            let _ = APP.get().map(|a| a.emit("telegram-status", status_json()));
+            if clear_running_if_current(&stop) {
+                let _ = APP.get().map(|a| a.emit("telegram-status", status_json()));
+            }
         })
         .ok();
 }
@@ -4289,13 +4540,19 @@ fn note_stats_delivery(user_id: i64, user: &str, bytes: u64) {
 /// **وبأفضل جهد**: فشلُ التسجيل لا يُسقط البوت (يُسجَّل تحذير). ومسار الإقلاع
 /// هذا هو نفسه الذي تستعمله «اضبط الأوامر» في الواجهة ([`apply_bot_commands`]):
 /// **فعلٌ واحد بنتيجتين مُعلَنتين** — تحذيرٌ في السجل هنا، وخطأٌ مُسمّى هناك.
-fn register_commands(cfg: &TgConfig) {
+fn register_commands(cfg: &TgConfig) -> bool {
     match apply_bot_commands(cfg) {
-        Ok(n) => tracing::info!(
-            target: "telegram",
-            "سُجّلت أوامر المالك في محادثته وحدها: {n} أمراً"
-        ),
-        Err(e) => tracing::warn!(target: "telegram", "تعذّر ضبط الأوامر: {e}"),
+        Ok(n) => {
+            tracing::info!(
+                target: "telegram",
+                "سُجّلت أوامر المالك في محادثته وحدها: {n} أمراً"
+            );
+            true
+        }
+        Err(e) => {
+            tracing::warn!(target: "telegram", "تعذّر ضبط الأوامر: {e}");
+            false
+        }
     }
 }
 
@@ -4432,6 +4689,19 @@ struct BotIdentityState {
     /// التحقّق، ويُعرَض «قبل كم ثانية» بدل ادّعاء معرفةٍ حالية.
     #[serde(default)]
     checked_ms: u128,
+    /// معرّف البوت (الجزء الرقمي من التوكن) الذي طُبّقت عليه هذه الهوية.
+    /// تغيّر البوت (مثل إنشاء بوت مُدار جديد) يُعيد تطبيق الاسم والصورة تلقائياً.
+    #[serde(default)]
+    bot_id: String,
+}
+
+fn bot_id_of_token(token: &str) -> String {
+    token
+        .trim()
+        .split_once(':')
+        .map(|(id, _)| id.trim().to_string())
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or_default()
 }
 
 /// كم يبقى التحقّق من الخادم صالحاً قبل إعادة قراءته في الخلف — **اختيارنا**
@@ -4617,12 +4887,17 @@ pub fn apply_bot_identity(
     data: &Path,
 ) -> Result<BotIdentityOutcome, BotSetupError> {
     let _g = identity_lock();
+    let cur_bot_id = bot_id_of_token(&cfg.token);
     let current = bot_current_name(cfg)?;
     let stored = load_identity_state(data);
-    // إعادةُ تطبيقٍ على هوية مطبَّقة: لا يُستبدل السابق بالتسمية نفسها (وإلا
-    // صار العكس إعادةَ «HaramLite» مكان «HaramLite»).
+    // إعادةُ تطبيقٍ على هوية مطبَّقة لنفس البوت: لا يُستبدل السابق بالتسمية نفسها.
     let previous = match &stored {
-        Some(st) if current.trim() == BOT_DISPLAY_NAME => st.previous_name.clone(),
+        Some(st)
+            if current.trim() == BOT_DISPLAY_NAME
+                && (cur_bot_id.is_empty() || st.bot_id == cur_bot_id) =>
+        {
+            st.previous_name.clone()
+        }
         _ => current,
     };
     if previous.chars().count() > MAX_BOT_NAME {
@@ -4639,6 +4914,7 @@ pub fn apply_bot_identity(
             photo_applied: false,
             server_name: previous.clone(),
             checked_ms: epoch_ms(),
+            bot_id: cur_bot_id.clone(),
         },
     )?;
     let photo_bytes = upload_bot_photo(cfg)?;
@@ -4652,6 +4928,7 @@ pub fn apply_bot_identity(
             photo_applied: true,
             server_name: previous.clone(),
             checked_ms: epoch_ms(),
+            bot_id: cur_bot_id.clone(),
         },
     )?;
     if let Err(e) = set_bot_name(cfg, BOT_DISPLAY_NAME) {
@@ -4673,6 +4950,7 @@ pub fn apply_bot_identity(
             photo_applied: true,
             server_name: BOT_DISPLAY_NAME.to_string(),
             checked_ms: epoch_ms(),
+            bot_id: cur_bot_id,
         },
     )?;
     Ok(BotIdentityOutcome {
@@ -4701,6 +4979,7 @@ pub fn revert_bot_identity(
             "لا هوية مطبَّقة مخزَّنة — لا اسم سابق يُعاد".to_string(),
         ));
     };
+    let cur_bot_id = bot_id_of_token(&cfg.token);
     let previous = st.previous_name.clone();
     remove_bot_photo(cfg)?;
     // الصورة أُزيلت فعلاً (عطل ٦ بالاتجاه المعاكس): يُدوَّن قبل محاولة الاسم.
@@ -4712,6 +4991,7 @@ pub fn revert_bot_identity(
             photo_applied: false,
             server_name: BOT_DISPLAY_NAME.to_string(),
             checked_ms: epoch_ms(),
+            bot_id: cur_bot_id.clone(),
         },
     )?;
     if let Err(e) = set_bot_name(cfg, &previous) {
@@ -4730,6 +5010,7 @@ pub fn revert_bot_identity(
             photo_applied: false,
             server_name: previous.clone(),
             checked_ms: epoch_ms(),
+            bot_id: cur_bot_id,
         },
     )?;
     Ok(BotIdentityOutcome {
@@ -4749,6 +5030,12 @@ pub fn verify_identity_name(cfg: &TgConfig, data: &Path) -> Result<String, BotSe
     let _g = identity_lock();
     let name = bot_current_name(cfg)?;
     let mut st = load_identity_state(data).unwrap_or_default();
+    let cur_bot_id = bot_id_of_token(&cfg.token);
+    if !cur_bot_id.is_empty() && st.bot_id != cur_bot_id {
+        st.applied = false;
+        st.photo_applied = false;
+        st.bot_id = cur_bot_id;
+    }
     st.server_name = name.clone();
     st.checked_ms = epoch_ms();
     save_identity_state(data, &st)?;
@@ -4807,7 +5094,7 @@ pub fn sync_bot_identity(
     wanted: bool,
 ) -> Option<Result<BotIdentityOutcome, BotSetupError>> {
     let st = load_identity_state(data).unwrap_or_default();
-    if !identity_needs_call(&st, wanted) {
+    if !identity_needs_call_for(&st, wanted, &bot_id_of_token(&cfg.token)) {
         return None;
     }
     Some(if wanted {
@@ -4817,21 +5104,23 @@ pub fn sync_bot_identity(
     })
 }
 
-/// **هل يلزم نداء؟** حكمٌ بلا شبكة: راية القرص و`photo_applied`، **وما قاله
-/// الخادم في آخر مقابلة**.
-///
-/// * مطلوبُ التطبيق: يلزم إن لم تكن الراية مرفوعة، **أو** كانت مرفوعة وآخر
-///   مقابلةٍ تقول إن الاسم على الخادم ليس اسمنا (إعادةُ تسميةٍ من `@BotFather`
-///   ⇒ يُعاد التطبيق عند أول حفظِ إعدادات، من دون نداءٍ إضافي: المقابلة
-///   مسجَّلة أصلاً)؛
-/// * مطلوبُ العكس: يلزم إن كان لنا **أثر** — اسمٌ مطبَّق أو صورة معلّقة من
-///   تطبيقٍ فشل نصفه (عطل ٦). ورايةٌ منزوعة بلا صورة ⇒ لا نداء.
-fn identity_needs_call(st: &BotIdentityState, wanted: bool) -> bool {
+/// **هل يلزم نداء لبوت بعينه؟** حكمٌ بلا شبكة: معرّف البوت، وراية القرص و`photo_applied`،
+/// **وما قاله الخادم في آخر مقابلة**.
+fn identity_needs_call_for(st: &BotIdentityState, wanted: bool, current_bot_id: &str) -> bool {
+    let different_bot = !current_bot_id.is_empty() && st.bot_id != current_bot_id;
     if wanted {
-        !st.applied || (st.checked_ms > 0 && st.server_name.trim() != BOT_DISPLAY_NAME)
+        different_bot
+            || !st.applied
+            || !st.photo_applied
+            || (st.checked_ms > 0 && st.server_name.trim() != BOT_DISPLAY_NAME)
     } else {
-        st.applied || st.photo_applied
+        !different_bot && (st.applied || st.photo_applied)
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn identity_needs_call(st: &BotIdentityState, wanted: bool) -> bool {
+    identity_needs_call_for(st, wanted, &st.bot_id)
 }
 
 /// **قرار الضغطة، مقابَلاً بالخادم** (عطل ٣): يُقرأ الاسم الحقيقي من `getMyName`
@@ -4870,9 +5159,8 @@ enum IdentityAction {
 fn identity_action(server_name: &str, state: &BotIdentityState, wanted: bool) -> IdentityAction {
     let ours_now = server_name.trim() == BOT_DISPLAY_NAME;
     if wanted {
-        // مطبَّقٌ فعلاً: رايتنا مرفوعة **والخادم يقول اسمنا**. وغير ذلك يلزمه
-        // نداء: رايةٌ منزوعة، أو اسمٌ غيّره المالك، أو صورةٌ معلّقة بلا اسم.
-        if state.applied && ours_now {
+        // مطبَّقٌ فعلاً: رايتنا مرفوعة، والصورة مرفوعة، **والخادم يقول اسمنا**.
+        if state.applied && state.photo_applied && ours_now {
             IdentityAction::None
         } else {
             IdentityAction::Apply
@@ -4890,13 +5178,21 @@ fn identity_action(server_name: &str, state: &BotIdentityState, wanted: bool) ->
 /// اسم الخادم لا يُقال «لا شيء يستحق نداءً».
 fn decide_identity_action(cfg: &TgConfig, data: &Path, wanted: bool) -> IdentityAction {
     let state = load_identity_state(data).unwrap_or_default();
+    let cur_bot_id = bot_id_of_token(&cfg.token);
+    let different_bot = !cur_bot_id.is_empty() && state.bot_id != cur_bot_id;
     match bot_current_name(cfg) {
         Ok(name) => {
             let mut st = state.clone();
+            if different_bot {
+                st.applied = false;
+                st.photo_applied = false;
+                st.bot_id = cur_bot_id;
+            }
             st.server_name = name.clone();
             st.checked_ms = epoch_ms();
             let _ = save_identity_state(data, &st);
-            identity_action(&name, &state, wanted)
+            let effective = if different_bot { &st } else { &state };
+            identity_action(&name, effective, wanted)
         }
         Err(e) => {
             if let Ok(mut s) = status().lock() {
@@ -4906,12 +5202,12 @@ fn decide_identity_action(cfg: &TgConfig, data: &Path, wanted: bool) -> Identity
             // بلا قراءةٍ لا ادّعاء: يُحكَم بالراية المحلّية وحدها (أضيق مسار)
             // — وهذا أصدق من ردّ نجاحٍ بلا فعل.
             if wanted {
-                if state.applied {
+                if !different_bot && state.applied && state.photo_applied {
                     IdentityAction::None
                 } else {
                     IdentityAction::Apply
                 }
-            } else if state.applied || state.photo_applied {
+            } else if !different_bot && (state.applied || state.photo_applied) {
                 IdentityAction::Revert
             } else {
                 IdentityAction::None
@@ -5787,6 +6083,10 @@ fn handle_update(
         set_activity(format!("رُفض متطفل: {from_id}"));
         tracing::warn!(target: "telegram", "رسالة من غير المالك ({from_id}) — تجاهُل تام");
         return;
+    }
+
+    if is_owner && kind == ChatKind::Private && !poll.commands_registered {
+        poll.commands_registered = register_commands(cfg);
     }
 
     // أسئلة تجاوزٍ انتهى وقتها: تُزال **ويُقال ذلك** قبل معالجة أي تحديث جديد.
@@ -8019,6 +8319,7 @@ mod tests {
                 audio_only: false,
                 local_url: Some(format!("http://{}", self.addr)),
                 group_mode: GroupMode::Mentions,
+                managed: false,
             }
         }
 
@@ -8387,6 +8688,7 @@ mod tests {
             audio_only: false,
             local_url: None,
             group_mode: GroupMode::Mentions,
+            managed: false,
         };
         assert!(!cfg.allows(12345), "no id configured ⇒ nobody is allowed");
         cfg.owner_id = Some(12345);
@@ -8532,6 +8834,7 @@ mod tests {
             audio_only: false,
             local_url: None,
             group_mode: GroupMode::Mentions,
+            managed: false,
         };
         // The exact shape ureq produces: URL first, then the reason.
         let leaky = format!(
@@ -12794,6 +13097,7 @@ mod tests {
             previous_name: "HaramLite Bot".into(),
             server_name: "HaramLite Bot".into(),
             checked_ms: 1,
+            ..Default::default()
         };
         assert!(
             !identity_needs_call(&clean, false),
@@ -12825,6 +13129,7 @@ mod tests {
             previous_name: "Haramlite".into(),
             server_name: "HaramLite".into(),
             checked_ms: 1_700_000_000_000,
+            ..Default::default()
         };
         let p = identity_payload(&applied, false, "");
         assert_eq!(p["name"], json!("HaramLite"));
@@ -12841,6 +13146,7 @@ mod tests {
             previous_name: "Haramlite".into(),
             server_name: "Haramlite".into(),
             checked_ms: 1_700_000_000_000,
+            ..Default::default()
         };
         let p = identity_payload(&reverted, true, "");
         assert_eq!(
@@ -12888,6 +13194,7 @@ mod tests {
                 previous_name: "Haramlite".into(),
                 server_name: "HaramLite".into(),
                 checked_ms: epoch_ms(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -14469,5 +14776,198 @@ mod tests {
 
         reset_lang_store();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn managed_401_circuit_breaker_rotates_once_then_stops_and_enforces_cooldown() {
+        use crate::tg_managed::RotateAttempt;
+        assert!(is_unauthorized_error("Unauthorized"));
+        assert!(is_unauthorized_error("HTTP 401: invalid token"));
+        assert!(!is_unauthorized_error("HTTP 502: bad gateway"));
+
+        let last = AtomicU64::new(0);
+        let mut tried = false;
+        let mut waits = 0u8;
+
+        // 1. Non-managed bot never triggers auto-rotation
+        assert!(matches!(
+            try_managed_401_recovery_with(false, &mut tried, &mut waits, 1000, &last, || panic!(
+                "must not run"
+            )),
+            RecoveryAction::NotManaged
+        ));
+
+        // 2. 409/429 RetryLater yields RetryAfter without burning the single rotation budget
+        let act_retry1 =
+            try_managed_401_recovery_with(true, &mut tried, &mut waits, 1000, &last, || {
+                RotateAttempt::RetryLater {
+                    retry_after: 15,
+                    detail: "rotation_in_flight".into(),
+                }
+            });
+        assert!(matches!(
+            act_retry1,
+            RecoveryAction::RetryAfter { secs: 15, .. }
+        ));
+        assert!(!tried);
+        assert_eq!(waits, 1);
+        assert_eq!(last.load(Ordering::SeqCst), 0);
+
+        // 3. Managed bot succeeds after RetryLater
+        let mut calls = 0usize;
+        let act1 = try_managed_401_recovery_with(true, &mut tried, &mut waits, 1015, &last, || {
+            calls += 1;
+            RotateAttempt::Rotated(Box::new(Settings {
+                telegram_token: "555:NEW_TOKEN".into(),
+                ..Default::default()
+            }))
+        });
+        assert!(
+            matches!(act1, RecoveryAction::Recovered(ref s) if s.telegram_token == "555:NEW_TOKEN")
+        );
+        assert_eq!(calls, 1);
+        assert!(tried);
+
+        // 4. Second 401 in the same worker stops immediately without re-calling broker
+        let act2 = try_managed_401_recovery_with(true, &mut tried, &mut waits, 1500, &last, || {
+            panic!("must not retry")
+        });
+        assert!(matches!(act2, RecoveryAction::StopWorker(_)));
+
+        // 5. Process-wide cooldown blocks immediate re-rotation even on a fresh worker
+        let mut fresh_tried = false;
+        let mut fresh_waits = 0u8;
+        let act3 = try_managed_401_recovery_with(
+            true,
+            &mut fresh_tried,
+            &mut fresh_waits,
+            1050,
+            &last,
+            || panic!("cooldown active"),
+        );
+        assert!(matches!(act3, RecoveryAction::StopWorker(_)));
+
+        // 6. Exceeding wait retries (409/429 > MAX_401_RETRY_WAITS) stops cleanly
+        let mut spam_tried = false;
+        let mut spam_waits = 0u8;
+        let r1 = try_managed_401_recovery_with(
+            true,
+            &mut spam_tried,
+            &mut spam_waits,
+            1300,
+            &last,
+            || RotateAttempt::RetryLater {
+                retry_after: 90,
+                detail: "cooldown".into(),
+            },
+        );
+        assert!(matches!(r1, RecoveryAction::RetryAfter { secs: 60, .. }));
+        let r2 = try_managed_401_recovery_with(
+            true,
+            &mut spam_tried,
+            &mut spam_waits,
+            1300,
+            &last,
+            || RotateAttempt::RetryLater {
+                retry_after: 5,
+                detail: "cooldown".into(),
+            },
+        );
+        assert!(matches!(r2, RecoveryAction::RetryAfter { secs: 5, .. }));
+        let r3 = try_managed_401_recovery_with(
+            true,
+            &mut spam_tried,
+            &mut spam_waits,
+            1300,
+            &last,
+            || RotateAttempt::RetryLater {
+                retry_after: 5,
+                detail: "cooldown".into(),
+            },
+        );
+        assert!(matches!(r3, RecoveryAction::StopWorker(_)));
+        assert!(spam_tried);
+
+        // 7. After cooldown expires, Fatal stops worker cleanly with error detail
+        let mut after_cd = false;
+        let mut after_waits = 0u8;
+        let act4 = try_managed_401_recovery_with(
+            true,
+            &mut after_cd,
+            &mut after_waits,
+            1400,
+            &last,
+            || RotateAttempt::Fatal("401 unauthorized".into()),
+        );
+        assert!(matches!(act4, RecoveryAction::StopWorker(ref m) if m.contains("401")));
+    }
+
+    #[test]
+    fn stale_poll_thread_exit_does_not_clear_new_workers_running_flag() {
+        let _g = state_lock();
+        let old_stop = Arc::new(AtomicBool::new(false));
+        let new_stop = Arc::new(AtomicBool::new(false));
+
+        {
+            let mut h = handle().lock().unwrap_or_else(|p| p.into_inner());
+            *h = Some(Runtime {
+                cfg: TgConfig::from_settings(&Settings {
+                    telegram_token: "111:OLD".into(),
+                    ..Default::default()
+                }),
+                stop: new_stop.clone(),
+            });
+            status().lock().unwrap().running = true;
+        }
+
+        // Old worker finishes late: must NOT flip st.running to false
+        assert!(!clear_running_if_current(&old_stop));
+        assert!(status().lock().unwrap().running);
+
+        // Current worker exits: DOES clear st.running
+        assert!(clear_running_if_current(&new_stop));
+        assert!(!status().lock().unwrap().running);
+
+        *handle().lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+
+    #[test]
+    fn switching_to_new_bot_id_reapplies_identity_and_uploads_photo_even_when_name_matches() {
+        let _g = state_lock();
+        let bot = FakeBot::start();
+        bot.rename_on_server("HaramLite");
+        let mut cfg = bot.cfg(306989593);
+        cfg.token = "9273123996:TEST_MANAGED_TOKEN".into();
+        let dir = temp_dir("m5_new_bot_id");
+
+        // Legacy 0.3.1 / previous manual bot state (bot_id empty, server_name already HaramLite)
+        save_identity_state(
+            &dir,
+            &BotIdentityState {
+                applied: true,
+                photo_applied: true,
+                previous_name: "OldBot".into(),
+                server_name: "HaramLite".into(),
+                checked_ms: epoch_ms(),
+                bot_id: String::new(),
+            },
+        )
+        .unwrap();
+
+        let res = sync_bot_identity(&cfg, &dir, true)
+            .expect("new bot_id must trigger identity application")
+            .expect("identity upload succeeds");
+        assert!(res.applied);
+        assert_eq!(bot.count("setMyProfilePhoto"), 1);
+
+        let saved = load_identity_state(&dir).unwrap();
+        assert_eq!(saved.bot_id, "9273123996");
+        assert!(saved.photo_applied);
+
+        // Second sync on the same bot must be a no-op
+        assert!(sync_bot_identity(&cfg, &dir, true).is_none());
+        assert_eq!(bot.count("setMyProfilePhoto"), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

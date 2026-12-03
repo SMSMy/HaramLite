@@ -32,6 +32,7 @@ mod silence;
 mod slots;
 mod stft;
 mod telegram;
+mod tg_managed;
 mod tg_stats;
 mod throttle;
 mod tray;
@@ -40,6 +41,7 @@ mod update_check;
 mod v1proto;
 mod watch_service;
 mod yt_dlp;
+mod zip_extract;
 
 // حارس تفنيد م٦-ب (مسار `clip`) — اختبارات فقط: لا يصل إلى الإنتاج ولا إلى bins.
 // **ومسبار الحضور انتقل داخله**: بناء `PipelineOutput` مع `page_kept` يجعل غياب
@@ -1150,11 +1152,29 @@ fn clean_dead_uninstall_entry() -> usize {
     }
 }
 
+fn redact_settings_value(mut v: serde_json::Value) -> serde_json::Value {
+    v["telegram_rotate_token"] = serde_json::Value::Null;
+    v
+}
+
+fn clear_managed_if_manual_token_changed(
+    current: &settings::Settings,
+    new: &mut settings::Settings,
+    explicit_token_change: bool,
+) {
+    if current.telegram_managed && explicit_token_change {
+        new.telegram_managed = false;
+        new.telegram_managed_bot_id.clear();
+        new.telegram_rotate_token.clear();
+    }
+}
+
 /// Sprint D1: read the unified settings (Rust-backed single source of truth).
 #[tauri::command]
 fn get_settings(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
-    serde_json::to_value(&*s).map_err(|e| e.to_string())
+    let v = serde_json::to_value(&*s).map_err(|e| e.to_string())?;
+    Ok(redact_settings_value(v))
 }
 
 /// Audit 2026-09-15 (٤.ب.١): the file is the source of truth, so publish to
@@ -1196,9 +1216,18 @@ async fn set_settings(
         return Err("settings payload must be an object".into());
     }
     let current = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let explicit_token_change = value
+        .get("telegram_token")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim() != current.telegram_token.trim())
+        .unwrap_or(false);
     for (key, existing) in [
-        ("telegram_token", current.telegram_token),
-        ("telegram_api_hash", current.telegram_api_hash),
+        ("telegram_token", current.telegram_token.clone()),
+        ("telegram_api_hash", current.telegram_api_hash.clone()),
+        (
+            "telegram_rotate_token",
+            current.telegram_rotate_token.clone(),
+        ),
     ] {
         let unchanged = value.get(key).map(|v| v.is_null()).unwrap_or(true);
         if unchanged {
@@ -1218,6 +1247,7 @@ async fn set_settings(
     // فبدون هذا السطر يُحفظ سقف 7 ويُعرض في الواجهة ويُرسل ثانيةً.
     let mut new: settings::Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
     new.normalize();
+    clear_managed_if_manual_token_changed(&current, &mut new, explicit_token_change);
     {
         let old_local = current.telegram_local_url.trim().to_string();
         let new_local = new.telegram_local_url.trim().to_string();
@@ -1256,7 +1286,7 @@ async fn set_settings(
     // Tray labels follow the app language (no-op when nothing moved).
     tray::refresh_lang(&app, &new.lang);
     use tauri::Emitter;
-    let v = serde_json::to_value(&new).map_err(|e| e.to_string())?;
+    let v = redact_settings_value(serde_json::to_value(&new).map_err(|e| e.to_string())?);
     let _ = app.emit("settings-changed", v.clone());
     Ok(v)
 }
@@ -1484,6 +1514,111 @@ fn telegram_set_bot_identity(enabled: bool) -> Result<serde_json::Value, String>
 #[tauri::command]
 fn telegram_set_commands() -> Result<serde_json::Value, String> {
     telegram::set_commands_now().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn telegram_managed_pair_start() -> Result<serde_json::Value, String> {
+    let gen = tg_managed::begin_pair_generation();
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = tg_managed::start_managed_pairing(&tg_managed::broker_url())?;
+        let qr_svg = tg_managed::render_qr_svg(&started.qr_url)?;
+        if !tg_managed::set_active_pair_session_if_current(gen, started.nonce, started.secret) {
+            return Err("أُلغي الربط التلقائي قبل اكتمال البدء".to_string());
+        }
+        Ok(serde_json::json!({
+            "qr_url": started.qr_url,
+            "qr_svg": qr_svg,
+            "expires_in": started.expires_in,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn telegram_managed_pair_cancel() {
+    tg_managed::clear_active_pair_session();
+}
+
+#[tauri::command]
+async fn telegram_managed_pair_poll(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let mem = state.settings.clone();
+    let (res, changed_settings) = tauri::async_runtime::spawn_blocking(move || -> Result<(serde_json::Value, Option<settings::Settings>), String> {
+        let Some((nonce, secret)) = tg_managed::get_active_pair_session() else {
+            return Ok((serde_json::json!({ "status": "expired" }), None));
+        };
+        let broker = tg_managed::broker_url();
+        match tg_managed::poll_managed_pairing(&broker, &nonce, &secret)? {
+            tg_managed::PollOutcome::AwaitingStart => {
+                Ok((serde_json::json!({ "status": "awaiting_start" }), None))
+            }
+            tg_managed::PollOutcome::Pending => {
+                Ok((serde_json::json!({ "status": "pending" }), None))
+            }
+            tg_managed::PollOutcome::Expired => {
+                tg_managed::clear_active_pair_session();
+                Ok((serde_json::json!({ "status": "expired" }), None))
+            }
+            tg_managed::PollOutcome::Delivered(payload) => {
+                let app_data = paths::data_dir();
+                let mut next = settings::load(&app_data);
+                tg_managed::apply_paired_payload(&mut next, &payload);
+                persist_then_publish(&mem, &next, |s| {
+                    settings::save(&app_data, s).map_err(|e| e.to_string())
+                })?;
+                if let Err(e) = tg_managed::ack_managed_pairing(&broker, &nonce, &secret) {
+                    tracing::warn!(target: "telegram", "تم حفظ الاقتران وتعذّر إرسال ack للوسيط: {e}");
+                }
+                tg_managed::clear_active_pair_session();
+                telegram::apply_settings(&next);
+                let out = serde_json::json!({
+                    "status": "delivered",
+                    "bot_user_id": payload.bot_user_id,
+                    "owner_user_id": payload.owner_user_id,
+                });
+                Ok((out, Some(next)))
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if let Some(updated) = changed_settings {
+        use tauri::Emitter;
+        let v = redact_settings_value(serde_json::to_value(&updated).map_err(|e| e.to_string())?);
+        let _ = app.emit("settings-changed", v);
+        let _ = app.emit("telegram-status", telegram::status_json());
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn telegram_managed_rotate(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    let mem = state.settings.clone();
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let app_data = paths::data_dir();
+        let broker = tg_managed::broker_url();
+        let next = tg_managed::rotate_managed_bot_and_ack(&app_data, &broker)?;
+        if let Ok(mut g) = mem.lock() {
+            *g = next.clone();
+        }
+        telegram::apply_settings(&next);
+        Ok::<settings::Settings, String>(next)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    use tauri::Emitter;
+    let v = redact_settings_value(serde_json::to_value(&updated).map_err(|e| e.to_string())?);
+    let _ = app.emit("settings-changed", v);
+    let _ = app.emit("telegram-status", telegram::status_json());
+    Ok(serde_json::json!({ "ok": true }))
 }
 
 /// مفتاح حالة CUDA والمزوّد كما تراه الواجهة — دالة **نقية** كي يُختبر العقد بلا
@@ -2103,6 +2238,10 @@ pub fn run() {
             telegram_stats,
             telegram_set_bot_identity,
             telegram_set_commands,
+            telegram_managed_pair_start,
+            telegram_managed_pair_poll,
+            telegram_managed_pair_cancel,
+            telegram_managed_rotate,
             player_open,
             player_status,
             player_advance,
@@ -2801,5 +2940,42 @@ mod open_file_tests {
             !perms.iter().any(|p| p.contains("webview:allow-create")),
             "لا صلاحية إنشاء نوافذ: {perms:?}"
         );
+    }
+
+    #[test]
+    fn managed_state_clears_on_manual_token_change_and_rotate_secret_is_redacted() {
+        let current = settings::Settings {
+            telegram_managed: true,
+            telegram_managed_bot_id: "88001".into(),
+            telegram_token: "555:MANAGED".into(),
+            telegram_rotate_token: "rot_secret_value".into(),
+            ..Default::default()
+        };
+
+        let ipc_val = redact_settings_value(serde_json::to_value(&current).unwrap());
+        assert!(ipc_val["telegram_rotate_token"].is_null());
+
+        // Unrelated setting save preserves managed credentials
+        let mut kept = current.clone();
+        clear_managed_if_manual_token_changed(&current, &mut kept, false);
+        assert!(kept.telegram_managed);
+        assert_eq!(kept.telegram_managed_bot_id, "88001");
+        assert_eq!(kept.telegram_rotate_token, "rot_secret_value");
+
+        // Manual @BotFather token change clears all managed credentials
+        let mut manual = current.clone();
+        manual.telegram_token = "999:MANUAL_BOTFATHER".into();
+        clear_managed_if_manual_token_changed(&current, &mut manual, true);
+        assert!(!manual.telegram_managed);
+        assert!(manual.telegram_managed_bot_id.is_empty());
+        assert!(manual.telegram_rotate_token.is_empty());
+
+        // Clearing token to empty string also clears all managed credentials
+        let mut cleared = current.clone();
+        cleared.telegram_token.clear();
+        clear_managed_if_manual_token_changed(&current, &mut cleared, true);
+        assert!(!cleared.telegram_managed);
+        assert!(cleared.telegram_managed_bot_id.is_empty());
+        assert!(cleared.telegram_rotate_token.is_empty());
     }
 }

@@ -79,6 +79,8 @@ struct CliOpts {
     /// فرض ⇒ السلوك الحالي حرفياً. و`cpu` هو ما كان معطَّلاً: تعطيل CUDA
     /// وDirectML معاً لقياس مسار CPU على جهاز فيه كرت (صفّ المصفوفة 2.2).
     provider: Option<ProviderFlag>,
+    telegram_pair: bool,
+    telegram_rotate: bool,
 }
 
 /// نصّ شاشة المساعدة — **دالة** لا `println!` مباشر، كي يقيسها اختبار
@@ -105,6 +107,8 @@ fn help_text() -> String {
   --provider P       فرض سلسلة المزوّد: cuda (‏CUDA ثم DirectML ثم CPU) · dml (‏DirectML ثم CPU)
                      · cpu (‏CPU وحده — لا تُجرَّب CUDA ولا DirectML؛ لقياس مسار المعالج على جهاز فيه كرت)
                      غياب العَلَم = السلوك الافتراضي (‏--cuda وحده يقرّر)، و`--provider` يسبقه إن اجتمعا
+  --telegram-pair    إنشاء وربط بوت تيليجرام مُدار تلقائياً عبر رمز QR
+  --telegram-rotate  تدوير توكن بوت تيليجرام المُدار فوراً
   -h, --help         هذه الشاشة
   -V, --version      رقم الإصدار
 
@@ -135,6 +139,8 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
         update_ytdlp: false,
         cuda: false,
         provider: None,
+        telegram_pair: false,
+        telegram_rotate: false,
     };
 
     let mut i = 0usize;
@@ -162,6 +168,8 @@ fn parse_args(args: &[String]) -> Result<CliOpts, String> {
                 o.url = Some(args.get(i).ok_or("-u يحتاج رابطاً")?.clone());
             }
             "--update-ytdlp" => o.update_ytdlp = true,
+            "--telegram-pair" => o.telegram_pair = true,
+            "--telegram-rotate" => o.telegram_rotate = true,
             "--cuda" => o.cuda = true,
             "--provider" => {
                 i += 1;
@@ -378,6 +386,98 @@ fn run_files(o: &CliOpts) -> i32 {
     code
 }
 
+fn run_telegram_pair() -> i32 {
+    let broker = crate::tg_managed::broker_url();
+    let started = match crate::tg_managed::start_managed_pairing(&broker) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("✗ {e}");
+            return 1;
+        }
+    };
+    if let Ok(qr) = crate::tg_managed::render_qr_terminal(&started.qr_url) {
+        println!("\n{qr}");
+    }
+    println!("امسح رمز QR أو افتح الرابط التالي في تيليجرام لإنشاء البوت وربطه تلقائياً:");
+    println!("  {}", started.qr_url);
+    println!(
+        "بانتظار إتمام الربط (المهلة {} ثانية)...",
+        started.expires_in
+    );
+
+    let deadline = Instant::now() + std::time::Duration::from_secs(started.expires_in + 15);
+    let mut step = 0usize;
+    let mut announced_pending = false;
+    while Instant::now() < deadline {
+        let wait_secs = match step {
+            0..=2 => 2,
+            3..=6 => 3,
+            _ => 5,
+        };
+        step += 1;
+        std::thread::sleep(std::time::Duration::from_secs(wait_secs));
+
+        match crate::tg_managed::poll_managed_pairing(&broker, &started.nonce, &started.secret) {
+            Ok(crate::tg_managed::PollOutcome::AwaitingStart) => {}
+            Ok(crate::tg_managed::PollOutcome::Pending) => {
+                if !announced_pending {
+                    announced_pending = true;
+                    println!("✓ تم فتح الرابط — اضغط زر إنشاء البوت داخل تيليجرام لإكمال الربط...");
+                }
+            }
+            Ok(crate::tg_managed::PollOutcome::Expired) => {
+                eprintln!("✗ انتهت صلاحية جلسة الربط. أعد تشغيل --telegram-pair للمحاولة مجدداً.");
+                return 1;
+            }
+            Ok(crate::tg_managed::PollOutcome::Delivered(payload)) => {
+                let app_data = crate::paths::data_dir();
+                match crate::tg_managed::save_paired_bot_and_ack(
+                    &app_data,
+                    &broker,
+                    &started.nonce,
+                    &started.secret,
+                    &payload,
+                ) {
+                    Ok(_) => {
+                        println!(
+                            "✓ تم الربط وحفظ الإعدادات بأمان (المالك: {} · البوت المُدار: {}).",
+                            payload.owner_user_id, payload.bot_user_id
+                        );
+                        return 0;
+                    }
+                    Err(e) => {
+                        eprintln!("✗ {e}");
+                        return 1;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("⚠ تعثّر الاستطلاع مؤقتاً: {e}");
+            }
+        }
+    }
+    eprintln!("✗ انتهت مهلة انتظار الاقتران.");
+    1
+}
+
+fn run_telegram_rotate() -> i32 {
+    let broker = crate::tg_managed::broker_url();
+    let app_data = crate::paths::data_dir();
+    match crate::tg_managed::rotate_managed_bot_and_ack(&app_data, &broker) {
+        Ok(s) => {
+            println!(
+                "✓ تم تدوير توكن البوت المُدار وحفظه بأمان (معرّف البوت: {}).",
+                s.telegram_managed_bot_id
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("✗ {e}");
+            1
+        }
+    }
+}
+
 /// CLI entrypoint — returns process exit code.
 /// (Logging is initialized by lib::cli_entry before calling us.)
 pub fn entry(args: &[String]) -> i32 {
@@ -410,6 +510,12 @@ pub fn entry(args: &[String]) -> i32 {
         eprintln!();
         println!("{}", outcome.detail);
         return exit_code_for(&outcome);
+    }
+    if opts.telegram_pair {
+        return run_telegram_pair();
+    }
+    if opts.telegram_rotate {
+        return run_telegram_rotate();
     }
     if let Some(url) = &opts.url {
         let out_dir = opts.out_dir.clone().unwrap_or_else(|| ".".into());
@@ -718,5 +824,20 @@ mod tests {
         for name in ["CUDA", "DirectML", "CPU"] {
             assert!(help.contains(name), "الاسم {name} مذكور");
         }
+    }
+
+    #[test]
+    fn telegram_pair_and_rotate_flags_parse_and_appear_in_help() {
+        let p = parse_args(&args(&["--telegram-pair"])).expect("--telegram-pair");
+        assert!(p.telegram_pair);
+        assert!(!p.telegram_rotate);
+
+        let r = parse_args(&args(&["--telegram-rotate"])).expect("--telegram-rotate");
+        assert!(r.telegram_rotate);
+        assert!(!r.telegram_pair);
+
+        let help = help_text();
+        assert!(help.contains("--telegram-pair"));
+        assert!(help.contains("--telegram-rotate"));
     }
 }

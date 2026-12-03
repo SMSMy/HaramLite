@@ -28,6 +28,7 @@ fn make_cmd<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
 
 const RELEASE_API: &str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest";
 const ASSET_NAME: &str = "yt-dlp.exe";
+const RELEASE_ASSET_ZIP: &str = "yt-dlp_win.zip";
 const USER_AGENT: &str = concat!("HaramLite/", env!("CARGO_PKG_VERSION"));
 const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 
@@ -596,8 +597,31 @@ pub(crate) fn ytdlp_test_override() -> &'static Mutex<Option<PathBuf>> {
     &OVERRIDE
 }
 
-/// Resolve bundled/local yt-dlp.exe. Order mirrors ffmpeg resolver plus the
-/// per-user tools dir used by updates.
+pub(crate) fn tools_ytdlp_dir() -> PathBuf {
+    crate::paths::data_dir().join("tools").join("yt-dlp")
+}
+
+pub(crate) fn is_safe_version_dir_name(name: &str) -> bool {
+    let s = name.trim();
+    !s.is_empty()
+        && s != "."
+        && s != ".."
+        && !s.contains("..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
+pub(crate) fn resolve_active_onedir(tools_dir: &Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(tools_dir.join("current.txt")).ok()?;
+    let dir_name = raw.trim();
+    if !is_safe_version_dir_name(dir_name) {
+        return None;
+    }
+    let candidate = tools_dir.join(dir_name).join(ASSET_NAME);
+    candidate.is_file().then_some(candidate)
+}
+
+/// Resolve bundled/local yt-dlp (`onedir` first, legacy `yt-dlp.exe` fallback).
 pub fn resolve_ytdlp() -> Option<PathBuf> {
     #[cfg(test)]
     if let Ok(g) = ytdlp_test_override().lock() {
@@ -608,28 +632,37 @@ pub fn resolve_ytdlp() -> Option<PathBuf> {
     let exe = ASSET_NAME;
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(dir) = std::env::var("HARAMLITE_TOOLS_DIR") {
-        candidates.push(PathBuf::from(&dir).join(exe));
-        candidates.push(PathBuf::from(dir).join("tools").join("yt-dlp").join(exe));
+        let d = PathBuf::from(&dir);
+        candidates.push(d.join("yt-dlp").join(exe));
+        candidates.push(d.join(exe));
+        if let Some(active) = resolve_active_onedir(&d.join("tools").join("yt-dlp")) {
+            candidates.push(active);
+        }
+        candidates.push(d.join("tools").join("yt-dlp").join(exe));
     }
-    if let Ok(base) = std::env::var("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(base)
-                .join("com.harammute.haramlite")
-                .join("tools")
-                .join("yt-dlp")
-                .join(exe),
-        );
+    let user_tools = tools_ytdlp_dir();
+    if let Some(active) = resolve_active_onedir(&user_tools) {
+        candidates.push(active);
     }
+    candidates.push(user_tools.join("yt-dlp").join(exe));
+    candidates.push(user_tools.join(exe));
     if let Ok(cur) = std::env::current_exe() {
         if let Some(parent) = cur.parent() {
+            candidates.push(parent.join("bin").join("yt-dlp").join(exe));
             candidates.push(parent.join("bin").join(exe));
-            for ancestor in parent.ancestors().skip(1) {
+            for ancestor in parent.ancestors().skip(1).take(4) {
+                candidates.push(ancestor.join("bin").join("yt-dlp").join(exe));
                 candidates.push(ancestor.join("bin").join(exe));
+                if ancestor.join(".git").exists() {
+                    break;
+                }
             }
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("../bin/yt-dlp").join(exe));
         candidates.push(cwd.join("../bin").join(exe));
+        candidates.push(cwd.join("bin/yt-dlp").join(exe));
         candidates.push(cwd.join("bin").join(exe));
     }
     candidates.into_iter().find(|c| c.is_file())
@@ -643,13 +676,7 @@ fn state_path() -> PathBuf {
             return PathBuf::from(dir).join("update_state.json");
         }
     }
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    base.join("com.harammute.haramlite")
-        .join("tools")
-        .join("yt-dlp")
-        .join("update_state.json")
+    tools_ytdlp_dir().join("update_state.json")
 }
 
 /// Last `n` captured stdout lines, oldest first — attached to download
@@ -843,8 +870,8 @@ fn drain_stderr<R: std::io::Read>(
 /// **والاستثناء الوحيد: الإلغاء** — وموضعه صار **قبل** هذه الدالة لا داخلها:
 /// يُفحَص `cancel` في رأس مسار ما بعد موت العمليّة، فإن كان المستخدم قد ألغى
 /// عاد الخطأ قبل أن تُستشار الخانة (قرار المستخدم لا يُنقَض بنجاح).
-fn usable_slot(out_dir: &Path, video_id: &str) -> Option<PathBuf> {
-    find_slots(out_dir, video_id)
+fn usable_slot_for(out_dir: &Path, video_id: &str, audio_only: bool) -> Option<PathBuf> {
+    find_slots_for(out_dir, video_id, audio_only)
         .into_iter()
         .find(|p| slot_usable(p))
 }
@@ -1012,7 +1039,7 @@ pub fn is_check_due(force: bool) -> bool {
 
 struct Release {
     tag: String,
-    exe_url: String,
+    zip_url: String,
     sums_url: String,
 }
 
@@ -1042,8 +1069,8 @@ fn fetch_release() -> Result<Release, YtError> {
 
     Ok(Release {
         sums_url: format!("https://github.com/yt-dlp/yt-dlp/releases/download/{tag}/SHA2-256SUMS"),
-        exe_url: pick(ASSET_NAME)
-            .ok_or_else(|| YtError::Net("أصل yt-dlp.exe مفقود من الإصدار".into()))?,
+        zip_url: pick(RELEASE_ASSET_ZIP)
+            .ok_or_else(|| YtError::Net("أصل yt-dlp_win.zip مفقود من الإصدار".into()))?,
         tag,
     })
 }
@@ -1227,6 +1254,130 @@ impl UpdateOutcome {
     }
 }
 
+pub(crate) fn extract_and_stage_ytdlp_zip(
+    zip_path: &Path,
+    staging_dir: &Path,
+) -> Result<PathBuf, String> {
+    let _ = std::fs::remove_dir_all(staging_dir);
+    crate::zip_extract::extract_zip_safely(zip_path, staging_dir)?;
+    let direct_exe = staging_dir.join(ASSET_NAME);
+    if direct_exe.is_file() {
+        return Ok(direct_exe);
+    }
+    // Some zip packagers wrap contents inside one top-level folder (`yt-dlp/...`).
+    let entries: Vec<PathBuf> = std::fs::read_dir(staging_dir)
+        .map_err(|e| format!("تعذّر قراءة مجلد التجهيز: {e}"))?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    if entries.len() == 1 && entries[0].is_dir() && entries[0].join(ASSET_NAME).is_file() {
+        let nested = &entries[0];
+        let children: Vec<PathBuf> = std::fs::read_dir(nested)
+            .map_err(|e| format!("تعذّر قراءة المجلد الفرعي: {e}"))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        for child in children {
+            if let Some(name) = child.file_name() {
+                std::fs::rename(&child, staging_dir.join(name))
+                    .map_err(|e| format!("تعذّر تسطيح مجلد التجهيز: {e}"))?;
+            }
+        }
+        let _ = std::fs::remove_dir(nested);
+    }
+    if direct_exe.is_file() {
+        Ok(direct_exe)
+    } else {
+        Err("yt-dlp.exe مفقود داخل أرشيف التحديث".into())
+    }
+}
+
+struct DirScratchGuard(PathBuf);
+
+impl DirScratchGuard {
+    fn arm(&mut self) -> &Path {
+        &self.0
+    }
+    fn disarm(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for DirScratchGuard {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+pub(crate) fn install_staged_onedir(
+    tools_dir: &Path,
+    staging_dir: &Path,
+    version_tag: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(tools_dir)
+        .map_err(|e| format!("تعذّر إنشاء مجلد الأدوات {}: {e}", tools_dir.display()))?;
+    let safe_tag: String = version_tag
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base_name = if is_safe_version_dir_name(&safe_tag) {
+        format!("v-{safe_tag}")
+    } else {
+        "v-latest".to_string()
+    };
+    let mut final_name = base_name.clone();
+    let mut final_dir = tools_dir.join(&final_name);
+    if final_dir.exists() {
+        for i in 1..=32u32 {
+            let cand_name = format!("{base_name}-{i}");
+            let cand_dir = tools_dir.join(&cand_name);
+            if !cand_dir.exists() {
+                final_name = cand_name;
+                final_dir = cand_dir;
+                break;
+            }
+        }
+    }
+
+    std::fs::rename(staging_dir, &final_dir)
+        .map_err(|e| format!("فشل تبديل مجلد النسخة الجديدة: {e}"))?;
+
+    let prev_name = std::fs::read_to_string(tools_dir.join("current.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| is_safe_version_dir_name(s) && s != &final_name);
+
+    crate::atomic::write_atomic_str(&tools_dir.join("current.txt"), &final_name, "txt")
+        .map_err(|e| format!("فشل تحديث مؤشر النسخة النشطة: {e}"))?;
+    if let Some(ref prev) = prev_name {
+        let _ = crate::atomic::write_atomic_str(&tools_dir.join("previous.txt"), prev, "txt");
+    }
+
+    // Best-effort cleanup of stale older `v-*` directories (never fail on Defender lock).
+    if let Ok(rd) = std::fs::read_dir(tools_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with("v-") && name != final_name && prev_name.as_deref() != Some(name) {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    Ok(final_dir.join(ASSET_NAME))
+}
+
 /// Ensure the local yt-dlp is current (24h cadence). Never fatal:
 /// the bundled fallback keeps working regardless. Returns `UpdateOutcome`
 /// (the raw `detail` is unchanged; `code` is what callers must branch on).
@@ -1274,7 +1425,7 @@ pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
         tracing::info!(target: "ytdlp", "no local yt-dlp — bootstrapping {}", release.tag);
     }
 
-    // official checksum for the exe asset
+    // official checksum for yt-dlp_win.zip asset
     let sums = match fetch_text(&release.sums_url) {
         Ok(s) => s,
         Err(e) => {
@@ -1285,89 +1436,78 @@ pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
             )
         }
     };
-    let expected = match parse_sums_for(&sums, ASSET_NAME) {
+    let expected = match parse_sums_for(&sums, RELEASE_ASSET_ZIP) {
         Some(d) => d,
         None => {
-            return UpdateOutcome::new(false, U_SUMS_NO_ASSET, "SHA2-256SUMS لا يحتوي yt-dlp.exe")
+            return UpdateOutcome::new(
+                false,
+                U_SUMS_NO_ASSET,
+                "SHA2-256SUMS لا يحتوي yt-dlp_win.zip",
+            )
         }
     };
 
-    // target path = per-user tools dir (writable even for installed builds)
-    let target = std::env::var("LOCALAPPDATA")
-        .map(|b| {
-            PathBuf::from(b)
-                .join("com.harammute.haramlite")
-                .join("tools")
-                .join("yt-dlp")
-                .join(ASSET_NAME)
-        })
-        .unwrap_or_else(|_| PathBuf::from("tools").join("yt-dlp").join(ASSET_NAME));
-    if let Some(parent) = target.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let tools_dir = tools_ytdlp_dir();
+    let _ = std::fs::create_dir_all(&tools_dir);
 
-    let new_path = target.with_extension("new");
-    let dl_progress = |p: f32| progress(p * 0.9); // reserve 10% for verify/swap
-    if let Err(e) = download_verified(&release.exe_url, &new_path, &expected, &dl_progress) {
+    let verified_zip = tools_dir.join(format!("yt-dlp_win.zip.{}.verified", std::process::id()));
+    let _zip_guard = crate::scratch::ScratchGuard::new(&verified_zip);
+    let dl_progress = |p: f32| progress(p * 0.85);
+    if let Err(e) = download_verified(&release.zip_url, &verified_zip, &expected, &dl_progress) {
         let msg = format!("فشل تنزيل التحديث (أبقينا النسخة العاملة): {e}");
         tracing::warn!(target: "ytdlp", "{msg}");
         return UpdateOutcome::new(false, U_DOWNLOAD_FAILED, msg);
     }
 
-    // backup → swap → sanity probe → rollback on failure
-    let active = resolve_ytdlp();
-    let backup = target.with_extension("exe.previous");
-    if let Some(active_path) = &active {
-        let _ = std::fs::copy(active_path, &backup);
-    }
+    let mut staging_guard =
+        DirScratchGuard(tools_dir.join(format!("staging-{}", std::process::id())));
+    let staged_exe = match extract_and_stage_ytdlp_zip(&verified_zip, staging_guard.arm()) {
+        Ok(exe) => exe,
+        Err(e) => {
+            let msg = format!("فشل فكّ أرشيف التحديث: {e}");
+            tracing::warn!(target: "ytdlp", "{msg}");
+            return UpdateOutcome::new(false, U_SWAP_FAILED, msg);
+        }
+    };
 
-    if let Err(e) = std::fs::rename(&new_path, &target) {
-        let msg = format!("فشل تبديل الملف الجديد: {e}");
-        tracing::warn!(target: "ytdlp", "{msg}");
-        return UpdateOutcome::new(false, U_SWAP_FAILED, msg);
-    }
-    // أ4: فحصُ السلامة بعد التثبيت بمهلة أيضاً — ثنائيٌّ جديدٌ معلّق لا يُمسك
-    // الخيطَ إلى الأبد بل يُقتل ويُعاد خطأ المهلة ⇒ مسار الاسترجاع القائم يشتغل.
+    // أ4 + البند 12.2: فحص سلامة --version داخل مجلد التجهيز قبل تحديث current.txt
+    // حتى لا نلمس النسخة العاملة أو نصطدم بقفل Defender على _internal/.
     let probe = crate::proc::run_cancellable_with_cap_timeout(
-        &target,
+        &staged_exe,
         &[],
         &["--version"],
         None,
         64 * 1024,
         VERSION_TIMEOUT,
     );
-    match probe {
-        Ok(o) if o.status.success() => {
-            let ver = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if ver != release.tag {
-                tracing::warn!(target: "ytdlp", "post-install version mismatch: {ver} != {}", release.tag);
-            }
-            if let Some(_ap) = &active {
-                let _ = std::fs::remove_file(&backup);
-            }
-            write_state(&UpdateState {
-                checked_at: now_secs(),
-                version: ver.clone(),
-            })
-            .ok();
-            progress(1.0);
-            UpdateOutcome::new(true, U_UPDATED, format!("تم تحديث yt-dlp إلى {ver}"))
-        }
+    let ver = match probe {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         other => {
-            // rollback
-            if let Some(ap) = &active {
-                if ap.exists() && backup.exists() {
-                    let _ = std::fs::copy(&backup, ap);
-                }
-            }
             let reason = other
                 .map(|o| format!("status={}", o.status))
                 .unwrap_or_else(|e| e.to_string());
-            let msg = format!("فشل فحص النسخة الجديدة ({reason}) — استرجعنا السابقة");
+            let msg = format!("فشل فحص النسخة الجديدة ({reason}) — أبقينا السابقة");
             tracing::warn!(target: "ytdlp", "{msg}");
-            UpdateOutcome::new(false, U_PROBE_ROLLBACK, msg)
+            return UpdateOutcome::new(false, U_PROBE_ROLLBACK, msg);
         }
+    };
+    if ver != release.tag {
+        tracing::warn!(target: "ytdlp", "post-install version mismatch: {ver} != {}", release.tag);
     }
+
+    if let Err(msg) = install_staged_onedir(&tools_dir, staging_guard.arm(), &release.tag) {
+        tracing::warn!(target: "ytdlp", "{msg}");
+        return UpdateOutcome::new(false, U_SWAP_FAILED, msg);
+    }
+    staging_guard.disarm();
+
+    write_state(&UpdateState {
+        checked_at: now_secs(),
+        version: ver.clone(),
+    })
+    .ok();
+    progress(1.0);
+    UpdateOutcome::new(true, U_UPDATED, format!("تم تحديث yt-dlp إلى {ver}"))
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -1500,7 +1640,7 @@ pub fn playlist_listing(
     let token = crate::proc::CancelToken::from_flag(cancel.clone());
     let out = crate::proc::run_cancellable_with_cap(
         &exe,
-        &[("PYTHONIOENCODING", "utf-8")],
+        &[("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8")],
         &[
             "--flat-playlist",
             "--print",
@@ -1564,105 +1704,164 @@ pub(crate) fn stall_test_override() -> &'static Mutex<Option<u64>> {
     &OVERRIDE
 }
 
-/// Video metadata needed before any byte moves: a safe deterministic slot
-/// plus a pretty display name.
-struct VideoMeta {
-    id: String,
-    title: String,
+/// Video metadata needed to promote a downloaded slot to a clean user-facing filename.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VideoMeta {
+    pub(crate) id: String,
+    pub(crate) title: String,
 }
 
-/// سقف قراءة بيانات الفيديو الوصفية: الردّ **يُحلَّل كاملاً** بـ`serde_json`،
-/// وقِيس على هذه الآلة أن فيديو واحداً (‏4K بعشرات الترجمات) أعاد
-/// **٦٦٣٬٤٩٥ بايتاً** ⇒ فالسقف الافتراضي لذيل الأدوات (٢٥٦KB) كان سيقصّ أوّله
-/// فيصير غير مقروء. والحدّ هنا **معلن وواسع** (٢٤ ضعف المقيس) لا بلا حدّ.
+const META_PRINT_PREFIX: &str = "HARAMLITE_META:";
+const META_PRINT_TEMPLATE: &str = "before_dl:HARAMLITE_META:%(.{id,title})j";
+const OFFICIAL_YOUTUBE_ID_HOSTS: &[&str] = &[
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+];
+
+/// سقف قراءة بيانات الفيديو الوصفية لقوائم التشغيل (`playlist_listing`).
 const META_CAP: usize = 16 * 1024 * 1024;
 
-/// One metadata-only call. Cheap (~1s) and it decides everything downstream:
-/// without a trustworthy id there is no safe slot, so fail here loudly
-/// instead of downloading blindly into a name we cannot re-identify.
-///
-/// **وقابليتها للقتل (م٣/إصلاح٢)**: كانت `.output()` — حجبٌ أعمى **بلا مقبض
-/// وبلا رمز إلغاء**، وهي **أوّل عملية في مهمّة الرابط**: إلغاءٌ يقع فيها لم يكن
-/// يوقف شيئاً حتى تنتهي (‏`--socket-timeout 20` لكل عملية شبكة، ومهلة النداء
-/// كاملاً قد تطول على شبكة متعثّرة). فصارت تمرّ بـ
-/// [`crate::proc::run_cancellable_with_cap`]: مقبض مسجَّل ⇒ `cancel_job` يقتلها
-/// مع شجرتها، وحلقة استطلاع تقرأ الرمز.
-fn fetch_meta(
-    exe: &Path,
-    url: &str,
-    cancel: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-    playlist_item: Option<u32>,
-) -> Result<VideoMeta, YtError> {
-    let token = crate::proc::CancelToken::from_flag(cancel.clone());
-    // أعلام المدخل نفسها هنا (نقية مشتركة): استطلاعُ رابط قائمة بلا
-    // `--playlist-items i` كان يعيد بيانات أول مدخل دوماً.
-    let item_flags = playlist_item_flags(playlist_item);
-    let mut args: Vec<String> = item_flags
-        .iter()
-        .map(|s| s.as_str())
-        .chain([
-            "--skip-download",
-            "--socket-timeout",
-            "20",
-            "--dump-single-json",
-        ])
-        .map(|s| s.to_string())
-        .collect();
-    args.push(url.to_string());
-    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let out = crate::proc::run_cancellable_with_cap(
-        exe,
-        // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
-        // console codepage (cp1256 on this machine) — keeps logs exact.
-        &[("PYTHONIOENCODING", "utf-8")],
-        &arg_refs,
-        Some(&token),
-        META_CAP,
-    )
-    .map_err(|e| {
-        // الإلغاء ليس فشل شبكة: نصّه العربي يصل كما هو (والمستدعي يختار نصّ
-        // «🛑 أُلغيت» بعلم الإلغاء لا بنصّ الخطأ) — وليس فشل **ملفات** أيضاً
-        // (كان `Io` فيُعرَض «ملفات: أُلغي التنزيل…»).
-        if e == crate::proc::CANCELLED {
-            YtError::Process(e)
-        } else {
-            YtError::Net(e)
-        }
-    })?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let lines: Vec<&str> = stderr.lines().collect();
-        let start = lines.len().saturating_sub(5);
-        return Err(YtError::Net(format!(
-            "تعذر قراءة بيانات الفيديو: {}",
-            lines[start..].join(" | ")
-        )));
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| YtError::Net(format!("بيانات غير مقروءة: {e}")))?;
-    let id = v
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if id.is_empty()
-        || !id
+fn is_valid_meta_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_youtube_video_id_11(id: &str) -> bool {
+    id.len() == 11 && is_valid_meta_id(id)
+}
+
+/// البند 12.1 (4): استخراج معرّف فيديو يوتيوب ذي 11 محرفاً عبر محلّل URL صارم لنطاقات
+/// يوتيوب الرسمية الخمسة فقط (`/watch?v=`, `/shorts/`, `/live/`, `/embed/`, `youtu.be/<id>`).
+pub(crate) fn extract_youtube_video_id(url: &str) -> Option<String> {
+    let u = url.trim();
+    let rest = strip_scheme(u, "https://").or_else(|| strip_scheme(u, "http://"))?;
+
+    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => return None,
+    };
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if hostport.starts_with('[') {
+        let close = hostport.find(']')?;
+        &hostport[1..close]
+    } else {
+        hostport.split(':').next().unwrap_or(hostport)
+    };
+    let host_lc = host.trim_end_matches('.').to_ascii_lowercase();
+    if !OFFICIAL_YOUTUBE_ID_HOSTS.iter().any(|&h| h == host_lc) {
+        return None;
+    }
+
+    let without_frag = path_and_query.split('#').next().unwrap_or(path_and_query);
+    let (path, query) = match without_frag.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (without_frag, None),
+    };
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+
+    if host_lc == "youtu.be" {
+        if segments.len() == 1 && is_youtube_video_id_11(segments[0]) {
+            return Some(segments[0].to_string());
+        }
+        return None;
+    }
+
+    if path == "/watch" {
+        if let Some(q) = query {
+            for pair in q.split('&') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if k == "v" && is_youtube_video_id_11(v) {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+        return None;
+    }
+
+    if segments.len() == 2
+        && matches!(segments[0], "shorts" | "live" | "embed")
+        && is_youtube_video_id_11(segments[1])
     {
-        return Err(YtError::Net("تعذر تحديد معرف الفيديو".into()));
+        return Some(segments[1].to_string());
+    }
+
+    None
+}
+
+pub(crate) fn is_live_filter_rejection_line(line: &str) -> bool {
+    let lc = line.to_ascii_lowercase();
+    lc.contains("does not pass filter") && lc.contains("is_live")
+}
+
+/// البند 12.1 (1): تحليل سطر `HARAMLITE_META:<json>` المفرد المطبوع عبر
+/// `--print before_dl:HARAMLITE_META:%(.{id,title})j`.
+pub(crate) fn parse_haramlite_meta_line(line: &str) -> Option<VideoMeta> {
+    let raw = line.trim().strip_prefix(META_PRINT_PREFIX)?;
+    let v: serde_json::Value = serde_json::from_str(raw.trim()).ok()?;
+    let id = v.get("id").and_then(|s| s.as_str())?.trim().to_string();
+    if !is_valid_meta_id(&id) {
+        return None;
     }
     let title = v
         .get("title")
-        .and_then(|v| v.as_str())
+        .and_then(|s| s.as_str())
         .unwrap_or("")
         .trim()
         .to_string();
-    Ok(VideoMeta {
+    Some(VideoMeta {
         title: if title.is_empty() { id.clone() } else { title },
         id,
     })
+}
+
+/// البند 12.1 (5): مجلد كاش yt-dlp يقرأ من `paths::data_dir()` دوماً (يدعم المحمول و`HARAMLITE_DATA_DIR`).
+pub(crate) fn ytdlp_cache_dir() -> PathBuf {
+    crate::paths::data_dir().join("ytdlp-cache")
+}
+
+/// بناء وسائط أمر التنزيل الواحد (Single-Spawn) في دالة نقية قابلة للاختبار المباشر.
+pub(crate) fn build_download_args(
+    url: &str,
+    tmpl: &Path,
+    audio_only: bool,
+    playlist_item: Option<u32>,
+    cache_dir: &Path,
+) -> Vec<String> {
+    let mut a: Vec<String> = vec![
+        "--newline".into(),
+        "--no-quiet".into(),
+        "--no-simulate".into(),
+        "--match-filter".into(),
+        "!is_live".into(),
+        "--cache-dir".into(),
+        cache_dir.to_string_lossy().into_owned(),
+    ];
+    a.extend(playlist_item_flags(playlist_item));
+    a.extend(["-f".to_string(), format_selector(audio_only).to_string()]);
+    if !audio_only {
+        a.push("--merge-output-format".to_string());
+        a.push("mp4".to_string());
+    }
+    a.extend([
+        "--socket-timeout".to_string(),
+        "20".to_string(),
+        "-o".to_string(),
+        tmpl.to_string_lossy().into_owned(),
+        "--print".to_string(),
+        META_PRINT_TEMPLATE.to_string(),
+        // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
+        // the failure tail, never trusted for identification).
+        "--print".to_string(),
+        "after_move:HARAMLITE_OUT:%(filepath)s".to_string(),
+        url.to_string(),
+    ]);
+    a
 }
 
 /// Our own filename sanitizer, applied ONCE to a name WE then write via
@@ -1696,20 +1895,35 @@ pub fn sanitize_title(title: &str, fallback_id: &str) -> String {
     }
 }
 
-/// Unique-per-attempt slot stem. The id part keeps every attempt of one video
-/// findable; the suffix keeps concurrent attempts from sharing one file
-/// (same URL from bridge + GUI at once degrades to redundant work, never to
-/// a corrupted shared file or an overwrite of user data).
-fn slot_stem(video_id: &str) -> String {
-    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    format!("hl_{video_id}_{}_{n}", std::process::id())
+fn slot_prefix(video_id: &str, audio_only: bool) -> String {
+    if audio_only {
+        format!("hl_a_{video_id}_")
+    } else {
+        format!("hl_{video_id}_")
+    }
 }
 
-/// Our slot files for this video (any attempt suffix), newest first.
-/// Skips transient junk (`.part`/`.ytdl`/`.tmp`) — those are never complete.
-fn find_slots(out_dir: &Path, video_id: &str) -> Vec<PathBuf> {
-    let prefix = format!("hl_{video_id}_");
+fn slot_stem_for(video_id: &str, audio_only: bool) -> String {
+    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tag = if audio_only { "hl_a" } else { "hl" };
+    format!("{tag}_{video_id}_{}_{n}", std::process::id())
+}
+
+fn run_slot_key() -> String {
+    static RUN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = RUN_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    format!("u_{}_{n}", std::process::id())
+}
+
+/// Unique-per-attempt slot stem (video path, used in unit tests).
+#[cfg(test)]
+fn slot_stem(video_id: &str) -> String {
+    slot_stem_for(video_id, false)
+}
+
+fn find_slots_for(out_dir: &Path, video_id: &str, audio_only: bool) -> Vec<PathBuf> {
+    let prefix = slot_prefix(video_id, audio_only);
     let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
     if let Ok(rd) = std::fs::read_dir(out_dir) {
         for e in rd.flatten() {
@@ -1730,6 +1944,13 @@ fn find_slots(out_dir: &Path, video_id: &str) -> Vec<PathBuf> {
     }
     found.sort_by_key(|b| std::cmp::Reverse(b.0));
     found.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Our slot files for this video (any attempt suffix), newest first.
+/// Skips transient junk (`.part`/`.ytdl`/`.tmp`) — those are never complete.
+#[cfg_attr(not(test), allow(dead_code))]
+fn find_slots(out_dir: &Path, video_id: &str) -> Vec<PathBuf> {
+    find_slots_for(out_dir, video_id, false)
 }
 
 /// A pre-existing slot file is only reusable when it is a REAL complete
@@ -1954,9 +2175,9 @@ fn ebml_vint(buf: &[u8], pos: &mut usize, keep_marker: bool) -> Option<(u64, boo
 }
 
 /// Delete our stale slot files and transient junk (crash leftovers).
-/// Only `hl_<id>_*` matches — user files are never touched.
-fn clear_slots(out_dir: &Path, video_id: &str) {
-    let prefix = format!("hl_{video_id}_");
+/// Only `hl_<id>_*` (or `hl_a_<id>_*` for audio) matches — user files are never touched.
+fn clear_slots_for(out_dir: &Path, video_id: &str, audio_only: bool) {
+    let prefix = slot_prefix(video_id, audio_only);
     if let Ok(rd) = std::fs::read_dir(out_dir) {
         for e in rd.flatten() {
             let p = e.path();
@@ -1968,27 +2189,71 @@ fn clear_slots(out_dir: &Path, video_id: &str) {
     }
 }
 
-/// Promote a slot file to its pretty user-facing name (computed by OUR
-/// sanitizer, so the rename target is exactly what lands on disk).
-/// Collisions resolve with the unique id suffix — never overwrite user data.
-/// A redundant twin (same video downloaded twice concurrently) is dropped in
-/// favor of the existing file.
+#[cfg_attr(not(test), allow(dead_code))]
+fn clear_slots(out_dir: &Path, video_id: &str) {
+    clear_slots_for(out_dir, video_id, false);
+}
+
+fn try_move_no_clobber(src: &Path, dest: &Path) -> Result<bool, std::io::Error> {
+    match std::fs::hard_link(src, dest) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(src);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || dest.is_file() => Ok(false),
+        Err(e) => {
+            // ExFAT/FAT32 or cross-fs fallback: refuse clobbering existing files.
+            if dest.is_file() {
+                return Ok(false);
+            }
+            match std::fs::rename(src, dest) {
+                Ok(()) => Ok(true),
+                Err(_) if dest.is_file() => Ok(false),
+                Err(_) => Err(e),
+            }
+        }
+    }
+}
+
+/// Promote a slot file to its pretty user-facing name atomically without overwriting
+/// unrelated user files, dropping redundant twins when an identical usable file exists.
 fn promote_slot(slot: &Path, out_dir: &Path, meta: &VideoMeta) -> Result<PathBuf, YtError> {
     let ext = slot.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
     let stem = sanitize_title(&meta.title, &meta.id);
-    let mut dest = out_dir.join(format!("{stem}.{ext}"));
-    if dest != slot && dest.is_file() {
-        dest = out_dir.join(format!("{stem} [{}].{ext}", meta.id));
+    let primary = out_dir.join(format!("{stem}.{ext}"));
+    if primary == slot {
+        return Ok(primary);
     }
-    if dest == slot {
-        return Ok(dest);
+    if try_move_no_clobber(slot, &primary).unwrap_or(false) {
+        return Ok(primary);
     }
-    if dest.is_file() {
+    if primary.is_file() && slot_usable(&primary) {
         let _ = std::fs::remove_file(slot);
-        return Ok(dest);
+        return Ok(primary);
     }
-    std::fs::rename(slot, &dest).map_err(|e| YtError::Io(format!("تعذر التسمية النهائية: {e}")))?;
-    Ok(dest)
+
+    let id_dest = out_dir.join(format!("{stem} [{}].{ext}", meta.id));
+    if id_dest == slot {
+        return Ok(id_dest);
+    }
+    if try_move_no_clobber(slot, &id_dest).unwrap_or(false) {
+        return Ok(id_dest);
+    }
+    if id_dest.is_file() && slot_usable(&id_dest) {
+        let _ = std::fs::remove_file(slot);
+        return Ok(id_dest);
+    }
+
+    for n in 1..=16u32 {
+        let cand = out_dir.join(format!("{stem} [{}-{n}].{ext}", meta.id));
+        if try_move_no_clobber(slot, &cand).unwrap_or(false) {
+            return Ok(cand);
+        }
+    }
+    Err(YtError::Io(format!(
+        "تعذر التسمية النهائية في {}",
+        primary.display()
+    )))
 }
 
 fn download_media_inner(
@@ -2051,21 +2316,26 @@ fn download_media_inner(
     };
     tracing::info!(target: "ytdlp", "download start: {}", url);
 
-    // 1) metadata first: no id → no safe slot → fail loudly before downloading.
-    let meta = fetch_meta(&exe, url, cancel, playlist_item)?;
+    // البند 12.1 (4): استخراج معرّف يوتيوب من نطاق رسمي عند غياب رقم عنصر قائمة،
+    // لفحص الخانات الجاهزة بنفس نوع الطلب (صوت فقط مقابل فيديو كامل) قبل أي تشغيل.
+    let known_yt_id = if playlist_item.is_none() {
+        extract_youtube_video_id(url)
+    } else {
+        None
+    };
 
-    // 2) fast paths with zero network beyond metadata: a usable slot from an
-    // earlier run, or a legacy title-named file from the pre-slot era.
-    if let Some(slot) = find_slots(out_dir, &meta.id)
-        .into_iter()
-        .find(|p| slot_usable(p))
-    {
-        return promote_slot(&slot, out_dir, &meta);
+    if let Some(ref yt_id) = known_yt_id {
+        if let Some(slot) = usable_slot_for(out_dir, yt_id, audio_only) {
+            let meta = VideoMeta {
+                id: yt_id.clone(),
+                title: yt_id.clone(),
+            };
+            return promote_slot(&slot, out_dir, &meta);
+        }
     }
-    let legacy = out_dir.join(format!("{}.mp4", sanitize_title(&meta.title, &meta.id)));
-    if legacy.is_file() && slot_usable(&legacy) {
-        return Ok(legacy);
-    }
+
+    let slot_key = known_yt_id.clone().unwrap_or_else(run_slot_key);
+    let cache_dir = ytdlp_cache_dir();
 
     // ── **إعادة محاولة واحدة على فشل عابر — مقيسة لا مُفترَضة** ──────────────
     //
@@ -2080,56 +2350,22 @@ fn download_media_inner(
     // **وحدودها المعلنة**: محاولة **واحدة** إضافية لا حلقة (`DOWNLOAD_ATTEMPTS`)،
     // ولا إعادة على فشل دائم ([`is_transient_failure`])، و**لا إعادة إن كانت
     // الخانة تحمل ملفاً صالحاً** (فهو النجاح بنفس دليله)، والإعادة **تُسجَّل**،
-    // والخانة تُكنَس قبلها (‏`clear_slots` في رأس الحلقة)، والإلغاء يبقى نافذاً.
+    // والخانة تُكنَس قبلها (`clear_slots_for` في رأس الحلقة)، والإلغاء يبقى نافذاً.
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
-        // 3) fresh unique slot; stale crash leftovers of ours go first.
-        clear_slots(out_dir, &meta.id);
-        let stem = slot_stem(&meta.id);
+        // fresh unique slot; stale crash leftovers of ours go first.
+        clear_slots_for(out_dir, &slot_key, audio_only);
+        let stem = slot_stem_for(&slot_key, audio_only);
         let tmpl = out_dir.join(format!("{stem}.%(ext)s"));
         let mut cmd = make_cmd(&exe);
-        // NOTE: no `--windows-filenames` and no title in `-o` anymore — the slot
-        // is id-safe by construction, so yt-dlp's sanitizer has nothing to mangle.
-        let args: Vec<String> = {
-            let mut a: Vec<String> = vec![
-                "--newline".into(),
-                // **`--no-quiet` ليس تزييناً — وهو عطل مقيس (م٣/إصلاح٢)**:
-                // `--print` في yt-dlp **يعني `--quiet`**، فكان stdout فارغاً تماماً
-                // طوال التنزيل. قِيس على هذه الآلة بنفس الأمر ونفس الرابط ونفس المدة
-                // (٤٥ ث): **٠ سطراً** بالأمر الإنتاجي مقابل **٢٥٨ سطراً** بـ`--no-quiet`،
-                // ومنها ١٩٨ سطر `[download]  x%` في ٤٠ ث. وأثره ثلاثة:
-                //   (أ) رسالة الحالة تبقى «📥 جارٍ التنزيل… 0%» **طوال التنزيل** (وهو
-                //       بعينه ما رصده المدقّق)، والواجهة لا يصلها `dl-progress`؛
-                //   (ب) فرع الإلغاء داخل قراءة التقدّم (`if !progress(p)`) لا يُنفَّذ أبداً؛
-                //   (ج) حارس الجمود يقيس «آخر مخرج» ⇒ لا يرى مخرجاً **إطلاقاً** فيقتل
-                //       تنزيلاً سليماً بعد `STALL_SECS` (١٥ دقيقة) كجمود كاذب —
-                //       وذيل الفشل الذي من أجله أُضيف `--print` يصير فارغاً أيضاً.
-                "--no-quiet".into(),
-            ];
-            // أعلام المدخل — نقية مشتركة مع الاستطلاع (طلب المالك ٢٠٢٦-١١-٢٤/٩).
-            a.extend(playlist_item_flags(playlist_item));
-            a.extend([
-                "-f".to_string(),
-                format_selector(audio_only).to_string(),
-                "--merge-output-format".to_string(),
-                "mp4".to_string(),
-                "--socket-timeout".to_string(),
-                "20".to_string(),
-                "-o".to_string(),
-                tmpl.to_string_lossy().into_owned(),
-                // forensics only: what yt-dlp THINKS it wrote (unsanitized — feeds
-                // the failure tail, never trusted for identification).
-                "--print".to_string(),
-                "after_move:HARAMLITE_OUT:%(filepath)s".to_string(),
-                url.to_string(),
-            ]);
-            a
-        };
+        // Single-Spawn: metadata arrives via `--print before_dl:HARAMLITE_META:...`
+        // with `--no-simulate` and `--no-quiet` on the single download process.
+        let args = build_download_args(url, &tmpl, audio_only, playlist_item, &cache_dir);
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
         cmd.args(&arg_refs);
-        // Arabic titles: force yt-dlp's stdout to UTF-8 instead of the Windows
-        // console codepage (cp1256 on this machine) — keeps logs exact.
+        // Arabic titles & emojis: enable Python UTF-8 mode + stdio encoding on Windows pipes.
+        cmd.env("PYTHONUTF8", "1");
         cmd.env("PYTHONIOENCODING", "utf-8");
 
         let child = cmd
@@ -2292,6 +2528,22 @@ fn download_media_inner(
         let mut raw: Vec<u8> = Vec::with_capacity(256);
         // Retain a tail of stdout so failures carry evidence.
         let mut tail: VecDeque<String> = VecDeque::with_capacity(41);
+        let mut captured_meta: Option<VideoMeta> = None;
+        let mut live_filtered = false;
+        let resolve_final_meta = |captured: &Option<VideoMeta>| -> VideoMeta {
+            captured
+                .clone()
+                .or_else(|| {
+                    known_yt_id.as_ref().map(|id| VideoMeta {
+                        id: id.clone(),
+                        title: id.clone(),
+                    })
+                })
+                .unwrap_or_else(|| VideoMeta {
+                    id: slot_key.clone(),
+                    title: slot_key.clone(),
+                })
+        };
         loop {
             raw.clear();
             match reader.read_until(b'\n', &mut raw) {
@@ -2306,12 +2558,12 @@ fn download_media_inner(
                     }
                     // **وقبل إعلان الفشل: الخانة تُستشار** — انكسار الأنبوب ليس
                     // حكماً على ما نُزِّل فعلاً. (والإلغاء وحده لا يُنقَض بنجاح.)
-                    if let Some(slot) = usable_slot(out_dir, &meta.id) {
+                    if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
                         tracing::warn!(
                             target: "ytdlp",
                             "انقطع أنبوب مخرجات yt-dlp ({url}) — لكن الخانة تحمل ملفاً صالحاً: يُسلَّم نجاحاً"
                         );
-                        return promote_slot(&slot, out_dir, &meta);
+                        return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
                     }
                     // القناة الثانية تُرفَق هنا أيضاً: انكسار أنبوب stdout ليس سبباً
                     // في ذاته، وسببُ yt-dlp يكون مكتوباً على stderr.
@@ -2323,6 +2575,14 @@ fn download_media_inner(
             }
             let line = String::from_utf8_lossy(&raw);
             let trimmed = line.trim();
+            if !live_filtered && is_live_filter_rejection_line(trimmed) {
+                live_filtered = true;
+            }
+            if captured_meta.is_none() {
+                if let Some(m) = parse_haramlite_meta_line(trimmed) {
+                    captured_meta = Some(m);
+                }
+            }
             tail.push_back(trimmed.to_string());
             while tail.len() > 40 {
                 tail.pop_front();
@@ -2338,9 +2598,7 @@ fn download_media_inner(
             if let Ok(mut t) = activity.lock() {
                 *t = std::time::Instant::now();
             }
-            // Identification no longer reads filenames from stdout AT ALL (the
-            // sanitization drift made every printed name untrustworthy) — only
-            // percentage progress is parsed here; the slot file below is proof.
+            // Identification relies on JSON HARAMLITE_META: + slot file (not raw paths).
             if let Some(rest) = line.strip_prefix("[download]") {
                 let pct_txt = rest
                     .split_whitespace()
@@ -2356,7 +2614,7 @@ fn download_media_inner(
                         // **ج3 (0.3.0)**: الإلغاءُ/الفشلُ لا يترك جزئيّ الخانة في
                         // مجلد النتائج — الكنس كان عند رأس كل محاولة لا على أبواب
                         // الخطأ، فالجزئيّ من **هذه** المحاولة كان يبقى.
-                        clear_slots(out_dir, &meta.id);
+                        clear_slots_for(out_dir, &slot_key, audio_only);
                         return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
                     }
                 }
@@ -2366,49 +2624,36 @@ fn download_media_inner(
         let status = child
             .lock()
             .map_err(|e| {
-                clear_slots(out_dir, &meta.id);
+                clear_slots_for(out_dir, &slot_key, audio_only);
                 YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
             })?
             .wait()
             .map_err(|e| {
-                clear_slots(out_dir, &meta.id);
+                clear_slots_for(out_dir, &slot_key, audio_only);
                 YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
             })?;
 
-        // ── **قاعدة الإلغاء: يُفحَص أولاً ولا يُفسَّر نجاحاً** ────────────────────
-        //
-        // **الثقب المقيس (حكم جاسوس مستقلّ)**: كان فحص الخانة ([`usable_slot`])
-        // يسبق `cancel.load` في فرع الخروج غير الصفري ⇒ سباقٌ **يُلغي الإلغاء**:
-        // حارس القتل يقتل شجرة yt-dlp عند إلغاء المستخدم، فيخرج الطفل بغير صفر،
-        // فإن كانت في الخانة بقيةٌ صالحة (من محاولة سابقة) عادت المهمّة **نجاحاً**
-        // — أي أن إلغاء المستخدم انقلب تسليماً.
-        //
-        // **والقاعدة الآن صريحة وواحدة**: بعد موت العمليّة، الإلغاء يُحكَم **قبل**
-        // استشارة الخانة وقبل أي إعادة — في كل الفروع (الجمود · انكسار الأنبوب ·
-        // الخروج بغير صفر · الخروج بصففر). فلا يُنقَض قرارُ المستخدم بنجاح، ولا
-        // يُعاد على فشلٍ وقع بعد إلغائه.
+        // **قاعدة الإلغاء: يُفحَص أولاً ولا يُفسَّر نجاحاً**
         if cancel.load(Ordering::SeqCst) {
             tracing::warn!(
                 target: "ytdlp",
                 "انتهت عمليّة yt-dlp ({status}) **بعد إلغاء المستخدم** ({url}) — لا يُسلَّم ما في الخانة ولا يُعاد"
             );
             // ج3: و«لا يُسلَّم» تشمل عدم بقاءه بقايا — تُكنَس الخانة.
-            clear_slots(out_dir, &meta.id);
+            clear_slots_for(out_dir, &slot_key, audio_only);
             return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
         }
         if stalled.load(Ordering::SeqCst) {
-            // **الخانة تُستشار قبل إعلان الجمود فشلاً** (ثقب مقيس حيّاً: ٩٠٠٫٣٥ ث
-            // ⇒ «توقف التنزيل» وفي الخانة ملفٌّ كامل صالح). وهي النجاح حين تصلح.
-            if let Some(slot) = usable_slot(out_dir, &meta.id) {
+            if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
                 tracing::warn!(
                     target: "ytdlp",
                     "توقف التنزيل لانقطاع التقدم ({url}) — لكن الخانة تحمل ملفاً صالحاً: يُسلَّم نجاحاً"
                 );
-                return promote_slot(&slot, out_dir, &meta);
+                return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "توقف التنزيل لانقطاع التقدم ({url}) — ذيل المخرجات:\n{tail_txt}");
-            clear_slots(out_dir, &meta.id);
+            clear_slots_for(out_dir, &slot_key, audio_only);
             return Err(YtError::Process(format!(
                 "توقف التنزيل: لا تقدم منذ {} دقيقة — قد يكون الاتصال متجمداً\n{}",
                 STALL_SECS / 60,
@@ -2416,23 +2661,13 @@ fn download_media_inner(
             )));
         }
         if !status.success() {
-            // **الخانة الصالحة = نجاح، وتُستشار قبل أي إعادة** — بنفس الدليل
-            // الذي يُحكم به بعد الخروج الناجح (أدناه). والثقب المقيس: مزيّف
-            // كتب خانةً يقرؤها ffprobe ثم خرج بـ1 ⇒ الإعادة **كنستها** وانتهت
-            // المهمّة بـ«نجح دون ملف ناتج صالح» (`نداءات: 2 · ملفات الخانة: []`)
-            // — أي أن إعادةً **أنفقت نتيجةً صالحة**.
-            if let Some(slot) = usable_slot(out_dir, &meta.id) {
+            if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
                 tracing::warn!(
                     target: "ytdlp",
                     "خرج yt-dlp بـ{status} لكن الخانة تحمل ملفاً صالحاً ({url}) — يُسلَّم بلا إعادة"
                 );
-                return promote_slot(&slot, out_dir, &meta);
+                return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
             }
-            // **الحكم من رسالة `ERROR:` وحدها** (لا الذيل المجموع ولا التحذيرات):
-            // قِيس أن `WARNING: … video unavailable` + `ERROR: … 403` كان يُصنَّف
-            // «دائماً» بالذيل المجموع فلا يُعاد على فشل **عابر**.
-            // **وشرط الإلغاء لم يُحذف بل تقدّم**: صار في رأس ما بعد الموت
-            // (`cancel.load` أعلاه) — فلا يُعاد على فشلٍ وقع بعد إلغاء المستخدم.
             let reason = stderr_tail.reason();
             if attempt < DOWNLOAD_ATTEMPTS && is_transient_failure(&reason) {
                 tracing::warn!(
@@ -2443,22 +2678,32 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "yt-dlp خرج بـ{status} لـ {url} — ذيل المخرجات:\n{tail_txt}");
-            clear_slots(out_dir, &meta.id);
+            clear_slots_for(out_dir, &slot_key, audio_only);
             return Err(YtError::Process(format!(
                 "yt-dlp خرج بـ{status}\n{}",
                 failure_tail(&tail, &mut stderr_tail, 12)
             )));
         }
 
-        // The slot file is the ONLY proof of success — no printed name, no
-        // merger line, no folder guessing. It must exist and be a real media
-        // file; anything else is a genuine failure with the tail attached.
-        if let Some(slot) = usable_slot(out_dir, &meta.id) {
-            return promote_slot(&slot, out_dir, &meta);
+        // The slot file is the ONLY proof of success — it must exist and be a real media file.
+        if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
+            return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
+        }
+        if live_filtered
+            || stderr_tail
+                .text(40)
+                .lines()
+                .any(is_live_filter_rejection_line)
+        {
+            tracing::info!(target: "ytdlp", "رُفض الرابط لأنه بث مباشر (!is_live): {url}");
+            clear_slots_for(out_dir, &slot_key, audio_only);
+            return Err(YtError::Rejected(
+                "البث المباشر غير مدعوم — يُرجى استخدام رابط فيديو مسجّل".into(),
+            ));
         }
         let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
         tracing::warn!(target: "ytdlp", "نجح yt-dlp دون ملف صالح في الخانة ({url}) — ذيل المخرجات:\n{tail_txt}");
-        clear_slots(out_dir, &meta.id);
+        clear_slots_for(out_dir, &slot_key, audio_only);
         return Err(YtError::Process(format!(
             "yt-dlp نجح دون ملف ناتج صالح — أعد المحاولة\n{}",
             failure_tail(&tail, &mut stderr_tail, 12)
@@ -3338,9 +3583,9 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let has = |needle: &str| args.iter().any(|a| a == needle);
 
-    // ① البيانات الوصفية: ما يقرؤه fetch_meta.
-    if has("--dump-single-json") {
-        print!("{{\"id\":\"faketest1\",\"title\":\"Fake\"}}");
+    // حارس --no-simulate: وجود --print بلا --no-simulate يحاكي yt-dlp الحقيقي (لا ينزّل شيئاً).
+    if has("--print") && !has("--no-simulate") {
+        println!("HARAMLITE_META:{{\"id\":\"faketest1\",\"title\":\"Fake\"}}");
         let _ = std::io::stdout().flush();
         return;
     }
@@ -3387,6 +3632,7 @@ fn main() {
     let stall_with_valid = dir_name.contains("stall_with_valid");
     let cancel_with_valid = dir_name.contains("cancel_with_valid");
     let bare_error = dir_name.contains("bare_error");
+    let live_filtered = dir_name.contains("live_filtered");
 
     // ② **العامل** في الصورة ذات العمليتين: يسجّل معرّفه وينام (يمسك الأنبوب
     //    الموروث من مُشغّله — ولهذا تبقى المهمّة معلّقة إن نجا).
@@ -3464,6 +3710,7 @@ fn main() {
             progress(&format!("step {i}"));
         }
         if let Some(t) = tmpl.as_deref() {
+            println!("HARAMLITE_META:{{\"id\":\"faketest1\",\"title\":\"Fake\"}}");
             let out = t.replace("%(ext)s", "wav");
             write_wav(std::path::Path::new(&out));
             println!("HARAMLITE_OUT:{out}");
@@ -3537,6 +3784,7 @@ fn main() {
     //    **تُسلَّم نجاحاً** بدل إعلان «توقف التنزيل».
     if stall_with_valid {
         let _ = bump_calls(dir.as_deref());
+        println!("HARAMLITE_META:{{\"id\":\"faketest1\",\"title\":\"Fake\"}}");
         if let Some(t) = tmpl.as_deref() {
             write_wav(std::path::Path::new(&t.replace("%(ext)s", "wav")));
         }
@@ -3584,6 +3832,7 @@ fn main() {
     if valid_leftover {
         let n = bump_calls(dir.as_deref());
         if n == 1 {
+            println!("HARAMLITE_META:{{\"id\":\"faketest1\",\"title\":\"Fake\"}}");
             if let Some(t) = tmpl.as_deref() {
                 write_wav(std::path::Path::new(&t.replace("%(ext)s", "wav")));
             }
@@ -3626,6 +3875,14 @@ fn main() {
         let _ = std::io::stdout().flush();
         std::thread::sleep(std::time::Duration::from_millis(2000));
         std::process::exit(1);
+    }
+
+    // ③.ل **بث مباشر مرفوض بـ `!is_live`**: يطبع رسالة التخطي ويخرج بـ0 بلا ملف.
+    if live_filtered {
+        let _ = bump_calls(dir.as_deref());
+        println!("[download] Live Broadcast does not pass filter (!is_live), skipping ..");
+        let _ = std::io::stdout().flush();
+        return;
     }
 
     // ④ الصورة المبسّطة: العملية نفسها هي التي تنزّل.
@@ -3858,9 +4115,11 @@ fn main() {
     #[cfg(windows)]
     #[test]
     fn a_failed_download_leaves_no_slot_residue_in_the_results_dir() {
-        // الأوفررايد عالميّ بين خيوط الاختبار — القفل المتسلسل يمنع أن ينال
-        // اختبارٌ آخر ثنائيّنا في وسط تنزيلنا.
+        // الأوفررايد عالميّ بين خيوط الاختبار ومشترك مع بقيّة اختبارات `yt_dlp`
+        // التي تأخذ `registry_test_lock()`، بينما يضبط هذا الاختبار مسار
+        // البيانات عبر `paths` المحمي بـ `serial_guard()` (بالترتيب نفسه: `_serial` ثم `_reg`).
         let _serial = crate::paths::serial_guard();
+        let _reg = crate::slots::registry_test_lock();
         let root = std::env::temp_dir().join(format!("hl_ytdlp_j3_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -5368,5 +5627,222 @@ fn main() {
             crate::telegram::CANCEL_PREPARE_WORST_SECS
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn single_spawn_meta_line_parses_arabic_emoji_escapes_and_fallbacks() {
+        let line = r#"  HARAMLITE_META:{"id":"abc_12-XYZ","title":"تلاوة \"رائعة\" \n\t 🌟"}  "#;
+        let parsed = parse_haramlite_meta_line(line).expect("valid meta json");
+        assert_eq!(parsed.id, "abc_12-XYZ");
+        assert!(parsed.title.contains("تلاوة"));
+        assert!(parsed.title.contains("🌟"));
+
+        let fallback =
+            parse_haramlite_meta_line(r#"HARAMLITE_META:{"id":"onlyId99","title":"   "}"#)
+                .expect("empty title falls back to id");
+        assert_eq!(fallback.title, "onlyId99");
+
+        assert!(parse_haramlite_meta_line("INFO: something").is_none());
+        assert!(
+            parse_haramlite_meta_line(r#"HARAMLITE_META:{"id":"bad id!","title":"X"}"#).is_none()
+        );
+        assert!(parse_haramlite_meta_line("HARAMLITE_META:{broken").is_none());
+    }
+
+    #[test]
+    fn single_spawn_args_include_no_simulate_live_filter_cache_dir_and_omit_mp4_for_audio() {
+        let _serial = crate::paths::serial_guard();
+        let _env = crate::paths::env_restore("HARAMLITE_DATA_DIR");
+        let custom_data = std::env::temp_dir().join(format!("hl_yt_data_{}", std::process::id()));
+        std::env::set_var("HARAMLITE_DATA_DIR", &custom_data);
+        let cache = ytdlp_cache_dir();
+        assert_eq!(cache, custom_data.join("ytdlp-cache"));
+
+        let tmpl = Path::new("C:\\out\\hl_test.%(ext)s");
+        let video_args = build_download_args(
+            "https://youtube.com/watch?v=dQw4w9WgXcQ",
+            tmpl,
+            false,
+            None,
+            &cache,
+        );
+        assert!(video_args.contains(&"--no-simulate".to_string()));
+        assert!(video_args.contains(&"--no-quiet".to_string()));
+        assert!(video_args
+            .windows(2)
+            .any(|w| w == ["--match-filter", "!is_live"]));
+        assert!(video_args
+            .windows(2)
+            .any(|w| w == ["--print", META_PRINT_TEMPLATE]));
+        assert!(video_args
+            .windows(2)
+            .any(|w| w == ["--merge-output-format", "mp4"]));
+        assert!(video_args
+            .windows(2)
+            .any(|w| w[0] == "--cache-dir" && w[1].contains("ytdlp-cache")));
+
+        let audio_args = build_download_args(
+            "https://youtube.com/watch?v=dQw4w9WgXcQ",
+            tmpl,
+            true,
+            None,
+            &cache,
+        );
+        assert!(audio_args.contains(&"--no-simulate".to_string()));
+        assert!(!audio_args.contains(&"--merge-output-format".to_string()));
+        assert!(audio_args.windows(2).any(|w| w == ["-f", "ba/b"]));
+    }
+
+    #[test]
+    fn strict_youtube_id_parser_accepts_only_official_single_video_urls() {
+        let ok_urls = [
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com/watch?app=desktop&v=dQw4w9WgXcQ&t=12",
+            "https://m.youtube.com/shorts/AbCdEf_12-9?feature=share",
+            "https://music.youtube.com/watch?v=AbCdEf_12-9",
+            "https://www.youtube.com/live/AbCdEf_12-9",
+            "https://www.youtube.com/embed/AbCdEf_12-9",
+            "https://youtu.be/AbCdEf_12-9?si=xyz",
+        ];
+        for u in ok_urls {
+            assert!(
+                extract_youtube_video_id(u).is_some(),
+                "should parse id from {u}"
+            );
+        }
+
+        let bad_urls = [
+            "https://evil-youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.evil.com/watch?v=dQw4w9WgXcQ",
+            "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ",
+            "https://www.youtube.com/playlist?list=PL1234567890",
+            "https://www.youtube.com/watch?v=too_short",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ_extra",
+            "https://youtu.be/dQw4w9WgXcQ/extra",
+            "https://vimeo.com/123456789",
+            "ftp://youtu.be/dQw4w9WgXcQ",
+        ];
+        for u in bad_urls {
+            assert_eq!(extract_youtube_video_id(u), None, "must reject {u}");
+        }
+    }
+
+    #[test]
+    fn audio_only_slots_are_isolated_from_video_slots_and_promote_handles_collisions() {
+        let dir = std::env::temp_dir().join(format!("hl_yt_slot_iso_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let audio_slot = dir.join(format!("{}.m4a", slot_stem_for("vid12345678", true)));
+        let wav = wav_bytes(8000, 1600);
+        std::fs::write(&audio_slot, &wav).unwrap();
+
+        // Video lookup must NOT see audio_only slot
+        assert!(usable_slot_for(&dir, "vid12345678", false).is_none());
+        assert!(usable_slot_for(&dir, "vid12345678", true).is_some());
+
+        clear_slots_for(&dir, "vid12345678", false);
+        assert!(
+            audio_slot.is_file(),
+            "clearing video slots must preserve audio slots"
+        );
+
+        // Promote when target already exists and IS usable media -> drops twin and returns existing
+        let meta = VideoMeta {
+            id: "vid12345678".into(),
+            title: "My Track".into(),
+        };
+        let existing_valid = dir.join("My Track.wav");
+        std::fs::write(&existing_valid, &wav).unwrap();
+        let slot1 = dir.join(format!("{}.wav", slot_stem_for("vid12345678", true)));
+        std::fs::write(&slot1, &wav).unwrap();
+        let res1 = promote_slot(&slot1, &dir, &meta).unwrap();
+        assert_eq!(res1, existing_valid);
+        assert!(!slot1.exists(), "redundant twin slot must be removed");
+
+        // Promote when target exists and is corrupt/unusable user file -> falls back to [id]
+        let _ = std::fs::remove_file(&existing_valid);
+        std::fs::write(&existing_valid, b"not media").unwrap();
+        let slot2 = dir.join(format!("{}.wav", slot_stem_for("vid12345678", true)));
+        std::fs::write(&slot2, &wav).unwrap();
+        let res2 = promote_slot(&slot2, &dir, &meta).unwrap();
+        assert_eq!(res2, dir.join("My Track [vid12345678].wav"));
+        assert!(res2.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn onedir_pointer_validation_and_staging_flatten_work_cleanly() {
+        assert!(is_safe_version_dir_name("v-2026.11.23"));
+        assert!(!is_safe_version_dir_name(""));
+        assert!(!is_safe_version_dir_name(".."));
+        assert!(!is_safe_version_dir_name("../evil"));
+        assert!(!is_safe_version_dir_name("a/b"));
+
+        let root = std::env::temp_dir().join(format!("hl_yt_onedir_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let tools_dir = root.join("tools");
+        let v1 = tools_dir.join("v-2026.11.23");
+        std::fs::create_dir_all(&v1).unwrap();
+        std::fs::write(v1.join(ASSET_NAME), b"exe").unwrap();
+
+        std::fs::write(tools_dir.join("current.txt"), "../escape").unwrap();
+        assert_eq!(resolve_active_onedir(&tools_dir), None);
+
+        std::fs::write(tools_dir.join("current.txt"), "v-2026.11.23\n").unwrap();
+        assert_eq!(resolve_active_onedir(&tools_dir), Some(v1.join(ASSET_NAME)));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn live_stream_filtered_by_match_filter_returns_clear_arabic_error() {
+        assert!(is_live_filter_rejection_line(
+            "[download] Live Stream does not pass filter (!is_live), skipping .."
+        ));
+        assert!(!is_live_filter_rejection_line("[download] 100% of 10MiB"));
+
+        let _reg = crate::slots::registry_test_lock();
+        let build_root = std::env::temp_dir().join(format!("hl_fakebuild_{}", std::process::id()));
+        let fake = fake_variant(&build_root, "live_filtered");
+        let out_dir =
+            std::env::temp_dir().join(format!("hl_live_filter_out_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out_dir);
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(fake);
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let res = download_media(
+            "https://www.youtube.com/watch?v=faketest1",
+            &out_dir,
+            &|_p| true,
+            &cancel,
+            Source::Local,
+        );
+        *ytdlp_test_override()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+
+        let err = res.expect_err("live stream rejected by !is_live must fail");
+        let msg = match err {
+            YtError::Rejected(m) => m,
+            other => panic!("expected YtError::Rejected, got {other:?}"),
+        };
+        assert!(msg.contains("البث المباشر غير مدعوم"), "{msg}");
+        assert!(!msg.contains("دون ملف ناتج"), "{msg}");
+        assert_eq!(fake_calls(&out_dir), 1, "live rejection must not retry");
+        let leftover: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("hl_"))
+            .collect();
+        assert!(leftover.is_empty(), "slots must be clean: {leftover:?}");
+
+        let _ = std::fs::remove_dir_all(&out_dir);
     }
 }

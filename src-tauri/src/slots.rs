@@ -1597,6 +1597,7 @@ mod tests {
     /// والقياس: التسجيل المبكر يجعلها **ظاهرة فوراً**، بلا أن تحمل فتحة جهاز.
     #[test]
     fn an_early_job_is_visible_immediately_and_holds_no_slot() {
+        let _lock = registry_lock();
         let name = unique_name("m3-early-noslot");
         let early = register_early("m3-early", None);
         let id = early.id();
@@ -1639,6 +1640,7 @@ mod tests {
     /// الذي يُمرَّر إلى `yt_dlp` يقرؤه — وهو ما يجعل التنزيل يتوقّف.
     #[test]
     fn cancelling_an_early_job_sets_the_very_flag_the_download_polls() {
+        let _lock = registry_lock();
         let early = register_early("m3-early-cancel", None);
         let id = early.id();
         let flag = early.cancel_flag();
@@ -1664,6 +1666,7 @@ mod tests {
     fn a_cancel_between_acceptance_and_body_start_aborts_before_the_body() {
         use std::sync::mpsc;
 
+        let _lock = registry_lock();
         let name = unique_name("b6-prebody");
         let name_for_thread = name.clone();
         let early = register_early("b6-prebody-job", None);
@@ -1725,6 +1728,7 @@ mod tests {
     /// الفحص على `Processing` داخل الجسم.)
     #[test]
     fn a_job_is_preparing_until_it_enters_the_separation_body() {
+        let _lock = registry_lock();
         let name = unique_name("m3-phase");
         let early = register_early("m3-phase", None);
         let id = early.id();
@@ -1761,6 +1765,7 @@ mod tests {
     /// هي `Processing` — فلا يُوعَد المستخدم بوقفةٍ قصيرة وهو ينتظر نداء محرّك.
     #[test]
     fn the_worst_phase_wins_when_two_jobs_are_mixed() {
+        let _lock = registry_lock();
         let preparing = register_early("m3-phase-prep", None);
         let other = register_early("m3-phase-proc", None);
         let mix = [preparing.id(), other.id()];
@@ -1778,6 +1783,7 @@ mod tests {
     /// تُؤخذ داخلها، والتسجيل يُغلق عند خروجها — تسجيلٌ واحد لمهمّة واحدة.
     #[test]
     fn running_inside_an_early_job_registers_once_and_releases_the_slot() {
+        let _lock = registry_lock();
         let name = unique_name("m3-early-body");
         let early = register_early("m3-early-body", Some("known.mp4"));
         let id = early.id();

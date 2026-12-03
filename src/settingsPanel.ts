@@ -20,7 +20,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { errText, t } from './i18n';
 import { openSettingsScreen } from './settingsScreen';
-import { groupModeFrom, notifyWatchUiChanged, pushSettings, setBridgeAutoAsked, watchOutKindFrom, type RustSettings } from './settings';
+import {
+  groupModeFrom,
+  isTelegramTokenDirty,
+  notifyWatchUiChanged,
+  pushSettings,
+  setBridgeAutoAsked,
+  setTelegramManaged,
+  setTelegramToken,
+  watchOutKindFrom,
+  type RustSettings,
+} from './settings';
 import { showCudaHint, updateCudaBanner, refreshProviderLine, type CudaStatus } from './cuda';
 import { refreshAutostart, refreshBridgeExt } from './integration';
 import { refreshYtdlpUpdateUi } from './ytdlpUi';
@@ -244,6 +254,16 @@ export function wireSettings(): void {
       localStorage.setItem('hl.tg_owner', s.telegram_user_id);
       const inp = document.getElementById('tg-owner') as HTMLInputElement | null;
       if (inp && inp.value !== s.telegram_user_id) inp.value = s.telegram_user_id;
+    }
+    if (typeof s.telegram_managed === 'boolean') {
+      const botId = typeof s.telegram_managed_bot_id === 'string' ? s.telegram_managed_bot_id : '';
+      setTelegramManaged(s.telegram_managed, botId);
+      document.getElementById('tg-managed-rotate')?.classList.toggle('hidden', !s.telegram_managed);
+    }
+    if (typeof s.telegram_token === 'string' && !isTelegramTokenDirty()) {
+      const inp = document.getElementById('tg-token') as HTMLInputElement | null;
+      if (inp && inp.value !== s.telegram_token) inp.value = s.telegram_token;
+      setTelegramToken(s.telegram_token, false);
     }
     if (typeof s.watch_path === 'string') localStorage.setItem('hl.watch_path', s.watch_path);
     // م٤: القائمة تتبع حقيقة الخلف كجيرانها (telegram_enabled/telegram_user_id) —

@@ -20,7 +20,7 @@ import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { currentLang, errText, t } from './i18n';
-import { pushSettings, setAutostartAsked, setTelegramApiHash, setTelegramToken } from './settings';
+import { pushSettings, setAutostartAsked, setTelegramApiHash, setTelegramManaged, setTelegramToken } from './settings';
 import { playDing, showToast, trapFocus } from './util';
 import * as session from './session';
 import {
@@ -352,6 +352,13 @@ export function wireTelegram(): void {
   const statusEl = document.getElementById('tg-status');
   const btnNew = document.getElementById('tg-pair-new');
   const btnCopy = document.getElementById('tg-pair-copy');
+  const btnManagedPair = document.getElementById('tg-managed-pair') as HTMLButtonElement | null;
+  const btnManagedRotate = document.getElementById('tg-managed-rotate') as HTMLButtonElement | null;
+  const qrBox = document.getElementById('tg-managed-qr-box');
+  const qrSvgWrap = document.getElementById('tg-managed-qr-svg');
+  const qrStatus = document.getElementById('tg-managed-qr-status');
+  const qrOpen = document.getElementById('tg-managed-qr-open');
+  const qrCancel = document.getElementById('tg-managed-qr-cancel');
 
   // Seed the non-secret fields from the cache; the settings echo keeps them
   // reconciled after.
@@ -372,12 +379,16 @@ export function wireTelegram(): void {
       const s = await invoke<RustSettings>('get_settings');
       if (typeof s.telegram_token === 'string' && token && !token.value) {
         token.value = s.telegram_token;
-        setTelegramToken(s.telegram_token);
+        setTelegramToken(s.telegram_token, false);
       }
       if (typeof s.telegram_api_hash === 'string' && apiHash && !apiHash.value) {
         apiHash.value = s.telegram_api_hash;
-        setTelegramApiHash(s.telegram_api_hash);
+        setTelegramApiHash(s.telegram_api_hash, false);
       }
+      const isManaged = Boolean(s.telegram_managed);
+      const botId = typeof s.telegram_managed_bot_id === 'string' ? s.telegram_managed_bot_id : '';
+      setTelegramManaged(isManaged, botId);
+      btnManagedRotate?.classList.toggle('hidden', !isManaged);
     } catch { /* dev/portable builds — backend unavailable */ }
   })();
 
@@ -389,11 +400,13 @@ export function wireTelegram(): void {
   };
   // Secrets: memory only, and the value is what the backend stores.
   token?.addEventListener('input', () => {
-    setTelegramToken(token.value.trim());
+    setTelegramToken(token.value.trim(), true);
+    setTelegramManaged(false, '');
+    btnManagedRotate?.classList.add('hidden');
     pushSettings();
   });
   apiHash?.addEventListener('input', () => {
-    setTelegramApiHash(apiHash.value.trim());
+    setTelegramApiHash(apiHash.value.trim(), true);
     pushSettings();
   });
   bindText('hl.tg_owner', owner);
@@ -626,7 +639,30 @@ export function wireTelegram(): void {
 
   const isOpen = (): boolean => !overlay.classList.contains('hidden');
   let release: (() => void) | null = null;
+  let pairRunToken = 0;
+  let pairActive = false;
+  let pairTimer: number | undefined;
+  let activeQrUrl = '';
+  const stopManagedPairing = (hideBox = true, cancelBackend = false): void => {
+    pairRunToken += 1;
+    pairActive = false;
+    if (pairTimer !== undefined) {
+      window.clearTimeout(pairTimer);
+      pairTimer = undefined;
+    }
+    if (cancelBackend) {
+      void invoke('telegram_managed_pair_cancel').catch(() => {});
+    }
+    qrStatus?.classList.remove('animate-pulse');
+    if (hideBox) {
+      qrBox?.classList.add('hidden');
+      qrSvgWrap?.replaceChildren();
+      activeQrUrl = '';
+    }
+    if (btnManagedPair) btnManagedPair.disabled = false;
+  };
   const closePanel = (): void => {
+    stopManagedPairing(true, true);
     overlay.classList.add('hidden');
     release?.();
     release = null;
@@ -665,6 +701,163 @@ export function wireTelegram(): void {
       () => showToast(`✓ ${t('tg_code_copied')}`),
       () => { /* clipboard blocked — the code is on screen anyway */ },
     );
+  });
+
+  qrOpen?.addEventListener('click', () => {
+    if (activeQrUrl) {
+      void openUrl(activeQrUrl).catch((err) => console.error('openUrl failed', err));
+    }
+  });
+  qrCancel?.addEventListener('click', () => stopManagedPairing(true, true));
+
+  btnManagedPair?.addEventListener('click', () => {
+    stopManagedPairing(false);
+    pairActive = true;
+    const myRun = pairRunToken;
+    if (btnManagedPair) btnManagedPair.disabled = true;
+    qrBox?.classList.remove('hidden');
+    if (qrStatus) {
+      qrStatus.textContent = t('tg_managed_starting');
+      qrStatus.classList.add('animate-pulse');
+    }
+
+    void (async () => {
+      try {
+        const started = await invoke<{
+          qr_url: string;
+          qr_svg: string;
+          expires_in: number;
+        }>('telegram_managed_pair_start');
+        if (myRun !== pairRunToken) {
+          if (!pairActive) {
+            void invoke('telegram_managed_pair_cancel').catch(() => {});
+          }
+          return;
+        }
+        activeQrUrl = started.qr_url;
+        if (qrSvgWrap) {
+          const parsed = new DOMParser().parseFromString(started.qr_svg, 'image/svg+xml');
+          const rootEl = parsed.documentElement;
+          if (rootEl && rootEl.tagName.toLowerCase() === 'svg') {
+            qrSvgWrap.replaceChildren(document.importNode(rootEl, true));
+          }
+        }
+        if (qrStatus) {
+          qrStatus.textContent = t('tg_managed_scan_hint');
+          qrStatus.classList.remove('animate-pulse');
+        }
+
+        const deadlineMs = Date.now() + (Math.max(30, Number(started.expires_in) || 300) + 15) * 1000;
+        let consecutiveErrors = 0;
+        let pollState: 'awaiting_start' | 'pending' = 'awaiting_start';
+        const schedulePoll = (): void => {
+          if (myRun !== pairRunToken) return;
+          if (Date.now() > deadlineMs) {
+            if (qrStatus) qrStatus.textContent = t('tg_managed_expired');
+            stopManagedPairing(false, true);
+            return;
+          }
+          const delayMs = pollState === 'pending' ? 1500 : 2000;
+          pairTimer = window.setTimeout(() => {
+            void (async () => {
+              if (myRun !== pairRunToken) return;
+              if (Date.now() > deadlineMs) {
+                if (qrStatus) qrStatus.textContent = t('tg_managed_expired');
+                stopManagedPairing(false, true);
+                return;
+              }
+              try {
+                const res = await invoke<{
+                  status: string;
+                  bot_user_id?: number;
+                  owner_user_id?: number;
+                }>('telegram_managed_pair_poll');
+                if (myRun !== pairRunToken) return;
+                consecutiveErrors = 0;
+                if (res.status === 'pending') {
+                  pollState = 'pending';
+                  if (qrStatus) {
+                    qrStatus.textContent = t('tg_managed_waiting_bot');
+                    qrStatus.classList.add('animate-pulse');
+                  }
+                  schedulePoll();
+                  return;
+                }
+                if (res.status === 'awaiting_start') {
+                  schedulePoll();
+                  return;
+                }
+                if (res.status === 'expired') {
+                  if (qrStatus) qrStatus.textContent = t('tg_managed_expired');
+                  stopManagedPairing(false, true);
+                  return;
+                }
+                if (res.status === 'delivered') {
+                  const s = await invoke<RustSettings>('get_settings');
+                  if (typeof s.telegram_token === 'string') {
+                    if (token) token.value = s.telegram_token;
+                    setTelegramToken(s.telegram_token, false);
+                  }
+                  const ownerId = typeof s.telegram_user_id === 'string'
+                    ? s.telegram_user_id
+                    : String(res.owner_user_id ?? '');
+                  if (owner) owner.value = ownerId;
+                  localStorage.setItem('hl.tg_owner', ownerId);
+                  localStorage.setItem('hl.tg', '1');
+                  if (enable) enable.checked = true;
+                  const botId = typeof s.telegram_managed_bot_id === 'string'
+                    ? s.telegram_managed_bot_id
+                    : String(res.bot_user_id ?? '');
+                  setTelegramManaged(true, botId);
+                  btnManagedRotate?.classList.remove('hidden');
+                  stopManagedPairing(true);
+                  showToast(t('tg_managed_done'));
+                  void refresh(true);
+                  return;
+                }
+                if (qrStatus) qrStatus.textContent = t('tg_managed_failed', { err: String(res.status || 'unknown') });
+                stopManagedPairing(false, true);
+              } catch (e) {
+                if (myRun !== pairRunToken) return;
+                consecutiveErrors += 1;
+                if (consecutiveErrors <= 4 && Date.now() < deadlineMs) {
+                  schedulePoll();
+                  return;
+                }
+                if (qrStatus) qrStatus.textContent = t('tg_managed_failed', { err: errText(e).slice(0, 120) });
+                stopManagedPairing(false, true);
+              }
+            })();
+          }, delayMs);
+        };
+        schedulePoll();
+      } catch (e) {
+        if (myRun !== pairRunToken) return;
+        if (qrStatus) qrStatus.textContent = t('tg_managed_failed', { err: errText(e).slice(0, 120) });
+        stopManagedPairing(false, true);
+      }
+    })();
+  });
+
+  btnManagedRotate?.addEventListener('click', () => {
+    if (btnManagedRotate) btnManagedRotate.disabled = true;
+    showToast(t('tg_managed_rotating'));
+    void (async () => {
+      try {
+        await invoke('telegram_managed_rotate');
+        const s = await invoke<RustSettings>('get_settings');
+        if (typeof s.telegram_token === 'string') {
+          if (token) token.value = s.telegram_token;
+          setTelegramToken(s.telegram_token, false);
+        }
+        showToast(t('tg_managed_rotated'));
+        void refresh(true);
+      } catch (e) {
+        showToast(t('tg_managed_rotate_failed', { err: errText(e).slice(0, 120) }));
+      } finally {
+        if (btnManagedRotate) btnManagedRotate.disabled = false;
+      }
+    })();
   });
 
   // The worker emits on exit/restart; the poll is the safety net for a pairing

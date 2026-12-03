@@ -31,7 +31,7 @@
 |---|---|---|---|---|
 | FFmpeg | `bin/ffmpeg.exe` (126.1 MiB · 132,238,848 بايت) | `n8.1.2-52-g5a03dfa0f6-20260914` (بناء `BtbN/FFmpeg-Builds` · `win64-lgpl`) | **LGPLv3** | ✅ `ffmpeg -version`: سطر التكوين يحمل `--enable-version3` و**لا** يحمل `--enable-gpl` · وبصمة أصلنا المنشور `sha256:799b9ee9…61dd4b` |
 | FFprobe | `bin/ffprobe.exe` (125.9 MiB · 132,033,536 بايت) | `n8.1.2-52-g5a03dfa0f6-20260914` (نفس البناء) | **LGPLv3** | ✅ نفس سطر التكوين · وبصمة أصلنا المنشور `sha256:01af86fa…5b94dab` |
-| yt-dlp | `bin/yt-dlp.exe` (17.0 MB · 17,840,399 بايت) | **`2026.08.19`** (مقيس 2026-09-25 بـ`yt-dlp --version` على الثنائي المشحون) | **Unlicense** | ✅ واجهة GitHub: `yt-dlp/yt-dlp` · وبصمة أصلنا `sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a` (مثبَّتة في `repair.rs` و`fetch_redist.js`) |
+| yt-dlp | `bin/yt-dlp/yt-dlp.exe` (10,644,071 بايت؛ وإجمالي مجلد `bin/yt-dlp/`: 144 ملفاً · 39.5 MiB · 41,394,803 بايت مع `_internal/`؛ مفكوك من `yt-dlp_win.zip` · 22.8 MiB · 23,918,721 بايت) | **`2026.11.23`** (مقيس بـ`yt-dlp --version` على حزمة `onedir`) | **Unlicense** | ✅ واجهة GitHub: `yt-dlp/yt-dlp` · وبصمة أرشيف `yt-dlp_win.zip` `sha256:824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f` (مثبَّتة في `repair.rs` و`fetch_redist.js`) |
 | نموذج الفصل | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB · 66,762,490 بايت) | UVR-MDX-NET | **MIT** — مع إسناد إلزامي | ✅ أصله منشور في `TRvlvr/model_repo` (نشرة `all_public_uvr_models`) بنفس الاسم والحجم |
 | VC++ Redistributable | `vc_redist.x64.exe` (~24 MB · 25,635,768 بايت) | مايكروسوفت | رخصة إعادة التوزيع لمايكروسوفت | ✅ الصفحة الرسمية: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (وجودها مُتحقَّق) — والتزامنا: إدراج الإشارة إليها مع التوزيع |
 
@@ -83,7 +83,7 @@
 
 ## ٣) مكتبات Rust (مُصرَّفة داخل الثنائية)
 
-مصدر الأرقام: `cargo metadata --format-version 1 --locked` على `src-tauri/Cargo.toml` ⇒ **594 حزمة، منها 593 خارجية**. التوزيع بحسب حقل الرخصة:
+مصدر الأرقام: `cargo metadata --format-version 1 --locked` على `src-tauri/Cargo.toml` ⇒ **595 حزمة، منها 594 خارجية**. التوزيع بحسب حقل الرخصة:
 
 > **مقيس 2026-09-25 على `0db0ade`:** **597 حزمة · 596 خارجية** — مطابقان حرفياً لِما كان
 > مسجَّلاً هنا. و**عدد نصوص الرخص المختلفة ٣٢** لا ١٢: الجدول أدناه كان يعرض **الصفوف
@@ -99,12 +99,15 @@
 > غير المستعملة على ويندوز (التحديث يوقّع `.exe`/`.msi` مباشرةً وإزالتها تُغلق 6 ثغرات
 > في `zip 4.6.1`) ⇒ **594 حزمة · 593 خارجية** (`MIT OR Apache-2.0` 280 · `MIT` 130)،
 > ونصوص الرخص المختلفة ما زالت **٣٢**.
+>
+> **أُعيد قياسه في `0.3.2`:** إضافة `qrcode` (`default-features = false`، رخصة `MIT OR Apache-2.0`)
+> ⇒ **595 حزمة · 594 خارجية** (`MIT OR Apache-2.0` 281 · `MIT` 130)، ونصوص الرخص المختلفة ما زالت **٣٢**.
 > **ومن الآن يقيس حارس الأمانة كل صف في الجدول** (`pnpm notices:fidelity`) لا سطر
 > الأرقام وحده — فحزمة تُقتلع أو تُضاف وبقي جدولها ساكناً يسقط الحارس مسمّياً.
 
 | الرخصة | عدد الحزم |
 |---|---|
-| `MIT OR Apache-2.0` | 280 |
+| `MIT OR Apache-2.0` | 281 |
 | `MIT` | 130 |
 | `Apache-2.0 OR MIT` | 57 |
 | `MIT/Apache-2.0` | 28 |

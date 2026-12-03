@@ -75,17 +75,18 @@
   </ul>
   <p>ومن لا يستخدم هذه الميزات يمكنه فصل الإنترنت، وسيستمر التطبيق في العمل بالكامل.</p>
 
-  <h3>روبوت تيليجرام (ميزة اختيارية تحتاج رمزًا تضعه أنت)</h3>
+  <h3>روبوت تيليجرام (ميزة اختيارية تحتاج رمزًا تضعه أنت أو ربطاً بالباركود)</h3>
   <ul>
-    <li>لا يعمل الروبوت إطلاقاً بلا <strong>رمز</strong> تضعه أنت من BotFather، ولا يستجيب لأي حساب حتى تربط حسابك برمز الاقتران. وأي حساب آخر يُتجاهل تمامًا.</li>
+    <li>لا يعمل الروبوت إطلاقاً بلا <strong>رمز</strong> تضعه أنت من BotFather، أو دون استخدام خيار <strong>«إنشاء وربط تلقائي بنقرة»</strong>؛ ولا يستجيب لأي حساب غير حسابك المقترن. وأي حساب آخر يُتجاهل تمامًا.</li>
     <li>ما ترسله إلى البوت (رابط أو ملف) يمرّ عبر خوادم تيليجرام كما تمرّ أي رسالة في محادثة عادية — فتيليجرام طرف ثالث في هذه الميزة، وسياسة تيليجرام تنطبق على الرسائل هناك. أما المعالجة نفسها فتحدث على جهازك، والناتج يُرسَل إليك عبر تيليجرام.</li>
+    <li><strong>حدود ثقة البوت المُدار بالباركود (<code>tg.haramlite.com</code>):</strong> عند اختيارك الربط التلقائي بالباركود أو تدوير التوكن، يمرّ الربط عبر وسيط خفيف على Cloudflare Workers وD1 ومشغّل بواسطة البوت المُدير <code>@HaramLite_bot</code>. ما دام البوت مُداراً، يظل بإمكان أي جهة تملك سرّ البوت المُدير (المشغّل أو من يخترق حساب Cloudflare) طلب توكن البوت مجدداً من تيليجرام حتى بعد حذفه من قاعدة البيانات المؤقتة؛ وتشفير الحمولات المؤقتة في D1 بمفتاح سرّي دفاع ضد تسريب قاعدة البيانات وحدها لا ضد اختراق الحساب، لذا يُعدّ تأمين حساب Cloudflare بالمصادقة الثنائية وتدوير التوكنات جزءاً صريحاً من نموذج الثقة. أما <strong>إدخال توكن BotFather يدوياً</strong> فيظل الخيار المحلي الكامل عديم الثقة بأي وسيط.</li>
     <li>حدود تيليجرام: البوت يرسل حتى 50MB، ولا يستطيع تنزيل أكثر من 20MB من ملف مُرسَل. ومن يشغّل خادم Bot API محلياً يرفع السقف إلى 2GB.</li>
   </ul>
 
   <h3>ما يُخزَّن على جهازك</h3>
   <ul>
     <li><strong>الإعدادات</strong>: <code>%LOCALAPPDATA%\com.harammute.haramlite\settings.json</code></li>
-    <li><strong>بيانات الاعتماد السرية مشفّرة</strong>: رمز البوت و<code>api_hash</code> يُخزَّنان بصورة محمية باستخدام <strong>Windows DPAPI</strong>، ومرتبطان بحساب Windows والجهاز المستخدم — ولا يُخزَّن كنص صريح على القرص، ولا نسخة في متصفح الواجهة، ولا يعملان إن نُسخ الملف إلى جهاز آخر.</li>
+    <li><strong>بيانات الاعتماد السرية مشفّرة</strong>: رمز البوت ومفتاح التدوير و<code>api_hash</code> تُخزَّن بصورة محمية باستخدام <strong>Windows DPAPI</strong>، ومرتبطة بحساب Windows والجهاز المستخدم — ولا تُخزَّن كنص صريح على القرص، ولا نسخة لها في متصفح الواجهة، ولا تعمل إن نُسخ الملف إلى جهاز آخر.</li>
     <li><strong>سجلات التشخيص</strong>: مجلد <code>logs</code> بجانب الإعدادات (تُقرأ من داخل التطبيق ولا تُرسل خارج الجهاز).</li>
     <li><strong>ملفات عمل مؤقتة</strong>: مجلد <code>telegram</code> المؤقت وملفات <code>page-audio</code> — تُنظَّف تلقائياً.</li>
     <li>لا تُرسل هذه الملفات إلى المطوّر ولا إلى أي خادم.</li>
@@ -172,8 +173,8 @@
       <li><strong>Your files</strong> (video/audio): opened when you drop or pick them, processed locally, and the result is written next to the original. Nothing is uploaded to any server.</li>
       <li><strong>A link you download</strong>: fetched from its source (YouTube and others) to your machine with <code>yt-dlp</code>, then processed locally.</li>
       <li><strong>Internet is optional</strong>: it is used only to download a link you asked for, to update <code>yt-dlp</code> (checked every 24 hours at startup — <strong>and a switch in Settings → Tools &amp; Help turns it off</strong>), to check for updates (disabled in this build), to repair missing components (verified against their SHA-256), and for the Telegram bot if you enable it. If you use none of those, the app works with the network unplugged.</li>
-      <li><strong>Telegram bot</strong> (optional, needs a token you supply): it does nothing without your token and ignores every account until you pair yours with the one-time code. Messages you send the bot travel through Telegram's servers like any chat, so Telegram is a third party for that feature; the processing itself happens on your machine. Telegram's limits: a bot may send up to 50MB and download at most 20MB of a file you send it. A local Bot API server raises that to 2GB.</li>
-      <li><strong>Stored on your machine</strong>: settings in <code>%LOCALAPPDATA%\com.harammute.haramlite</code>; the bot token and <code>api_hash</code> sealed with <strong>DPAPI</strong> (bound to your Windows account and machine, so they stop working if copied elsewhere); diagnostic logs; temporary working files that are cleaned up automatically.</li>
+      <li><strong>Telegram bot</strong> (optional, via manual token or QR Managed Bots): it does nothing until configured, and ignores every account other than your paired owner ID. Messages you send the bot travel through Telegram's servers like any chat, so Telegram is a third party for that feature; the processing itself happens on your machine. If you choose the optional one-click QR setup via <code>https://tg.haramlite.com</code> (Cloudflare Workers + D1), note the explicit trust boundary: as long as a bot remains managed by <code>@HaramLite_bot</code>, anyone holding <code>MANAGER_BOT_TOKEN</code> (the operator or a Cloudflare account attacker) can re-fetch the bot's token via <code>getManagedBotToken</code> even after D1 deletion; AES-GCM encryption of transient D1 payloads is defense-in-depth against a database-only leak, not against Worker or Cloudflare account compromise, so Cloudflare account security (2FA, scoped API tokens, audit logs) is part of the trust model. Entering a <code>@BotFather</code> token manually remains the zero-broker, fully local option. Telegram's limits: a bot may send up to 50MB and download at most 20MB of a file you send it. A local Bot API server raises that to 2GB.</li>
+      <li><strong>Stored on your machine</strong>: settings in <code>%LOCALAPPDATA%\com.harammute.haramlite</code>; the bot token, managed rotate token, and <code>api_hash</code> sealed with <strong>DPAPI</strong> (bound to your Windows account and machine, so they stop working if copied elsewhere); diagnostic logs; temporary working files that are cleaned up automatically.</li>
       <li><strong>Deleting your data</strong>: uninstall the app and delete <code>%LOCALAPPDATA%\com.harammute.haramlite</code>. The developer keeps no copy.</li>
     </ul>
 

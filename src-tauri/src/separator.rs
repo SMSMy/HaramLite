@@ -89,6 +89,7 @@ fn resolve_model() -> Result<PathBuf, SepError> {
             }
         }
     }
+    candidates.push(crate::paths::data_dir().join("models").join(MODEL_FILENAME));
     if let Ok(cwd) = std::env::current_dir() {
         candidates.push(cwd.join("../models").join(MODEL_FILENAME));
         candidates.push(cwd.join("models").join(MODEL_FILENAME));

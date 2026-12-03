@@ -227,7 +227,7 @@ function runGuard(rootDir, ar, en, log) {
   const sizeClaims = [
     { p: path.join(rootDir, 'bin/ffmpeg.exe'), who: 'ffmpeg' },
     { p: path.join(rootDir, 'bin/ffprobe.exe'), who: 'ffprobe' },
-    { p: path.join(rootDir, 'bin/yt-dlp.exe'), who: 'yt-dlp' },
+    { p: path.join(rootDir, 'bin/yt-dlp/yt-dlp.exe'), who: 'yt-dlp' },
     { p: path.join(rootDir, 'models/UVR-MDX-NET-Voc_FT.onnx'), who: 'النموذج' },
     { p: path.join(rootDir, 'src-tauri/vc_redist.x64.exe'), who: 'vc_redist' },
   ];
@@ -446,9 +446,12 @@ function selfCheck() {
     healthy.failures.length === 0 && healthy.seen.components > 0 && healthy.seen.cuda > 0 && healthy.seen.lock > 0 && healthy.seen.distinctLicenses > 0 && healthy.seen.fonts > 0);
 
   // 2) مُفسَّد بصمة أصل: تحريف محرف واحد في بصمة yt-dlp الكاملة يسقط مسمّى
-  const badAr = ar.replace('sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a', 'sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7b');
+  const ytComp = parseRepairComponents(readText(path.join(root, 'src-tauri/src/repair.rs'), 'repair.rs'))
+    .find((c) => c.local.includes('yt-dlp'));
+  const flipped = ytComp.sha256.slice(0, -1) + (ytComp.sha256.endsWith('f') ? 'e' : 'f');
+  const badAr = ar.replace(`sha256:${ytComp.sha256}`, `sha256:${flipped}`);
   judge('مُفسَّد بصمة الأصل: محرف واحد في بصمة yt-dlp ⇒ سقوط مسمّى', () =>
-    changed(badAr) && trips(runGuard(root, badAr, en, () => {}), 'yt-dlp.exe'));
+    changed(badAr) && trips(runGuard(root, badAr, en, () => {}), ytComp.local));
 
   // 3) مُفسَّد زوج EULA: ادّعاء التنفيذ في العربية بلا رخصة في payload ⇒ سقوط مسمّى.
   //    payload اليوم يحمل الرخصة، فيُفسَّد السير نفسه (لا النصّ) بلا كلمة الرخصة.

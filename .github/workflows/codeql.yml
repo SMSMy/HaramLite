@@ -52,12 +52,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Rust is a compiled language: the extractor observes real rustc
-          # invocations, so it needs a build. `manual` rather than `autobuild`
-          # because the build cannot succeed without the resource stubs below,
-          # and autobuild has no way to know that.
+          # CodeQL's Rust extractor only supports `build-mode: none` (buildless
+          # extraction via rust-analyzer, using Cargo.toml + rustc/cargo on PATH
+          # and the bundle.resources stubs below); `manual` is rejected by init.
           - language: rust
-            build-mode: manual
+            build-mode: none
             runner: windows-latest
           # TypeScript/JavaScript is interpreted: CodeQL extracts from source and
           # needs no build step. `none` is the correct mode.
@@ -98,16 +97,8 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # No build cache is configured here on purpose. The Rust extractor works by
-      # observing compilation: if target/ were restored warm, cargo would finish
-      # without invoking rustc, nothing would be extracted, and the scan would
-      # come back green having looked at almost nothing. A cold build every week
-      # is the price of a scan that actually sees the code.
-      - name: Build Rust (the extractor observes this compilation)
-        if: matrix.build-mode == 'manual'
-        working-directory: src-tauri
-        run: cargo build --locked
-
+      # Under `build-mode: none`, CodeQL runs rust-analyzer / cargo metadata
+      # directly during `analyze` without a manual `cargo build` step.
       - name: Perform CodeQL analysis
         uses: github/codeql-action/analyze@v4
         with:
