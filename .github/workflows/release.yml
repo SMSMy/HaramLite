@@ -191,10 +191,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item 'bin/ffmpeg.exe'  (Join-Path $stage 'ffmpeg-lgpl.exe')  -Force
           Copy-Item 'bin/ffprobe.exe' (Join-Path $stage 'ffprobe-lgpl.exe') -Force
+          # yt-dlp_win.zip (onedir) يُرفع مباشرةً إلى assets-v1 مع إبقاء yt-dlp.exe القديم لعملاء 0.3.1.
           $files = @(
             (Join-Path $stage 'ffmpeg-lgpl.exe'),
             (Join-Path $stage 'ffprobe-lgpl.exe'),
-            'bin/yt-dlp.exe',
             'models/UVR-MDX-NET-Voc_FT.onnx'
           )
           if (-not (gh release view assets-v1 --json tagName -q .tagName 2>$null)) {
