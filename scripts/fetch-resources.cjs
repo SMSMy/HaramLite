@@ -40,6 +40,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
+const zlib = require('node:zlib');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
@@ -165,12 +166,18 @@ function readCudaPins() {
   return { names, pins };
 }
 
+function isSafeRelPath(rel) {
+  if (!rel || rel.startsWith('/') || rel.startsWith('\\') || rel.includes(':')) return false;
+  const segs = rel.split('/');
+  return segs.length > 0 && segs.every((s) => s !== '.' && s !== '..' && SAFE_NAME_RE.test(s));
+}
+
 /** Sanity-check the parsed pins before anything touches the disk. */
 function validatePins(components, cuda) {
   for (const c of components) {
     if (!SHA_RE.test(c.sha256)) fail(`بصمة ${c.key} في ${REPAIR_RS} ليست SHA-256 سداسية عشرية`);
     if (!ALLOWED_SUBDIRS.has(c.subdir)) fail(`مجلد ${c.key} غير مسموح: ${c.subdir} (المسموح bin|models)`);
-    if (!SAFE_NAME_RE.test(c.local) || !SAFE_NAME_RE.test(c.asset)) fail(`اسم غير آمن في ${c.key}`);
+    if (!isSafeRelPath(c.local) || !SAFE_NAME_RE.test(c.asset)) fail(`اسم غير آمن في ${c.key}`);
   }
   for (const n of cuda.names) {
     if (!SAFE_NAME_RE.test(n)) fail(`اسم CUDA غير آمن: ${n}`);
@@ -288,13 +295,189 @@ async function downloadVerified(url, dest, expectSha, label) {
 // ── Core: fetch (or verify) the four repair.rs components ───────────────────
 function rel(p) { return path.relative(ROOT, p).split(path.sep).join('/'); }
 
+const MAX_ZIP_ENTRIES = 4096;
+const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+const WIN_RESERVED_STEMS = new Set([
+  'CON', 'PRN', 'AUX', 'NUL',
+  'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+  'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+
+function hasUnsafeControlOrWinChar(s) {
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || '<>"|?*'.includes(s[i])) return true;
+  }
+  return false;
+}
+
+function sanitizeZipEntryPath(name) {
+  if (!name || name.startsWith('/') || name.startsWith('\\') || name.includes(':') || hasUnsafeControlOrWinChar(name)) {
+    throw new Error(`مسار غير آمن في أرشيف ZIP: ${name}`);
+  }
+  const isDir = name.endsWith('/') || name.endsWith('\\');
+  const segs = [];
+  for (const seg of name.split(/[\\/]/)) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') throw new Error(`محاولة اجتياز مسار (zip-slip) مرفوضة: ${name}`);
+    if (seg.endsWith(' ') || seg.endsWith('.')) throw new Error(`لاحقة مسار ويندوز غير صالحة في أرشيف ZIP: ${name}`);
+    const stem = seg.replace(/[ .]+$/, '').split('.')[0].replace(/[ .]+$/, '').toUpperCase();
+    if (WIN_RESERVED_STEMS.has(stem)) throw new Error(`اسم ملف محجوز مرفوض في أرشيف ZIP: ${name}`);
+    segs.push(seg);
+  }
+  return { rel: segs.join(path.sep), normKey: segs.join('/').toLowerCase(), isDir };
+}
+
+function extractZipSafely(zipPath, destDir) {
+  const buf = fs.readFileSync(zipPath);
+  if (buf.length < 22) throw new Error('أرشيف ZIP أصغر من اللازم');
+  let eocd = -1;
+  const minOff = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOff; i -= 1) {
+    if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('لم يُعثر على نهاية الدليل المركزي في ZIP');
+  const total = buf.readUInt16LE(eocd + 10);
+  const cdSize = buf.readUInt32LE(eocd + 12);
+  const cdOffset = buf.readUInt32LE(eocd + 16);
+  if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw new Error('ZIP64 غير مدعوم');
+  if (total > MAX_ZIP_ENTRIES) throw new Error(`عدد ملفات ZIP (${total}) يتجاوز السقف (${MAX_ZIP_ENTRIES})`);
+  if (cdOffset + cdSize > eocd) throw new Error('حدود الدليل المركزي في ZIP غير صالحة');
+  fs.mkdirSync(destDir, { recursive: true });
+  const seenFiles = new Set();
+  const seenDirs = new Set();
+  const fileAncestors = new Set();
+  let totalExtracted = 0;
+  let pos = cdOffset;
+  for (let idx = 0; idx < total; idx += 1) {
+    if (pos + 46 > cdOffset + cdSize || buf.readUInt32LE(pos) !== 0x02014b50) throw new Error('توقيع الدليل المركزي تالف في ZIP');
+    const versionMadeBy = buf.readUInt16LE(pos + 4);
+    const flags = buf.readUInt16LE(pos + 8);
+    const method = buf.readUInt16LE(pos + 10);
+    const crc32 = buf.readUInt32LE(pos + 16);
+    const compSize = buf.readUInt32LE(pos + 20);
+    const uncompSize = buf.readUInt32LE(pos + 24);
+    const nameLen = buf.readUInt16LE(pos + 28);
+    const extraLen = buf.readUInt16LE(pos + 30);
+    const commentLen = buf.readUInt16LE(pos + 32);
+    const extAttrs = buf.readUInt32LE(pos + 38);
+    const lfhOff = buf.readUInt32LE(pos + 42);
+    const recEnd = pos + 46 + nameLen + extraLen + commentLen;
+    if (recEnd > cdOffset + cdSize) throw new Error('مدخل مبتور في الدليل المركزي لـ ZIP');
+    const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    pos = recEnd;
+    if ((flags & 1) !== 0) throw new Error(`ملف مشفّر مرفوض: ${name}`);
+    const posixType = (extAttrs >>> 16) & 0o170000;
+    if (posixType === 0o120000) throw new Error(`رابط رمزي مرفوض: ${name}`);
+    if ((versionMadeBy >> 8) === 3 && posixType !== 0 && posixType !== 0o100000 && posixType !== 0o040000) {
+      throw new Error(`نوع ملف POSIX غير عادي مرفوض: ${name}`);
+    }
+    if (uncompSize > MAX_ENTRY_BYTES) throw new Error(`حجم الملف ${name} يتجاوز السقف المسموح`);
+    const { rel, normKey, isDir } = sanitizeZipEntryPath(name);
+    if (!rel) continue;
+    if (isDir) {
+      if (seenFiles.has(normKey)) throw new Error(`مسار مكرّر أو متعارض مرفوض في أرشيف ZIP: ${name}`);
+      seenDirs.add(normKey);
+      fs.mkdirSync(path.join(destDir, rel), { recursive: true });
+      continue;
+    }
+    if (seenFiles.has(normKey) || seenDirs.has(normKey) || fileAncestors.has(normKey)) {
+      throw new Error(`مسار مكرّر أو متعارض مرفوض في أرشيف ZIP: ${name}`);
+    }
+    const parts = normKey.split('/');
+    for (let k = 1; k < parts.length; k += 1) {
+      const anc = parts.slice(0, k).join('/');
+      if (seenFiles.has(anc)) throw new Error(`مسار مكرّر أو متعارض مرفوض في أرشيف ZIP: ${name}`);
+      fileAncestors.add(anc);
+    }
+    seenFiles.add(normKey);
+    if (lfhOff + 30 > cdOffset || buf.readUInt32LE(lfhOff) !== 0x04034b50) throw new Error(`ترويسة ملف غير صالحة: ${name}`);
+    if (buf.readUInt16LE(lfhOff + 8) !== method) throw new Error(`تناقض طريقة الضغط للملف ${name}`);
+    const lfhNameLen = buf.readUInt16LE(lfhOff + 26);
+    const lfhExtraLen = buf.readUInt16LE(lfhOff + 28);
+    const dataStart = lfhOff + 30 + lfhNameLen + lfhExtraLen;
+    if (dataStart + compSize > cdOffset) throw new Error(`بيانات مضغوطة تتجاوز الدليل للملف ${name}`);
+    const slice = buf.subarray(dataStart, dataStart + compSize);
+    let data;
+    if (method === 0) {
+      if (compSize !== uncompSize) throw new Error(`تناقض حجم Stored للملف ${name}`);
+      data = slice;
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(slice, { maxOutputLength: MAX_ENTRY_BYTES });
+    } else {
+      throw new Error(`طريقة ضغط غير مدعومة (${method}) للملف ${name}`);
+    }
+    totalExtracted += data.length;
+    if (totalExtracted > MAX_TOTAL_BYTES) throw new Error(`إجمالي حجم فكّ أرشيف ZIP يتجاوز السقف (${MAX_TOTAL_BYTES})`);
+    if (data.length !== uncompSize) throw new Error(`تفاوت الحجم عند فكّ ${name}`);
+    if ((zlib.crc32(data) >>> 0) !== crc32) throw new Error(`عدم تطابق CRC-32 للملف ${name}`);
+    const outPath = path.join(destDir, rel);
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, data, { flag: 'wx' });
+  }
+  const leafExe = path.join(destDir, 'yt-dlp.exe');
+  if (!fs.existsSync(leafExe)) {
+    const items = fs.readdirSync(destDir);
+    if (items.length === 1) {
+      const sub = path.join(destDir, items[0]);
+      if (fs.statSync(sub).isDirectory() && fs.existsSync(path.join(sub, 'yt-dlp.exe'))) {
+        for (const child of fs.readdirSync(sub)) {
+          fs.renameSync(path.join(sub, child), path.join(destDir, child));
+        }
+        fs.rmdirSync(sub);
+      }
+    }
+  }
+  if (!fs.existsSync(leafExe)) throw new Error('yt-dlp.exe مفقود بعد فكّ الأرشيف');
+}
+
+function legacyOnefilePath(c) {
+  if (!c.asset.endsWith('.zip') || !c.local.includes('/')) return null;
+  return path.join(ROOT, c.subdir, path.basename(c.local));
+}
+
 async function handleComponent(c, opts, results) {
   const dest = targetPath(c.subdir, c.local);
   const relPath = rel(dest);
   const exists = fs.existsSync(dest);
+  const isZip = c.asset.endsWith('.zip');
   // --verify-only never writes, so --force cannot override it: with both set we
   // still verify the file that is there instead of claiming it is missing.
   if (exists && (!opts.force || opts.verifyOnly)) {
+    if (isZip) {
+      const legacy = legacyOnefilePath(c);
+      if (legacy && fs.existsSync(legacy)) {
+        if (opts.verifyOnly) {
+          results.bad.push(relPath);
+          console.error(`✖ وُجد الملف القديم ${rel(legacy)} بجانب ${relPath} — احذفه حتى لا يشحن المثبّت النسختين معاً (+23 MB)`);
+          return;
+        }
+        fs.unlinkSync(legacy);
+        console.log(`  تم حذف الملف القديم الزائد ${rel(legacy)}`);
+      }
+      const installDir = path.dirname(dest);
+      const stampPath = path.join(installDir, '.source.sha256');
+      const actual = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, 'utf8').trim() : '(بلا .source.sha256)';
+      const hasInternal = fs.existsSync(path.join(installDir, '_internal'));
+      const size = fs.statSync(dest).size;
+      if (actual === c.sha256 && hasInternal) {
+        console.log(`✔ ${relPath} — موجود ومطابق للأرشيف · ${size} bytes · archive sha256 ${actual}`);
+        results.ok.push({ label: relPath, size, sha256: actual, action: 'موجود ومطابق' });
+        return;
+      }
+      results.bad.push(relPath);
+      console.error(
+        `✖ ${relPath} — بصمة الأرشيف المثبَّتة لا تطابق (أو _internal مفقود)\n`
+        + `    المتوقَّع: ${c.sha256}\n`
+        + `    المقروء:  ${actual}\n`
+        + `    الملف الموجود لم يُلمس. للإصلاح: node scripts/fetch-resources.cjs --force --only=${c.key}`,
+      );
+      return;
+    }
     const actual = await sha256File(dest);
     const size = fs.statSync(dest).size;
     if (actual === c.sha256) {
@@ -320,9 +503,29 @@ async function handleComponent(c, opts, results) {
   const url = `${ASSET_BASE}/${c.asset}`;
   console.log(`↓ ${c.asset} → ${relPath}`);
   try {
-    const { sha256, size } = await downloadVerified(url, dest, c.sha256, `${c.asset} → ${relPath}`);
-    console.log(`✔ ${relPath} — نُزّل وتحقّق · ${size} bytes · sha256 ${sha256}`);
-    results.ok.push({ label: relPath, size, sha256, action: 'نُزّل وتحقّق' });
+    if (isZip) {
+      const zipDest = targetPath(c.subdir, c.asset);
+      const { sha256, size } = await downloadVerified(url, zipDest, c.sha256, `${c.asset} → ${relPath}`);
+      const installDir = path.dirname(dest);
+      const stagingDir = `${installDir}.staging-${process.pid}`;
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      extractZipSafely(zipDest, stagingDir);
+      fs.writeFileSync(path.join(stagingDir, '.source.sha256'), c.sha256);
+      fs.rmSync(installDir, { recursive: true, force: true });
+      fs.renameSync(stagingDir, installDir);
+      fs.unlinkSync(zipDest);
+      const legacy = legacyOnefilePath(c);
+      if (legacy && fs.existsSync(legacy)) {
+        fs.unlinkSync(legacy);
+        console.log(`  تم حذف الملف القديم الزائد ${rel(legacy)}`);
+      }
+      console.log(`✔ ${relPath} — نُزّل وفُكّ وتحقّق · ${size} bytes · sha256 ${sha256}`);
+      results.ok.push({ label: relPath, size, sha256, action: 'نُزّل وتحقّق' });
+    } else {
+      const { sha256, size } = await downloadVerified(url, dest, c.sha256, `${c.asset} → ${relPath}`);
+      console.log(`✔ ${relPath} — نُزّل وتحقّق · ${size} bytes · sha256 ${sha256}`);
+      results.ok.push({ label: relPath, size, sha256, action: 'نُزّل وتحقّق' });
+    }
   } catch (err) {
     results.bad.push(relPath);
     console.error(`✖ فشل جلب ${relPath}\n    من: ${url}\n    ${err.message}`);

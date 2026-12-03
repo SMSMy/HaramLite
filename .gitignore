@@ -135,3 +135,7 @@ cookies.txt
 # أداة التطوير المحلية لإضافة Firefox (تُولَّد بـ pnpm ext:dev:firefox)
 dist-ext/
 .mimosa/
+.wrangler/
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars

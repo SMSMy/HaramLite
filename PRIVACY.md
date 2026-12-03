@@ -1,6 +1,6 @@
 # Privacy Policy — HaramLite Bridge (browser extension)
 
-**Last updated: 2026-10-04**
+**Last updated: 2026-12-03**
 
 HaramLite Bridge is a companion extension for the **HaramLite** desktop application, which the user installs and
 runs on their own computer. The extension exists for one purpose: to hand a video link the user explicitly chose
@@ -44,10 +44,13 @@ This policy covers the browser extension. The HaramLite desktop application has 
 served at `haramlite.com/PRIVACY.html`. In one sentence, for the one feature that reaches beyond
 this device: if you enable the application's **optional Telegram bot**, the messages you send it
 travel through **Telegram's servers** like any chat — Telegram is a third party for that feature —
-and the bot's replies and results come back through the same channel. The processing itself still
-happens on your machine. The application policy carries the full disclosure (what is stored, the
-sealed token, logs); this pointer exists so the extension policy is never read as "nothing ever
-leaves the device, no exceptions" without it.
+and the bot's replies and results come back through the same channel. If you choose the optional
+one-click QR setup (`tg.haramlite.com`), Cloudflare Workers/D1 acts as a short-lived broker to
+provision and rotate the managed bot token (whereas entering a `@BotFather` token manually uses
+no broker at all). The processing itself still happens on your machine. The application policy
+carries the full disclosure (what is stored, the DPAPI-sealed tokens, logs, and broker trust
+boundaries); this pointer exists so the extension policy is never read as "nothing ever leaves the
+device, no exceptions" without it.
 
 ## Children
 
@@ -74,5 +77,7 @@ Questions or reports: open an issue in the project repository — https://github
 HaramLite على الجهاز نفسه، ومعهما **رسائل حالة قصيرة**. وكل ما ينتجه التطبيق (الوسائط والملفات وإعداداته) يُكتب في
 مجلدات المستخدم على جهازه. وسكربت الصفحة يعمل **على يوتيوب ويوتيوب ميوزيك وحدهما** لوضع أزرار المعالجة وتشغيل
 الصوت المُنتَج محلياً، ولا يعمل على أي موقع آخر. **وتيليجرام**: تفعيل بوت تيليجرام في التطبيق المكتبي (اختياري)
-يجعل رسائلك تمرّ عبر خوادم تيليجرام كأي محادثة — تيليجرام طرف ثالث لهذه الميزة وحدها، والمعالجة نفسها تبقى على
-جهازك — والإفصاح الكامل في سياسة التطبيق: `haramlite.com/PRIVACY.html`.
+يجعل رسائلك تمرّ عبر خوادم تيليجرام كأي محادثة — تيليجرام طرف ثالث لهذه الميزة وحدها، وعند اختيار
+الربط التلقائي بالباركود (`tg.haramlite.com`) يعمل وسيط Cloudflare Workers/D1 على إنشاء البوت وتدوير
+توكنه (بينما يبقى إدخال توكن `@BotFather` يدوياً بلا أي وسيط)، والمعالجة نفسها تبقى على
+جهازك — والإفصاح الكامل وحدود الثقة في سياسة التطبيق: `haramlite.com/PRIVACY.html`.

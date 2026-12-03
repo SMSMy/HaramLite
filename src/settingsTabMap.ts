@@ -213,6 +213,7 @@ export const SETTINGS_FIELD_CONTROL: Readonly<Record<string, string>> = Object.f
   telegram_local_url: 'tg-local-url',
   telegram_group_mode: 'tg-group-mode',
   telegram_bot_identity: 'tg-bot-identity',
+  telegram_managed: 'tg-managed-pair',
 });
 
 /**
@@ -240,6 +241,18 @@ export const SETTINGS_FIELDS_WITHOUT_CONTROL: readonly { field: string; why: str
       why:
         'حالة إخفاء دائم لشريط تنبيه تثبيت إضافة المتصفح في الواجهة الرئيسية ' +
         '(`#bridge-install-banner`) — يضبطها زر الإغلاق في الشريط لا الإعدادات.',
+    },
+    {
+      field: 'telegram_managed_bot_id',
+      why:
+        'معرّف داخلي للبوت المُدار عبر وسيط tg.haramlite.com لطلبات التدوير، ' +
+        'يُضبط تلقائياً بعد الاقتران ويُصفَّر تلقائياً عند إدخال توكن BotFather يدوياً.',
+    },
+    {
+      field: 'telegram_rotate_token',
+      why:
+        'سرّ تدوير البوت المُدار: يُختم بـ Windows DPAPI داخل Rust ولا يغادر إلى ' +
+        'الواجهة أو localStorage مطلقاً — فلا سطح تحرير يدوي له.',
     },
   ]);
 
@@ -281,6 +294,13 @@ export const SETTINGS_OUTSIDE_TABS: readonly { id: string; why: string }[] = Obj
   { id: 'tg-pair-copy', why: 'زرّ نسخ رمز الاقتران — في اللوحة المنبثقة.' },
   { id: 'tg-pair-hint', why: 'شرح رمز الاقتران — في اللوحة المنبثقة.' },
   { id: 'tg-status', why: 'سطر حالة البوت — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-pair', why: 'زر الإنشاء والربط التلقائي بنقرة عبر QR للبوت المُدار — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-rotate', why: 'زر تدوير توكن البوت المُدار — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-qr-box', why: 'حاوية عرض رمز QR وحالة الاقتران التلقائي — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-qr-svg', why: 'صورة SVG المولَّدة محلياً لرمز QR — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-qr-status', why: 'حالة جلسة الاقتران بالباركود — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-qr-open', why: 'زر فتح رابط البوت المُدير خارجياً — في اللوحة المنبثقة.' },
+  { id: 'tg-managed-qr-cancel', why: 'زر إلغاء جلسة الاقتران بالباركود — في اللوحة المنبثقة.' },
   { id: 'tg-local-url', why: 'حقل خادم Bot API المحلي — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
   { id: 'tg-api-id', why: 'حقل api_id — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
   { id: 'tg-api-hash', why: 'حقل api_hash — في قسم «متقدمة» داخل اللوحة المنبثقة.' },

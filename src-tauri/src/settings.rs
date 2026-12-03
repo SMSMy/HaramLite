@@ -71,6 +71,12 @@ pub struct Settings {
     /// (`removeMyProfilePhoto` ثم الاسم المخزَّن). **والافتراضيّ: لا** — هوية
     /// البوت ملكُ صاحبه، فلا تُغيَّر بلا طلبٍ صريح.
     pub telegram_bot_identity: bool,
+    /// البند 10 (0.3.2): البوت المُدار عبر وسيط `tg.haramlite.com` (الاقتران بـ QR
+    /// + تدوير التوكن). معرّف البوت المُدار مفصول عن `telegram_user_id` (المالك البشري).
+    pub telegram_managed: bool,
+    pub telegram_managed_bot_id: String,
+    /// سرّ تدوير التوكن: يُختم بـ DPAPI على القرص ولا يغادر Rust إلى الواجهة أبداً.
+    pub telegram_rotate_token: String,
 }
 
 impl Default for Settings {
@@ -102,6 +108,9 @@ impl Default for Settings {
             telegram_local_url: String::new(),
             telegram_group_mode: GROUP_MODE_MENTIONS.to_string(),
             telegram_bot_identity: true,
+            telegram_managed: false,
+            telegram_managed_bot_id: String::new(),
+            telegram_rotate_token: String::new(),
         }
     }
 }
@@ -169,6 +178,7 @@ pub fn load(app_data: &Path) -> Settings {
             // from a plaintext file keeps working before the first re-save.
             v.telegram_token = crate::seal::open_setting(&v.telegram_token);
             v.telegram_api_hash = crate::seal::open_setting(&v.telegram_api_hash);
+            v.telegram_rotate_token = crate::seal::open_setting(&v.telegram_rotate_token);
             v.normalize();
             v
         }
@@ -186,6 +196,7 @@ pub fn save(app_data: &Path, s: &Settings) -> std::io::Result<()> {
     let mut on_disk = s.clone();
     on_disk.telegram_token = crate::seal::seal_setting(&s.telegram_token);
     on_disk.telegram_api_hash = crate::seal::seal_setting(&s.telegram_api_hash);
+    on_disk.telegram_rotate_token = crate::seal::seal_setting(&s.telegram_rotate_token);
     // و-٦: نفس نمط tmp+rename، لكن عبر المساعد الموحّد الذي يضيف `sync_all`
     // قبل النقل — الإعدادات أهمّ ملف في التطبيق، وانقطاع التيار في اللحظة
     // الحرجة كان يفقد آخر كتابة (الملف المقطوع كان محفوظاً أصلاً).
@@ -205,7 +216,13 @@ pub fn needs_sealing(app_data: &Path) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return false;
     };
-    ["telegram_token", "telegram_api_hash"].iter().any(|k| {
+    [
+        "telegram_token",
+        "telegram_api_hash",
+        "telegram_rotate_token",
+    ]
+    .iter()
+    .any(|k| {
         v.get(*k)
             .and_then(|x| x.as_str())
             .map(|s| !s.is_empty() && !crate::seal::is_sealed(s))
@@ -485,6 +502,43 @@ mod tests {
         )
         .unwrap();
         assert!(!load(&dir).telegram_bot_identity);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn telegram_rotate_token_seals_at_rest_and_triggers_needs_sealing() {
+        let dir = tmp("tg_rotate_seal");
+        let s = Settings {
+            telegram_managed: true,
+            telegram_managed_bot_id: "88001".into(),
+            telegram_rotate_token: "rt_secret_fixture_value_012345".into(),
+            ..Default::default()
+        };
+        save(&dir, &s).unwrap();
+        let raw = std::fs::read_to_string(path(&dir)).unwrap();
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                !raw.contains("rt_secret_fixture_value_012345"),
+                "rotate token must never be written plaintext: {raw}"
+            );
+            assert!(raw.contains(crate::seal::MARKER));
+            assert!(!needs_sealing(&dir));
+        }
+        let reopened = load(&dir);
+        assert!(reopened.telegram_managed);
+        assert_eq!(reopened.telegram_managed_bot_id, "88001");
+        assert_eq!(
+            reopened.telegram_rotate_token,
+            "rt_secret_fixture_value_012345"
+        );
+
+        std::fs::write(
+            path(&dir),
+            r#"{"telegram_rotate_token":"plaintext_rotate_secret"}"#,
+        )
+        .unwrap();
+        assert!(needs_sealing(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

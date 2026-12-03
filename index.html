@@ -59,7 +59,7 @@
 </div>
 <!-- شريط إشعار التحديث المتاح (يُعرض عند اكتشاف إصدار أحدث في الخلفية أو الفحص) -->
 <div class="hidden flex items-center gap-3 bg-clay-accent/10 border border-clay-accent/30 rounded-xl p-3" id="update-banner">
-<span class="material-symbols-outlined text-clay-accent text-lg" data-icon="system_update">system_update</span>
+<span class="material-symbols-outlined text-clay-accent text-lg" data-icon="download">download</span>
 <span class="text-xs text-cream-text flex-1 leading-relaxed" id="update-banner-text"></span>
 <button class="inline-flex items-center gap-1 bg-clay-accent text-coal-bg rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-clay-accent/90 cursor-pointer shrink-0" data-i18n="upd_install_now" id="btn-update-banner-install" type="button">تحديث وتثبيت الآن</button>
 <button class="text-on-surface-variant hover:text-cream-text px-2 py-1 text-xs cursor-pointer shrink-0" data-i18n="upd_banner_dismiss" id="btn-update-banner-dismiss" type="button">لاحقاً</button>
@@ -476,22 +476,32 @@
 <span class="font-mono text-[10px] bg-clay-accent text-coal-bg px-1 rounded font-bold" id="tg-badge"></span>
 </button>
 </div>
-<div class="flex items-center justify-between py-1 border-t border-border-muted pt-3">
-<div class="flex flex-col gap-0.5 max-w-lg">
+<div class="flex items-start justify-between gap-4 py-1 border-t border-border-muted pt-3">
+<div class="flex flex-col gap-1 max-w-lg">
 <span class="text-xs font-bold text-cream-text" data-i18n="settings_group_mode">وضوح رسائل المجموعة:</span>
-<span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="settings_group_mode_hint">«بالمنشن فقط»: لا يرى البوت إلا ما وُجِّه إليه؛ والرسالة التي لا تذكره لا تصله أصلاً في مجموعة privacy mode فيها مفعّل. «كل الرسائل»: يراه ما لم يُقصد به أيضاً، فيلزم إطفاء privacy mode من @BotFather، وإلا لم يصل شيء.</span>
+<span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="settings_group_mode_short">يتحكّم بما يراه البوت داخل المجموعات (الافتراضي: عند الإشارة إليه فقط).</span>
+<details class="mt-1">
+<summary class="text-[11px] text-clay-accent/90 hover:text-clay-accent cursor-pointer select-none" data-i18n="settings_details_more">عرض التفاصيل…</summary>
+<span class="block mt-1.5 p-2.5 bg-coal-surface border border-border-muted/60 rounded-lg text-[11px] text-on-surface-variant leading-relaxed whitespace-pre-line" data-i18n="settings_group_mode_hint">• «بالمنشن فقط»: لا يعالج البوت إلا ما وُجِّه إليه — اذكره مع الرابط (والرسالة التي لا تذكره لا تصله أصلاً مع تفعيل privacy mode).
+• «كل الرسائل»: يرى كل الرسائل بعد إطفاء privacy mode من @BotFather، ويُرسل رابط غير المسموح إلى خاصّ المالك كبطاقة موافقة (✅ اسمح · ❌ ارفض · ♾️ اسمح دائماً) ولا معالجة قبل ضغطته؛ و«اسمح دائماً» تُضيفه إلى قائمة السماح.
+• حدّ: البوت لا يبدأ محادثة خاصة مع عضو لم يبدأها.</span>
+</details>
 </div>
-<select class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1 text-cream-text text-xs focus:outline-none focus:border-clay-accent" id="tg-group-mode">
+<select class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1 text-cream-text text-xs focus:outline-none focus:border-clay-accent shrink-0" id="tg-group-mode">
 <option data-i18n="settings_group_mode_mentions" selected="" value="mentions">بالمنشن فقط</option>
 <option data-i18n="settings_group_mode_all" value="all">كل الرسائل</option>
 </select>
 </div>
-<div class="flex items-center justify-between py-1 border-t border-border-muted pt-3">
-<div class="flex flex-col gap-0.5 max-w-lg">
+<div class="flex items-start justify-between gap-4 py-1 border-t border-border-muted pt-3">
+<div class="flex flex-col gap-1 max-w-lg">
 <span class="text-xs font-bold text-cream-text" data-i18n="tg_identity">استخدم اسم HaramLite وصورته للبوت</span>
-<span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="tg_identity_hint">الاسم يُعاد إلى ما كان عند الإلغاء. أما الصورة فتُزال عند الإلغاء ولا تُعاد — إذ لا سبيل لقراءة صورة البوت الحالية، فإن كانت لبوتك صورة تريدها فأعِدها من @BotFather. ومعرّف البوت نفسه (@…) لا يُغيَّر من هنا بل من @BotFather وحده.</span>
+<span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="tg_identity_short">يضبط اسم البوت إلى HaramLite ويرفع أيقونة التطبيق تلقائياً.</span>
+<details class="mt-1">
+<summary class="text-[11px] text-clay-accent/90 hover:text-clay-accent cursor-pointer select-none" data-i18n="settings_details_more">عرض التفاصيل…</summary>
+<span class="block mt-1.5 p-2.5 bg-coal-surface border border-border-muted/60 rounded-lg text-[11px] text-on-surface-variant leading-relaxed" data-i18n="tg_identity_hint">الاسم يُعاد إلى ما كان عند الإلغاء. أما الصورة فتُزال عند الإلغاء ولا تُعاد — إذ لا سبيل لقراءة صورة البوت الحالية، فإن كانت لبوتك صورة تريدها فأعِدها من @BotFather. ومعرّف البوت نفسه (@…) لا يُغيَّر من هنا بل من @BotFather وحده.</span>
+</details>
 </div>
-<label class="relative inline-flex items-center cursor-pointer">
+<label class="relative inline-flex items-center cursor-pointer shrink-0">
 <input class="sr-only peer" id="tg-bot-identity" type="checkbox"/>
 <div class="w-11 h-6 bg-surface-container peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-cream-text after:border-border-muted after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-clay-accent border border-border-muted"></div>
 </label>
@@ -507,8 +517,9 @@
 <span data-i18n="tg_stats">📊 إحصاءات</span>
 </button>
 </div>
+<span class="text-[11px] text-on-surface-variant/80 leading-relaxed" data-i18n="tg_tools_hint">«اضبط أوامر البوت» يُسجّل قائمة أوامر / السريعة في محادثتك الخاصة فقط. و«إحصاءات» تعرض مجموع الملفات المُسلَّمة عبر البوت بعد إتمام أول معالجة.</span>
 <span aria-live="polite" class="text-xs text-on-surface-variant block" id="tg-commands-note" role="status"></span>
-<span aria-live="polite" class="font-mono text-xs text-on-surface-variant block p-2.5 bg-coal-surface rounded-lg border border-border-muted/40" id="tg-stats-body" role="status"></span>
+<span aria-live="polite" class="font-mono text-xs text-on-surface-variant block p-2.5 bg-coal-surface rounded-lg border border-border-muted/40 whitespace-pre-line empty:hidden" id="tg-stats-body" role="status"></span>
 </div>
 </div>
 <!-- 🖥️ التحديث والصيانة -->
@@ -612,6 +623,27 @@
 <input class="form-checkbox text-clay-accent bg-surface-container-lowest border-border-muted rounded focus:ring-0" id="setting-telegram" type="checkbox"/>
 <span class="text-xs font-bold text-cream-text" data-i18n="tg_enable">تفعيل بوت تيليجرام</span>
 </label>
+<div class="flex flex-col gap-2.5 bg-coal-bg border border-border-muted rounded-xl p-3">
+<div class="flex flex-wrap items-center gap-2">
+<button class="flex items-center gap-1.5 bg-clay-accent/15 hover:bg-clay-accent/25 text-clay-accent border border-clay-accent/40 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-all" id="tg-managed-pair" type="button">
+<span class="material-symbols-outlined text-sm" data-icon="smart_toy">smart_toy</span>
+<span data-i18n="tg_managed_pair_btn">إنشاء وربط تلقائي بنقرة (QR)</span>
+</button>
+<button class="hidden flex items-center gap-1.5 bg-surface-container hover:bg-surface-container-high text-cream-text border border-border-muted px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all" id="tg-managed-rotate" type="button">
+<span class="material-symbols-outlined text-sm" data-icon="refresh">refresh</span>
+<span data-i18n="tg_managed_rotate_btn">تدوير توكن البوت</span>
+</button>
+</div>
+<span class="text-[11px] text-on-surface-variant/80 leading-relaxed" data-i18n="tg_managed_note">يستخدم الربط التلقائي وسيط tg.haramlite.com لإصدار البوت وتدوير توكنه؛ بينما يظل إدخال توكن @BotFather يدوياً أدناه محلياً بالكامل دون أي وسيط.</span>
+<div class="hidden flex flex-col items-center gap-2.5 pt-2 border-t border-border-muted" id="tg-managed-qr-box">
+<div class="bg-white p-2 rounded-xl border border-border-muted flex items-center justify-center" id="tg-managed-qr-svg"></div>
+<span aria-live="polite" class="text-xs text-on-surface-variant text-center leading-relaxed" id="tg-managed-qr-status" role="status"></span>
+<div class="flex items-center gap-2">
+<button class="bg-surface-container hover:bg-surface-container-high text-cream-text border border-border-muted px-3 py-1 rounded-lg text-xs cursor-pointer" data-i18n="tg_managed_open_link" id="tg-managed-qr-open" type="button">فتح في تيليجرام</button>
+<button class="bg-surface-container hover:bg-surface-container-high text-on-surface-variant border border-border-muted px-3 py-1 rounded-lg text-xs cursor-pointer" data-i18n="tg_managed_cancel" id="tg-managed-qr-cancel" type="button">إلغاء</button>
+</div>
+</div>
+</div>
 <label class="flex flex-col gap-1">
 <span class="text-xs text-on-surface-variant" data-i18n="tg_token">توكن البوت (من BotFather)</span>
 <input autocomplete="off" class="bg-surface-container-lowest border border-border-muted rounded-lg px-3 py-2 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" dir="ltr" id="tg-token" placeholder="123456:ABC-DEF…" spellcheck="false" type="password"/>

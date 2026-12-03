@@ -1537,13 +1537,16 @@ dependencies = [
 
 [[package]]
 name = "haramlite-rs"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
+ "crc32fast",
  "dirs 5.0.1",
+ "flate2",
  "getrandom 0.3.4",
  "hound",
  "notify",
  "ort",
+ "qrcode",
  "rayon",
  "rustfft",
  "serde",
@@ -2983,9 +2986,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -3172,6 +3175,12 @@ checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-xml"

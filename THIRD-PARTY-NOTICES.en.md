@@ -34,7 +34,7 @@
 |---|---|---|---|---|
 | FFmpeg | `bin/ffmpeg.exe` (126.1 MiB · 132,238,848 bytes) | `n8.1.2-52-g5a03dfa0f6-20260914` (a `BtbN/FFmpeg-Builds` build · `win64-lgpl`) | **LGPLv3** | ✅ `ffmpeg -version`: the configuration line carries `--enable-version3` and does **not** carry `--enable-gpl` · and the hash of our published asset is `sha256:799b9ee9…61dd4b` |
 | FFprobe | `bin/ffprobe.exe` (125.9 MiB · 132,033,536 bytes) | `n8.1.2-52-g5a03dfa0f6-20260914` (the same build) | **LGPLv3** | ✅ the same configuration line · and the hash of our published asset is `sha256:01af86fa…5b94dab` |
-| yt-dlp | `bin/yt-dlp.exe` (17.0 MB · 17,840,399 bytes) | **`2026.08.19`** (measured 2026-09-25 with `yt-dlp --version` on the shipped binary) | **Unlicense** | ✅ the GitHub page: `yt-dlp/yt-dlp` · and the hash of our asset is `sha256:66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a` (pinned in `repair.rs` and `fetch_redist.js`) |
+| yt-dlp | `bin/yt-dlp/yt-dlp.exe` (10,644,071 bytes; full `bin/yt-dlp/` dir: 144 files · 39.5 MiB · 41,394,803 bytes with `_internal/`; unpacked from `yt-dlp_win.zip` · 22.8 MiB · 23,918,721 bytes) | **`2026.11.23`** (measured with `yt-dlp --version` on the `onedir` bundle) | **Unlicense** | ✅ GitHub: `yt-dlp/yt-dlp` · archive hash of `yt-dlp_win.zip` `sha256:824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f` (pinned in `repair.rs` and `fetch_redist.js`) |
 | Separation model | `models/UVR-MDX-NET-Voc_FT.onnx` (63.7 MB) | UVR-MDX-NET | **MIT** — with mandatory attribution | ✅ its original is published in `TRvlvr/model_repo` (the `all_public_uvr_models` release) under the same name and size |
 | VC++ Redistributable | `vc_redist.x64.exe` (~24 MB · 25,635,768 bytes) | Microsoft | Microsoft's redistribution licence | ✅ the official page: `learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution` (its existence is verified) — and our obligation: including the reference to it alongside the distribution |
 
@@ -101,7 +101,7 @@
 
 ## ٣) Rust libraries (compiled into the binary)
 
-The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **594 packages, of which 593 are external**. The distribution by the licence field:
+The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **595 packages, of which 594 are external**. The distribution by the licence field:
 
 > **Measured 2026-09-25 on `0db0ade`:** **597 packages · 596 external** — matching exactly what was
 > recorded here. And **the number of distinct licence strings is ٣٢**, not ١٢: the table below was showing
@@ -119,13 +119,16 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 > feature disabled (the updater signs `.exe`/`.msi` directly, and dropping `zip 4.6.1` closes 6 CVEs)
 > ⇒ **594 packages · 593 external**, with the same **٣٢** distinct licence strings (`MIT OR Apache-2.0`
 > 280 · `MIT` 130 · `Apache-2.0 OR MIT` 57 · `Zlib OR Apache-2.0 OR MIT` 18 · `Apache-2.0 OR ISC OR MIT` 3).
+>
+> **Re-measured for 0.3.2:** adding `qrcode` (`default-features = false`, `MIT OR Apache-2.0`)
+> ⇒ **595 packages · 594 external**, with the same **٣٢** distinct licence strings (`MIT OR Apache-2.0` 281).
 > **And from now on the fidelity guard measures every row of the table** (`pnpm notices:fidelity`),
 > not the totals line alone — so a package pruned or added while its table row stays put trips the
 > guard by name.
 
 | Licence | Number of packages |
 |---|---|
-| `MIT OR Apache-2.0` | 280 |
+| `MIT OR Apache-2.0` | 281 |
 | `MIT` | 130 |
 | `Apache-2.0 OR MIT` | 57 |
 | `MIT/Apache-2.0` | 28 |

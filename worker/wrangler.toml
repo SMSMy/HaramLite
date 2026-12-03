@@ -1,0 +1,46 @@
+name = "haramlite-tg-broker"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+workers_dev = false
+
+routes = [
+  { pattern = "tg.haramlite.com", custom_domain = true }
+]
+
+[vars]
+MANAGER_BOT_USERNAME = "HaramLite_bot"
+ROTATE_COOLDOWN_SECS = "60"
+ROTATE_LEASE_SECS = "30"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "haramlite-tg-db"
+database_id = "dc0b5a61-a194-4aae-986d-0d3c3a098c0e"
+migrations_dir = "migrations"
+
+# Cloudflare Workers Rate Limiting bindings (period must be 10 or 60 seconds).
+# Note: /tg/webhook is intentionally NOT IP-rate-limited (Telegram uses shared IPs);
+# it relies on constant-time X-Telegram-Bot-Api-Secret-Token verification before any D1 read/write.
+[[ratelimits]]
+name = "RL_START"
+namespace_id = "1001"
+[ratelimits.simple]
+limit = 10
+period = 60
+
+[[ratelimits]]
+name = "RL_POLL"
+namespace_id = "1002"
+[ratelimits.simple]
+limit = 60
+period = 60
+
+[[ratelimits]]
+name = "RL_REPLACE"
+namespace_id = "1003"
+[ratelimits.simple]
+limit = 10
+period = 60
+
+[triggers]
+crons = ["*/15 * * * *"]

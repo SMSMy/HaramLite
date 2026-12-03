@@ -25,19 +25,36 @@ export type RustSettings = Record<string, unknown>;
  *  `null` = "unknown" and tells the backend to keep what it already has. */
 let tgToken: string | null = null;
 let tgApiHash: string | null = null;
+let tgTokenDirty = false;
+let tgApiHashDirty = false;
+let tgManaged = false;
+let tgManagedBotId = '';
 
 /** أسرار تيليجرام: بقيت في الذاكرة هنا، ويكتبها main.ts عبر هذه المُعيِّنات. */
 export function setTelegramCredentials(token: string | null, apiHash: string | null): void {
   tgToken = token;
   tgApiHash = apiHash;
+  tgTokenDirty = false;
+  tgApiHashDirty = false;
 }
 
-export function setTelegramToken(token: string | null): void {
+export function setTelegramToken(token: string | null, dirty = false): void {
   tgToken = token;
+  tgTokenDirty = dirty;
 }
 
-export function setTelegramApiHash(apiHash: string | null): void {
+export function setTelegramApiHash(apiHash: string | null, dirty = false): void {
   tgApiHash = apiHash;
+  tgApiHashDirty = dirty;
+}
+
+export function isTelegramTokenDirty(): boolean {
+  return tgTokenDirty;
+}
+
+export function setTelegramManaged(managed: boolean, botId: string): void {
+  tgManaged = managed;
+  tgManagedBotId = botId;
 }
 /** Mirror of the backend's `autostart_asked` (1.10): it lives in Rust only
  *  (no localStorage copy, like the autostart truth itself), so every
@@ -128,8 +145,9 @@ export function collectSettings(): RustSettings {
     telegram_enabled: localStorage.getItem('hl.tg') === '1',
     // Secrets are NOT kept in localStorage (a second plaintext copy at rest,
     // which also defeated sealing them in settings.json). `null` ⇒ the backend
-    // keeps its stored value; the panel loads them from Rust into memory.
-    telegram_token: tgToken,
+    // keeps its stored value; send only when the user explicitly edited the field
+    // so an unrelated pushSettings() never overwrites an auto-rotated managed token.
+    telegram_token: tgTokenDirty ? tgToken : null,
     telegram_user_id: localStorage.getItem('hl.tg_owner') || '',
     telegram_audio_only: localStorage.getItem('hl.tg_audio') === '1',
     // م٥: هوية البوت (اسم HaramLite وصورته) — بنمط `ytdlp_auto_update` أعلاه:
@@ -140,7 +158,10 @@ export function collectSettings(): RustSettings {
     telegram_group_mode: groupModeFrom(localStorage.getItem('hl.tg_group_mode')),
     telegram_local_url: localStorage.getItem('hl.tg_local') || '',
     telegram_api_id: localStorage.getItem('hl.tg_api_id') || '',
-    telegram_api_hash: tgApiHash,
+    telegram_api_hash: tgApiHashDirty ? tgApiHash : null,
+    telegram_managed: tgManaged,
+    telegram_managed_bot_id: tgManagedBotId,
+    telegram_rotate_token: null,
     log_open: logOpenState(),
     // Defaults to ON: a missing key must not silently stop the 24h yt-dlp
     // update, which is what keeps downloads working when a site changes.
@@ -236,8 +257,14 @@ export function pushSettings(): void {
       value.telegram_local_url_confirmed = true;
       tgLocalConfirmed = raw;
     }
-    invoke('set_settings', { value }).catch((e) =>
-      console.error('set_settings failed', e));
+    const sentToken = value.telegram_token;
+    const sentApiHash = value.telegram_api_hash;
+    invoke('set_settings', { value })
+      .then(() => {
+        if (sentToken !== null && tgToken === sentToken) tgTokenDirty = false;
+        if (sentApiHash !== null && tgApiHash === sentApiHash) tgApiHashDirty = false;
+      })
+      .catch((e) => console.error('set_settings failed', e));
   }, 300);
 }
 
@@ -249,6 +276,8 @@ export async function seedSettings(): Promise<void> {
     // 1.10: seed the autostart_asked mirror from backend truth (Rust-only field).
     if (typeof s.autostart_asked === 'boolean') autostartAsked = s.autostart_asked;
     if (typeof s.bridge_auto_asked === 'boolean') bridgeAutoAsked = s.bridge_auto_asked;
+    if (typeof s.telegram_managed === 'boolean') tgManaged = s.telegram_managed;
+    if (typeof s.telegram_managed_bot_id === 'string') tgManagedBotId = s.telegram_managed_bot_id;
     // ج2: بذرة مرآة آخر قيمة مؤكَّدة من حقيقة الخلف — نمط `autostartAsked`:
     // ما في settings.json ما كان ليُحفَظ إلا عبر البوابة، فهي «آخر قيمة
     // مؤكَّدة» وكل حفظٍ عَرَضيٍّ بعدها يمرّ بلا حوارٍ زائد (البوابة الرستية

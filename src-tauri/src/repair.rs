@@ -68,9 +68,9 @@ pub const COMPONENTS: &[Component] = &[
     },
     Component {
         key: "yt-dlp",
-        asset: "yt-dlp.exe",
-        local: "yt-dlp.exe",
-        sha256: "66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a",
+        asset: "yt-dlp_win.zip",
+        local: "yt-dlp/yt-dlp.exe",
+        sha256: "824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f",
         subdir: "bin",
         label: "yt-dlp (التنزيل من الروابط)",
     },
@@ -92,15 +92,42 @@ pub struct HealthRow {
     pub path: Option<String>,
 }
 
-fn component_path(c: &Component) -> PathBuf {
-    let exe = std::env::current_exe().unwrap_or_default();
-    let base = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    base.join(c.subdir).join(c.local)
+fn dir_is_writable(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(".hl_write_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(f) => {
+            drop(f);
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn choose_repair_base(
+    is_portable: bool,
+    exe_dir: &Path,
+    user_data_dir: &Path,
+    exe_subdir_writable: bool,
+) -> PathBuf {
+    if is_portable && exe_subdir_writable {
+        exe_dir.to_path_buf()
+    } else {
+        user_data_dir.to_path_buf()
+    }
 }
 
 fn is_ok(c: &Component) -> bool {
     match c.key {
         "model" => crate::separator::resolve_model_pub().is_ok(),
+        "yt-dlp" => crate::yt_dlp::resolve_ytdlp().is_some(),
         _ => crate::media::resolve_tool(c.key).is_ok(),
     }
 }
@@ -117,6 +144,7 @@ pub fn health_rows() -> Vec<HealthRow> {
                     "model" => crate::separator::resolve_model_pub()
                         .ok()
                         .map(|p| p.display().to_string()),
+                    "yt-dlp" => crate::yt_dlp::resolve_ytdlp().map(|p| p.display().to_string()),
                     _ => crate::media::resolve_tool(c.key)
                         .ok()
                         .map(|p| p.display().to_string()),
@@ -134,6 +162,80 @@ pub fn health_rows() -> Vec<HealthRow> {
         .collect()
 }
 
+fn install_verified_zip_component(
+    zip_path: &Path,
+    c: &Component,
+    use_user_tools: bool,
+    tools_dir: &Path,
+    exe_bin_dir: &Path,
+) -> Result<PathBuf, String> {
+    let stage_and_validate = |staging_dir: &Path| -> Result<PathBuf, String> {
+        let _ = std::fs::remove_dir_all(staging_dir);
+        let staged_exe = match crate::yt_dlp::extract_and_stage_ytdlp_zip(zip_path, staging_dir) {
+            Ok(exe) => exe,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(staging_dir);
+                return Err(e);
+            }
+        };
+        if !staged_exe.is_file() || !staging_dir.join("_internal").is_dir() {
+            let _ = std::fs::remove_dir_all(staging_dir);
+            return Err("محتويات yt-dlp (_internal أو التنفيذي) ناقصة بعد فكّ الأرشيف".into());
+        }
+        if let Err(e) = std::fs::write(staging_dir.join(".source.sha256"), c.sha256) {
+            let _ = std::fs::remove_dir_all(staging_dir);
+            return Err(format!("تعذّر حفظ بصمة المصدر: {e}"));
+        }
+        Ok(staged_exe)
+    };
+
+    if use_user_tools {
+        std::fs::create_dir_all(tools_dir)
+            .map_err(|e| format!("تعذّر إنشاء مجلد الأدوات {}: {e}", tools_dir.display()))?;
+        let staging_dir = tools_dir.join(format!("repair-staging-{}", std::process::id()));
+        let _ = stage_and_validate(&staging_dir)?;
+        let res = crate::yt_dlp::install_staged_onedir(tools_dir, &staging_dir, "repaired");
+        if res.is_err() {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+        }
+        return res;
+    }
+
+    let install_dir = exe_bin_dir.join("yt-dlp");
+    let staging_dir = exe_bin_dir.join(format!("{}.staging-{}", c.key, std::process::id()));
+    let prev_dir = exe_bin_dir.join(format!("{}.previous-{}", c.key, std::process::id()));
+    let _ = stage_and_validate(&staging_dir)?;
+
+    let _ = std::fs::remove_dir_all(&prev_dir);
+    let had_existing = install_dir.exists();
+    if had_existing {
+        if let Err(e) = std::fs::rename(&install_dir, &prev_dir) {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return Err(format!(
+                "تعذّر نقل النسخة السابقة {}: {e}",
+                install_dir.display()
+            ));
+        }
+    }
+    if let Err(e) = std::fs::rename(&staging_dir, &install_dir) {
+        if had_existing {
+            let _ = std::fs::rename(&prev_dir, &install_dir);
+        }
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(format!("تعذّر التثبيت في {}: {e}", install_dir.display()));
+    }
+    let _ = std::fs::remove_dir_all(&prev_dir);
+    let legacy_onefile = exe_bin_dir.join(if cfg!(windows) {
+        "yt-dlp.exe"
+    } else {
+        "yt-dlp"
+    });
+    if legacy_onefile.is_file() {
+        let _ = std::fs::remove_file(&legacy_onefile);
+    }
+    Ok(exe_bin_dir.join(c.local))
+}
+
 /// Download one component from the `assets-v1` release and verify its SHA-256
 /// BEFORE promoting it into place (atomic rename on the same volume).
 ///
@@ -147,10 +249,10 @@ pub fn repair(key: &str, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
         .find(|c| c.key == key)
         .ok_or_else(|| format!("مكوّن غير معروف: {key}"))?;
 
-    let dest = component_path(c);
-    let parent = dest.parent().ok_or_else(|| "مسار غير صالح".to_string())?;
-    std::fs::create_dir_all(parent)
-        .map_err(|e| format!("تعذر إنشاء المجلد {}: {e}", parent.display()))?;
+    let exe = std::env::current_exe().unwrap_or_default();
+    let exe_dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let user_data_dir = crate::paths::data_dir();
+    let portable = crate::paths::is_portable();
 
     let url = format!("{ASSET_BASE}/{}", c.asset);
     tracing::info!(target: "repair", "repairing {} ← {url}", c.key);
@@ -166,10 +268,34 @@ pub fn repair(key: &str, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
 
-    download_and_verify(resp.into_reader(), &dest, total, c.sha256, progress)?;
-    tracing::info!(target: "repair", "{} repaired ✓", c.key);
+    let installed = if c.asset.ends_with(".zip") {
+        let exe_bin = exe_dir.join(c.subdir);
+        let use_user_tools = !portable || !dir_is_writable(&exe_bin);
+        let tools_dir = crate::yt_dlp::tools_ytdlp_dir();
+        let work_dir = if use_user_tools {
+            tools_dir.clone()
+        } else {
+            exe_bin.clone()
+        };
+        std::fs::create_dir_all(&work_dir)
+            .map_err(|e| format!("تعذر إنشاء المجلد {}: {e}", work_dir.display()))?;
+        let zip_tmp = work_dir.join(format!("{}.zip.verified", c.key));
+        let _zip_guard = crate::scratch::ScratchGuard::new(&zip_tmp);
+        download_and_verify(resp.into_reader(), &zip_tmp, total, c.sha256, progress)?;
+        install_verified_zip_component(&zip_tmp, c, use_user_tools, &tools_dir, &exe_bin)?
+    } else {
+        let writable = dir_is_writable(&exe_dir.join(c.subdir));
+        let base = choose_repair_base(portable, &exe_dir, &user_data_dir, writable);
+        let dest = base.join(c.subdir).join(c.local);
+        let parent = dest.parent().ok_or_else(|| "مسار غير صالح".to_string())?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("تعذر إنشاء المجلد {}: {e}", parent.display()))?;
+        download_and_verify(resp.into_reader(), &dest, total, c.sha256, progress)?;
+        dest
+    };
+    tracing::info!(target: "repair", "{} repaired ✓ ({})", c.key, installed.display());
     progress(1.0);
-    Ok(dest)
+    Ok(installed)
 }
 
 /// Stream the response body into `<dest>.download` (hashing as it goes), verify
@@ -236,7 +362,13 @@ mod tests {
     #[test]
     fn every_binary_component_installs_under_the_name_the_app_resolves() {
         for c in COMPONENTS.iter().filter(|c| c.key != "model") {
-            let expected = if cfg!(windows) {
+            let expected = if c.key == "yt-dlp" {
+                if cfg!(windows) {
+                    "yt-dlp/yt-dlp.exe".to_string()
+                } else {
+                    "yt-dlp/yt-dlp".to_string()
+                }
+            } else if cfg!(windows) {
                 format!("{}.exe", c.key)
             } else {
                 c.key.to_string()
@@ -250,6 +382,11 @@ mod tests {
                 expected
             );
         }
+        let ytdlp = COMPONENTS
+            .iter()
+            .find(|c| c.key == "yt-dlp")
+            .expect("yt-dlp component");
+        assert_eq!(ytdlp.asset, "yt-dlp_win.zip");
         let ffmpeg = COMPONENTS
             .iter()
             .find(|c| c.key == "ffmpeg")
@@ -354,6 +491,13 @@ mod tests {
             .find(|c| c.key == "yt-dlp")
             .expect("yt-dlp component");
         let dest = dir.join(ytdlp.local);
+        if let Some(p) = dest.parent() {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let dest_leaf = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
 
         // البصمة المثبَّتة معبَّثة ببايت واحد ⇒ الفشل، والرسالة تسمّي الملف.
         let tampered = {
@@ -372,9 +516,9 @@ mod tests {
         )
         .expect_err("بصمة مُعبَّثة يجب أن تفشل");
         assert!(
-            err.contains(ytdlp.local),
+            err.contains(&dest_leaf),
             "رسالة الفشل يجب أن تسمّي الملف «{}»: {err}",
-            ytdlp.local
+            dest_leaf
         );
         assert!(!dest.exists(), "لا يُرقّى ملف ببصمة منحرفة");
         assert!(
@@ -416,5 +560,136 @@ mod tests {
                 assert_ne!(a.sha256, b.sha256, "بصمة مكرَّرة بين {} و{}", a.key, b.key);
             }
         }
+    }
+
+    #[test]
+    fn choose_repair_base_uses_user_data_for_installed_or_readonly_builds() {
+        let exe = Path::new(r"C:\Program Files\HaramLite");
+        let user = Path::new(r"C:\Users\u\AppData\Local\com.harammute.haramlite");
+        assert_eq!(choose_repair_base(false, exe, user, true), user);
+        assert_eq!(choose_repair_base(false, exe, user, false), user);
+        assert_eq!(choose_repair_base(true, exe, user, false), user);
+        assert_eq!(choose_repair_base(true, exe, user, true), exe);
+    }
+
+    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let name_b = name.as_bytes();
+            let crc = crc32fast::hash(data);
+            let len = data.len() as u32;
+
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes()); // stored
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&0x031Eu16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&crc.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&len.to_le_bytes());
+            cd.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(name_b);
+        }
+        let cd_off = out.len() as u32;
+        let cd_sz = cd.len() as u32;
+        out.extend_from_slice(&cd);
+        let cnt = entries.len() as u16;
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&cnt.to_le_bytes());
+        out.extend_from_slice(&cnt.to_le_bytes());
+        out.extend_from_slice(&cd_sz.to_le_bytes());
+        out.extend_from_slice(&cd_off.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn install_verified_zip_component_succeeds_for_user_tools_and_portable_swap() {
+        let root = std::env::temp_dir().join(format!("hl_repair_zip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ytdlp = COMPONENTS
+            .iter()
+            .find(|c| c.key == "yt-dlp")
+            .expect("yt-dlp component");
+
+        let zip_path = root.join("yt-dlp_win.zip");
+        let zip_bytes = build_stored_zip(&[
+            ("yt-dlp.exe", b"NEW_EXE"),
+            ("_internal/python.dll", b"NEW_DLL"),
+        ]);
+        std::fs::write(&zip_path, zip_bytes).unwrap();
+
+        // 1. Installed / read-only exe_bin mode -> user tools_dir + current.txt
+        let tools_dir = root.join("user_data").join("tools").join("yt-dlp");
+        let ro_exe_bin = root.join("ProgramFiles").join("bin");
+        let user_exe =
+            install_verified_zip_component(&zip_path, ytdlp, true, &tools_dir, &ro_exe_bin)
+                .expect("user tools zip install must succeed");
+        assert!(user_exe.is_file());
+        assert_eq!(
+            crate::yt_dlp::resolve_active_onedir(&tools_dir).as_deref(),
+            Some(user_exe.as_path())
+        );
+
+        // 2. Portable writable exe_bin mode with existing yt-dlp/ and legacy yt-dlp.exe
+        let exe_bin = root.join("portable").join("bin");
+        let old_dir = exe_bin.join("yt-dlp");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("yt-dlp.exe"), b"OLD_EXE").unwrap();
+        std::fs::write(old_dir.join("stale.txt"), b"OLD_STALE").unwrap();
+        let legacy_exe = exe_bin.join(if cfg!(windows) {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        });
+        std::fs::write(&legacy_exe, b"LEGACY_ONEFILE").unwrap();
+
+        let port_exe =
+            install_verified_zip_component(&zip_path, ytdlp, false, &tools_dir, &exe_bin)
+                .expect("portable swap must succeed");
+        assert_eq!(std::fs::read(&port_exe).unwrap(), b"NEW_EXE");
+        assert_eq!(
+            std::fs::read(exe_bin.join("yt-dlp").join("_internal").join("python.dll")).unwrap(),
+            b"NEW_DLL"
+        );
+        assert!(!old_dir.join("stale.txt").exists());
+        assert!(
+            !legacy_exe.exists(),
+            "legacy onefile must be removed on swap"
+        );
+        assert_eq!(
+            std::fs::read_to_string(old_dir.join(".source.sha256")).unwrap(),
+            ytdlp.sha256
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

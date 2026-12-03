@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import https from 'https';
 import path from 'path';
+import zlib from 'zlib';
 
 // ── vc_redist (unchanged behavior) ──────────────────────────────────────
 const redistUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
@@ -38,7 +39,7 @@ const ASSET_BASE = 'https://github.com/SMSMy/HaramLite/releases/download/assets-
 const COMPONENTS = [
     { asset: 'ffmpeg-lgpl.exe', dest: 'ffmpeg.exe', subdir: 'bin', sha256: '799b9ee9484f1cb7eeee997099afc8ab8cda7a2a9bd52615d5ddf3770561dd4b' },
     { asset: 'ffprobe-lgpl.exe', dest: 'ffprobe.exe', subdir: 'bin', sha256: '01af86fa4b71fd53c11862ecbc7089519cdf9fe7403b821ceee860f415b94dab' },
-    { asset: 'yt-dlp.exe', dest: 'yt-dlp.exe', subdir: 'bin', sha256: '66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a' },
+    { asset: 'yt-dlp_win.zip', dest: 'yt-dlp/yt-dlp.exe', subdir: 'bin', sha256: '824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f' },
     { asset: 'UVR-MDX-NET-Voc_FT.onnx', dest: 'UVR-MDX-NET-Voc_FT.onnx', subdir: 'models', sha256: '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111' },
 ];
 const MIN_COMPONENT_BYTES = 1 * 1024 * 1024;
@@ -122,7 +123,189 @@ function sha256File(filePath) {
  * إن خالف. والملف المخالف **لا يُحذف ولا يُستبدل** هنا: القرار للمستخدم، والحذف
  * الصامت لعمل قد يكون مقصوداً أسوأ من الفشل الصريح.
  */
+const MAX_ZIP_ENTRIES = 4096;
+const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 200 * 1024 * 1024;
+const WIN_RESERVED_STEMS = new Set([
+    'CON', 'PRN', 'AUX', 'NUL',
+    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+]);
+
+function hasUnsafeControlOrWinChar(s) {
+    for (let i = 0; i < s.length; i += 1) {
+        const code = s.charCodeAt(i);
+        if (code < 0x20 || '<>"|?*'.includes(s[i])) return true;
+    }
+    return false;
+}
+
+function sanitizeZipEntryPath(name) {
+    if (!name || name.startsWith('/') || name.startsWith('\\') || name.includes(':') || hasUnsafeControlOrWinChar(name)) {
+        throw new Error(`Unsafe ZIP entry path: ${name}`);
+    }
+    const isDir = name.endsWith('/') || name.endsWith('\\');
+    const segs = [];
+    for (const seg of name.split(/[\\/]/)) {
+        if (!seg || seg === '.') continue;
+        if (seg === '..') throw new Error(`Zip-slip path rejected: ${name}`);
+        if (seg.endsWith(' ') || seg.endsWith('.')) throw new Error(`Unsafe trailing dot/space in ZIP entry: ${name}`);
+        const stem = seg.replace(/[ .]+$/, '').split('.')[0].replace(/[ .]+$/, '').toUpperCase();
+        if (WIN_RESERVED_STEMS.has(stem)) throw new Error(`Windows reserved name rejected in ZIP: ${name}`);
+        segs.push(seg);
+    }
+    return { rel: segs.join(path.sep), normKey: segs.join('/').toLowerCase(), isDir };
+}
+
+function extractZipSafely(zipPath, destDir) {
+    const buf = fs.readFileSync(zipPath);
+    if (buf.length < 22) throw new Error('ZIP archive too small');
+    let eocd = -1;
+    const minOff = Math.max(0, buf.length - 65557);
+    for (let i = buf.length - 22; i >= minOff; i -= 1) {
+        if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd < 0) throw new Error('EOCD not found in ZIP archive');
+    const total = buf.readUInt16LE(eocd + 10);
+    const cdSize = buf.readUInt32LE(eocd + 12);
+    const cdOffset = buf.readUInt32LE(eocd + 16);
+    if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw new Error('ZIP64 not supported');
+    if (total > MAX_ZIP_ENTRIES) throw new Error(`ZIP entry count (${total}) exceeds cap (${MAX_ZIP_ENTRIES})`);
+    if (cdOffset + cdSize > eocd) throw new Error('Invalid Central Directory bounds');
+    fs.mkdirSync(destDir, { recursive: true });
+    const seenFiles = new Set();
+    const seenDirs = new Set();
+    const fileAncestors = new Set();
+    let totalExtracted = 0;
+    let pos = cdOffset;
+    for (let idx = 0; idx < total; idx += 1) {
+        if (pos + 46 > cdOffset + cdSize || buf.readUInt32LE(pos) !== 0x02014b50) throw new Error('Invalid Central Directory signature');
+        const versionMadeBy = buf.readUInt16LE(pos + 4);
+        const flags = buf.readUInt16LE(pos + 8);
+        const method = buf.readUInt16LE(pos + 10);
+        const crc32 = buf.readUInt32LE(pos + 16);
+        const compSize = buf.readUInt32LE(pos + 20);
+        const uncompSize = buf.readUInt32LE(pos + 24);
+        const nameLen = buf.readUInt16LE(pos + 28);
+        const extraLen = buf.readUInt16LE(pos + 30);
+        const commentLen = buf.readUInt16LE(pos + 32);
+        const extAttrs = buf.readUInt32LE(pos + 38);
+        const lfhOff = buf.readUInt32LE(pos + 42);
+        const recEnd = pos + 46 + nameLen + extraLen + commentLen;
+        if (recEnd > cdOffset + cdSize) throw new Error('Truncated Central Directory entry');
+        const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+        pos = recEnd;
+        if ((flags & 1) !== 0) throw new Error(`Encrypted ZIP entry rejected: ${name}`);
+        const posixType = (extAttrs >>> 16) & 0o170000;
+        if (posixType === 0o120000) throw new Error(`Symlink ZIP entry rejected: ${name}`);
+        if ((versionMadeBy >> 8) === 3 && posixType !== 0 && posixType !== 0o100000 && posixType !== 0o040000) {
+            throw new Error(`Special POSIX ZIP entry rejected: ${name}`);
+        }
+        if (uncompSize > MAX_ENTRY_BYTES) throw new Error(`ZIP entry exceeds size cap: ${name}`);
+        const { rel, normKey, isDir } = sanitizeZipEntryPath(name);
+        if (!rel) continue;
+        if (isDir) {
+            if (seenFiles.has(normKey)) throw new Error(`Duplicate/colliding ZIP path rejected: ${name}`);
+            seenDirs.add(normKey);
+            fs.mkdirSync(path.join(destDir, rel), { recursive: true });
+            continue;
+        }
+        if (seenFiles.has(normKey) || seenDirs.has(normKey) || fileAncestors.has(normKey)) {
+            throw new Error(`Duplicate/colliding ZIP path rejected: ${name}`);
+        }
+        const parts = normKey.split('/');
+        for (let k = 1; k < parts.length; k += 1) {
+            const anc = parts.slice(0, k).join('/');
+            if (seenFiles.has(anc)) throw new Error(`Duplicate/colliding ZIP ancestor rejected: ${name}`);
+            fileAncestors.add(anc);
+        }
+        seenFiles.add(normKey);
+        if (lfhOff + 30 > cdOffset || buf.readUInt32LE(lfhOff) !== 0x04034b50) throw new Error(`Invalid LFH for ${name}`);
+        if (buf.readUInt16LE(lfhOff + 8) !== method) throw new Error(`LFH compression method mismatch for ${name}`);
+        const lfhNameLen = buf.readUInt16LE(lfhOff + 26);
+        const lfhExtraLen = buf.readUInt16LE(lfhOff + 28);
+        const dataStart = lfhOff + 30 + lfhNameLen + lfhExtraLen;
+        if (dataStart + compSize > cdOffset) throw new Error(`Compressed data out of bounds for ${name}`);
+        const slice = buf.subarray(dataStart, dataStart + compSize);
+        let data;
+        if (method === 0) {
+            if (compSize !== uncompSize) throw new Error(`Stored entry size mismatch for ${name}`);
+            data = slice;
+        } else if (method === 8) {
+            data = zlib.inflateRawSync(slice, { maxOutputLength: MAX_ENTRY_BYTES });
+        } else {
+            throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
+        }
+        totalExtracted += data.length;
+        if (totalExtracted > MAX_TOTAL_BYTES) throw new Error(`ZIP total extracted size exceeds ${MAX_TOTAL_BYTES} bytes`);
+        if (data.length !== uncompSize) throw new Error(`Size mismatch extracting ${name}`);
+        if ((zlib.crc32(data) >>> 0) !== crc32) throw new Error(`CRC-32 mismatch extracting ${name}`);
+        const outPath = path.join(destDir, rel);
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, data, { flag: 'wx' });
+    }
+    const leafExe = path.join(destDir, 'yt-dlp.exe');
+    if (!fs.existsSync(leafExe)) {
+        const items = fs.readdirSync(destDir);
+        if (items.length === 1) {
+            const sub = path.join(destDir, items[0]);
+            if (fs.statSync(sub).isDirectory() && fs.existsSync(path.join(sub, 'yt-dlp.exe'))) {
+                for (const child of fs.readdirSync(sub)) {
+                    fs.renameSync(path.join(sub, child), path.join(destDir, child));
+                }
+                fs.rmdirSync(sub);
+            }
+        }
+    }
+    if (!fs.existsSync(leafExe)) throw new Error('yt-dlp.exe missing after ZIP extraction');
+}
+
+function legacyOnefilePath(comp) {
+    if (!comp.asset.endsWith('.zip') || !comp.dest.includes('/')) return null;
+    return path.join(process.cwd(), comp.subdir, path.basename(comp.dest));
+}
+
+function enforceOrCleanLegacyOnefile(comp, opts) {
+    const legacy = legacyOnefilePath(comp);
+    if (!legacy || !fs.existsSync(legacy)) return;
+    if (opts.verify) {
+        fail(
+            `✗ عُثر على الملف القديم ${legacy} بجانب حزمة ${comp.dest} — احذفه حتى لا يشحن المثبّت النسختين معاً (+23 MB).`
+        );
+    }
+    fs.unlinkSync(legacy);
+    console.log(`Removed stale legacy onefile binary: ${legacy}`);
+}
+
 async function verifyExisting(dest, comp, opts) {
+    if (comp.asset.endsWith('.zip')) {
+        enforceOrCleanLegacyOnefile(comp, opts);
+        const installDir = path.dirname(dest);
+        const stampPath = path.join(installDir, '.source.sha256');
+        const actual = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, 'utf8').trim() : '(missing .source.sha256)';
+        const hasInternal = fs.existsSync(path.join(installDir, '_internal'));
+        if (actual === comp.sha256 && hasInternal) {
+            console.log(`${comp.dest} already exists and matches its pinned archive SHA-256 — skipping download.`);
+            return true;
+        }
+        if (opts.allowForeign) {
+            console.warn(
+                `⚠ ${comp.dest} موجود ببصمة مختلفة — مُرِّر بـ--allow-foreign (لمطوّر يُبقي أداة أحدث عمداً).\n` +
+                `    المقروء:  ${actual}\n    المثبَّت: ${comp.sha256}`
+            );
+            return true;
+        }
+        fail(
+            `✗ ${comp.dest} موجود لكن بصمته لا تطابق المثبَّتة — لا تُشحن بايتات أجنبية.\n` +
+            `    الملف:    ${dest}\n` +
+            `    المقروء:  ${actual}\n` +
+            `    المثبَّت: ${comp.sha256}`
+        );
+        return false;
+    }
     const size = fs.statSync(dest).size;
     const actual = await sha256File(dest);
     if (actual === comp.sha256) {
@@ -157,12 +340,16 @@ async function fetchComponent(comp, opts) {
     if (opts.verify) {
         fail(`✗ ${comp.dest} مفقود — و--verify لا ينزّل شيئاً (والمطلوب قبل البناء: sha256 ${comp.sha256})`);
     }
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const isZip = comp.asset.endsWith('.zip');
+    const dlTarget = isZip
+        ? path.join(process.cwd(), comp.subdir, comp.asset)
+        : dest;
+    fs.mkdirSync(path.dirname(dlTarget), { recursive: true });
     const url = `${opts.assetUrlBase}/${comp.asset}`;
     console.log(`Downloading ${comp.asset} (~large, one-time on clean runners)...`);
     try {
-        await downloadToFile(url, dest);
-        const tmp = dest + '.download';
+        await downloadToFile(url, dlTarget);
+        const tmp = dlTarget + '.download';
         const size = fs.statSync(tmp).size;
         if (size < MIN_COMPONENT_BYTES) {
             fs.unlinkSync(tmp);
@@ -173,10 +360,23 @@ async function fetchComponent(comp, opts) {
             fs.unlinkSync(tmp);
             fail(`✗ ${comp.asset} SHA-256 mismatch:\n  got      ${actual}\n  expected ${comp.sha256}`);
         }
-        fs.renameSync(tmp, dest);
-        console.log(`${comp.asset} verified (${size} bytes, sha256 ok) → ${comp.dest}`);
+        if (isZip) {
+            const installDir = path.dirname(dest);
+            const stagingDir = installDir + `.staging-${process.pid}`;
+            fs.rmSync(stagingDir, { recursive: true, force: true });
+            extractZipSafely(tmp, stagingDir);
+            fs.writeFileSync(path.join(stagingDir, '.source.sha256'), comp.sha256);
+            fs.rmSync(installDir, { recursive: true, force: true });
+            fs.renameSync(stagingDir, installDir);
+            fs.unlinkSync(tmp);
+            enforceOrCleanLegacyOnefile(comp, opts);
+            console.log(`${comp.asset} verified & extracted (${size} bytes, sha256 ok) → ${comp.dest}`);
+        } else {
+            fs.renameSync(tmp, dest);
+            console.log(`${comp.asset} verified (${size} bytes, sha256 ok) → ${comp.dest}`);
+        }
     } catch (err) {
-        try { fs.unlinkSync(dest + '.download'); } catch { /* already gone */ }
+        try { fs.unlinkSync(dlTarget + '.download'); } catch { /* already gone */ }
         fail(`✗ Failed fetching ${comp.asset}: ${err.message}`);
     }
 }

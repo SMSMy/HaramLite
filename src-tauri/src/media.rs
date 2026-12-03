@@ -101,16 +101,18 @@ fn tool_exe_name(tool: &str) -> String {
     }
 }
 
-/// Resolve bundled tools. Order: env override → exe_dir/bin → project bin.
+/// Resolve bundled tools. Order: env override → exe_dir/bin → user data bin → project bin.
 pub fn resolve_tool(tool: &str) -> Result<PathBuf, MediaError> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let tools_dir = std::env::var_os("HARAMLITE_TOOLS_DIR").map(PathBuf::from);
+    let user_bin = Some(crate::paths::data_dir().join("bin"));
     let cwd = std::env::current_dir().ok();
-    resolve_tool_in(
+    resolve_tool_in_with_user(
         tools_dir.as_deref(),
         exe_dir.as_deref(),
+        user_bin.as_deref(),
         cwd.as_deref(),
         tool,
     )
@@ -127,9 +129,20 @@ pub fn resolve_tool(tool: &str) -> Result<PathBuf, MediaError> {
 /// `%LOCALAPPDATA%\Programs\HaramLite` reached `C:\bin\ffmpeg.exe`, and a
 /// stranger's ffmpeg there outranked the tool we ship. `HARAMLITE_TOOLS_DIR`
 /// stays first (the e2e harness pins its tools through it).
+#[cfg(test)]
 pub(crate) fn resolve_tool_in(
     tools_dir: Option<&Path>,
     exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+    tool: &str,
+) -> Result<PathBuf, MediaError> {
+    resolve_tool_in_with_user(tools_dir, exe_dir, None, cwd, tool)
+}
+
+pub(crate) fn resolve_tool_in_with_user(
+    tools_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    user_bin: Option<&Path>,
     cwd: Option<&Path>,
     tool: &str,
 ) -> Result<PathBuf, MediaError> {
@@ -137,23 +150,33 @@ pub(crate) fn resolve_tool_in(
 
     let mut candidates: Vec<PathBuf> = Vec::new();
 
+    let push_tool_candidates = |candidates: &mut Vec<PathBuf>, base: &Path| {
+        if tool == "yt-dlp" {
+            candidates.push(base.join("yt-dlp").join(&exe_name));
+        }
+        candidates.push(base.join(&exe_name));
+    };
+
     if let Some(dir) = tools_dir {
-        candidates.push(dir.join(&exe_name));
+        push_tool_candidates(&mut candidates, dir);
     }
     if let Some(parent) = exe_dir {
-        candidates.push(parent.join("bin").join(&exe_name));
+        push_tool_candidates(&mut candidates, &parent.join("bin"));
         // dev layout: src-tauri/target/debug[/deps] → up to the project bin/.
         for ancestor in parent.ancestors().skip(1).take(MAX_ANCESTOR_HOPS) {
-            candidates.push(ancestor.join("bin").join(&exe_name));
+            push_tool_candidates(&mut candidates, &ancestor.join("bin"));
             // The project root is the last level that may supply a tool.
             if ancestor.join(".git").exists() {
                 break;
             }
         }
     }
+    if let Some(ub) = user_bin {
+        push_tool_candidates(&mut candidates, ub);
+    }
     if let Some(cwd) = cwd {
-        candidates.push(cwd.join("bin").join(&exe_name));
-        candidates.push(cwd.join("../bin").join(&exe_name));
+        push_tool_candidates(&mut candidates, &cwd.join("bin"));
+        push_tool_candidates(&mut candidates, &cwd.join("../bin"));
     }
 
     for c in candidates {
@@ -842,6 +865,70 @@ mod tests {
                 .as_deref(),
             Some(tool.as_path()),
             "HARAMLITE_TOOLS_DIR must stay first"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_tool_prefers_onedir_ytdlp_over_legacy_onefile() {
+        let root = std::env::temp_dir().join(format!("hl_yt_media_res_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("app");
+        let bin = app.join("bin");
+        let legacy = bin.join(tool_exe_name("yt-dlp"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(&legacy, b"legacy").unwrap();
+
+        // Fallback works when onedir does not exist yet
+        assert_eq!(
+            resolve_tool_in(None, Some(&app), None, "yt-dlp")
+                .ok()
+                .as_deref(),
+            Some(legacy.as_path())
+        );
+
+        // Once bin/yt-dlp/yt-dlp.exe exists, it wins over legacy onefile
+        let onedir = bin.join("yt-dlp").join(tool_exe_name("yt-dlp"));
+        std::fs::create_dir_all(onedir.parent().unwrap()).unwrap();
+        std::fs::write(&onedir, b"onedir").unwrap();
+        assert_eq!(
+            resolve_tool_in(None, Some(&app), None, "yt-dlp")
+                .ok()
+                .as_deref(),
+            Some(onedir.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_tool_falls_back_to_user_bin_when_exe_bin_is_missing() {
+        let root = std::env::temp_dir().join(format!("hl_tool_userbin_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let app = root.join("Program Files").join("HaramLite");
+        let user_bin = root.join("LocalAppData").join("HaramLite").join("bin");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&user_bin).unwrap();
+        let user_ffmpeg = user_bin.join(tool_exe_name("ffmpeg"));
+        std::fs::write(&user_ffmpeg, b"user-repaired").unwrap();
+
+        assert_eq!(
+            resolve_tool_in_with_user(None, Some(&app), Some(&user_bin), None, "ffmpeg")
+                .ok()
+                .as_deref(),
+            Some(user_ffmpeg.as_path())
+        );
+
+        // Bundled exe/bin still takes priority over user_bin when present.
+        let bundled = app.join("bin").join(tool_exe_name("ffmpeg"));
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"bundled").unwrap();
+        assert_eq!(
+            resolve_tool_in_with_user(None, Some(&app), Some(&user_bin), None, "ffmpeg")
+                .ok()
+                .as_deref(),
+            Some(bundled.as_path())
         );
 
         let _ = std::fs::remove_dir_all(&root);
