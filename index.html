@@ -58,11 +58,16 @@
 <button class="text-on-surface-variant hover:text-cream-text px-2 py-1 text-xs cursor-pointer shrink-0" data-i18n="bridge_banner_dismiss" id="btn-bridge-banner-dismiss" type="button">تجاهل</button>
 </div>
 <!-- شريط إشعار التحديث المتاح (يُعرض عند اكتشاف إصدار أحدث في الخلفية أو الفحص) -->
-<div class="hidden flex items-center gap-3 bg-clay-accent/10 border border-clay-accent/30 rounded-xl p-3" id="update-banner">
+<div class="hidden flex flex-col gap-2 bg-clay-accent/10 border border-clay-accent/30 rounded-xl p-3" id="update-banner">
+<div class="flex items-center gap-3">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="download">download</span>
 <span class="text-xs text-cream-text flex-1 leading-relaxed" id="update-banner-text"></span>
 <button class="inline-flex items-center gap-1 bg-clay-accent text-coal-bg rounded-lg px-2.5 py-1 text-xs font-bold hover:bg-clay-accent/90 cursor-pointer shrink-0" data-i18n="upd_install_now" id="btn-update-banner-install" type="button">تحديث وتثبيت الآن</button>
 <button class="text-on-surface-variant hover:text-cream-text px-2 py-1 text-xs cursor-pointer shrink-0" data-i18n="upd_banner_dismiss" id="btn-update-banner-dismiss" type="button">لاحقاً</button>
+</div>
+<div class="hidden w-full" id="update-banner-progress-wrap">
+<progress class="w-full h-1.5 rounded-full overflow-hidden accent-clay-accent" id="update-banner-progress" max="100" value="0"></progress>
+</div>
 </div>
 <!-- بطاقتا الوضع — حالة الاختيار تُرسم من `.selected` في styles.css (يبدّلها wireModes) -->
 <div class="grid grid-cols-2 gap-3.5">

@@ -762,7 +762,21 @@ function measurePopup(src, r) {
   const textEn = [...en.document.querySelectorAll('[data-i18n]')].map((n) => n.textContent);
   const undefSnapshot = [...ar.document.querySelectorAll('[data-i18n]'), ...en.document.querySelectorAll('[data-i18n]')]
     .filter((n) => /undefined/.test(n.textContent)).map((n) => n.getAttribute('data-i18n'));
-  const arCharsSnapshot = [...en.document.body.textContent].filter((c) => /[\u0600-\u06FF]/.test(c)).length;
+  const bodyArabicCountOutsideLangAr = (doc) => {
+    const clone = doc.body.cloneNode(true);
+    const langAr = clone.querySelector('#lang-ar');
+    if (langAr && langAr.textContent.trim() === 'العربية') langAr.remove();
+    return [...clone.textContent].filter((c) => /[\u0600-\u06FF]/.test(c)).length;
+  };
+  const arCharsSnapshot = bodyArabicCountOutsideLangAr(en.document);
+  const langBtnsAr = {
+    ar: (ar.document.querySelector('#lang-ar') || {}).textContent,
+    en: (ar.document.querySelector('#lang-en') || {}).textContent,
+  };
+  const langBtnsEn = {
+    ar: (en.document.querySelector('#lang-ar') || {}).textContent,
+    en: (en.document.querySelector('#lang-en') || {}).textContent,
+  };
   const initialAria = {
     clip: (ar.document.querySelector('#mode-clip') || {}).getAttribute ? ar.document.querySelector('#mode-clip').getAttribute('aria-pressed') : null,
     song: (ar.document.querySelector('#mode-song') || {}).getAttribute ? ar.document.querySelector('#mode-song').getAttribute('aria-pressed') : null,
@@ -822,7 +836,11 @@ function measurePopup(src, r) {
     wrongEn.length === 0, `مخالف: ${wrongEn.join(' · ')}`);
 
   r.ok('لا عنصر مربوط يعرض `undefined` (مفتاح مفقود من الجدول)', undefSnapshot.length === 0, undefSnapshot.join(' · '));
-  r.ok('المستند الإنجليزي المعروض بصفر محرف عربي', arCharsSnapshot === 0, `وُجد ${arCharsSnapshot}`);
+  r.ok('المستند الإنجليزي المعروض بصفر محرف عربي (خارج زر «العربية» الثابت)', arCharsSnapshot === 0, `وُجد ${arCharsSnapshot}`);
+  r.ok('مبدّل اللغة يعرض «العربية» و«English» بنص ثابت في الواجهتين العربية والإنجليزية',
+    langBtnsAr.ar === 'العربية' && langBtnsAr.en === 'English' &&
+    langBtnsEn.ar === 'العربية' && langBtnsEn.en === 'English',
+    `ar=${JSON.stringify(langBtnsAr)} · en=${JSON.stringify(langBtnsEn)}`);
   r.ok('الوضع الابتدائي المعروض = clip (‏aria-pressed قبل أي نقر)',
     reward.initialAria.clip === 'true' && reward.initialAria.song === 'false',
     JSON.stringify(reward.initialAria));
@@ -1537,14 +1555,14 @@ const CONTROLS = [
   },
   {
     id: 'C4', file: 'popup.html',
-    label: 'ربط باقتباس مفرد (HTML صالح) — يجب أن يُرى في DOM فيبقى العدّ 23 (بعد زرّي اللغة؛ والعدّ النصّي القديم يقول 22)',
+    label: 'ربط باقتباس مفرد (HTML صالح) — يجب أن يُرى في DOM فيبقى العدّ 27 (والعدّ النصّي القديم يقول 26)',
     from: 'data-i18n="header.sub"',
     to: "data-i18n='header.sub'",
     expect: (res) => {
       const w = res.rows.find((r) => r.id === ROW_IDS.popup).reward;
-      return w.i18nBoundNodes === 23 && w.i18nBoundNodesNaiveRegex === 22;
+      return w.i18nBoundNodes === 27 && w.i18nBoundNodesNaiveRegex === 26;
     },
-    expectLabel: 'DOM=23 · العدّ النصّي=22',
+    expectLabel: 'DOM=27 · العدّ النصّي=26',
   },
 ];
 

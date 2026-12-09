@@ -114,6 +114,12 @@ function storageShim(store, writes, listeners, delayMs) {
   };
 }
 const textOf = (w, sel) => { const n = w.document.querySelector(sel); return n ? n.textContent : null; };
+function bodyArabicCountOutsideLangAr(doc) {
+  const clone = doc.body.cloneNode(true);
+  const langAr = clone.querySelector('#lang-ar');
+  if (langAr) langAr.remove();
+  return [...clone.textContent].filter((c) => AR.test(c)).length;
+}
 
 /* **نوافذ jsdom تُغلَق في النهاية** — عيب أداة قِيس على هذه الجولة نفسها:
  * بند x1 يضاعف عدد النوافذ (‏~20 قياساً لكل مُفسَد × 22 تشغيلاً)، وكل نافذة
@@ -238,8 +244,15 @@ async function measure(src, report) {
   }
   report('لا عنصر مربوط يعرض `undefined` (مفتاح مفقود من الجدول)', undef.length === 0, undef.join(' · '));
 
-  const arInEn = [...en.document.body.textContent].filter((c) => AR.test(c)).length;
-  report('المستند الإنجليزي المعروض بصفر محرف عربي', arInEn === 0, 'وُجد ' + arInEn + ' محرفاً');
+  const arInEn = bodyArabicCountOutsideLangAr(en.document);
+  report('المستند الإنجليزي المعروض بصفر محرف عربي (عدا اسم زرّ العربية الثابت)', arInEn === 0, 'وُجد ' + arInEn + ' محرفاً');
+  report('زرّا اللغة يعرضان «العربية» و«English» ثابتين في الواجهتين',
+    textOf(ar, '#lang-ar') === 'العربية' && textOf(ar, '#lang-en') === 'English' &&
+    textOf(en, '#lang-ar') === 'العربية' && textOf(en, '#lang-en') === 'English',
+    JSON.stringify({
+      ar: [textOf(ar, '#lang-ar'), textOf(ar, '#lang-en')],
+      en: [textOf(en, '#lang-ar'), textOf(en, '#lang-en')],
+    }));
 
   /* تغطية **السطح الثابت** بأكمله. ولا يُطلب ذلك من مفاتيح الحالات العابرة
    * (`err.*` · `stage.*` · `send.*` · `watch.*`) فهي لا تُعرض إلا عند وقوعها —
@@ -284,10 +297,56 @@ async function measure(src, report) {
 
   const down = render(src, ['ar'], { down: true });
   await sleep(30);
-  report('مسار الانقطاع: بطاقة التشخيص تُعرض بنصّها العربي',
+  const dlLink = down.document.getElementById('offline-download-link');
+  report('مسار الانقطاع: بطاقة التشخيص تُعرض بنصّها العربي مع رابط تنزيل التطبيق',
     textOf(down, '#status-title') === I18N.ar['status.disconnected'] &&
-    !down.document.querySelector('#card-offline').classList.contains('hidden'),
+    !down.document.querySelector('#card-offline').classList.contains('hidden') &&
+    !down.document.querySelector('#card-offline').classList.contains('warn') &&
+    !!dlLink && !dlLink.classList.contains('hidden'),
     'وُجد ' + JSON.stringify(textOf(down, '#status-title')));
+
+  /* حالة «التطبيق مثبّت لكن التكامل مع المتصفح موقوف» (bridge_enabled=false) */
+  const disabledW = render(src, ['ar'], {
+    sendFn: (msg, cb) => {
+      if (msg && msg.type === 'status') {
+        cb({
+          ok: true,
+          resp: {
+            ok: true,
+            version: '0.3.2',
+            protocol_version: 2,
+            bridge_enabled: false,
+            state: { running: null, last: null },
+            provider: null,
+          },
+        });
+      } else cb({ ok: true, resp: { state: {} } });
+    },
+  });
+  await sleep(30);
+  const disStep1 = disabledW.document.querySelector('.disabled-steps li');
+  const disOfflineSteps = disabledW.document.querySelector('.offline-steps:not(.forbidden-steps):not(.disabled-steps)');
+  const disDlLink = disabledW.document.getElementById('offline-download-link');
+  report('حالة إيقاف التكامل (bridge_enabled=false): شارة التحذير وخطوات تفعيل الإعداد بلا رابط تنزيل',
+    textOf(disabledW, '#status-title') === I18N.ar['status.disabled'] &&
+    disabledW.document.getElementById('status-indicator').classList.contains('warn') &&
+    disabledW.document.getElementById('card-offline').classList.contains('warn') &&
+    !disabledW.document.getElementById('card-offline').classList.contains('hidden') &&
+    !!disStep1 && disStep1.textContent === I18N.ar['disabled.step1'] &&
+    !!disOfflineSteps && disOfflineSteps.classList.contains('hidden') &&
+    !!disDlLink && disDlLink.classList.contains('hidden') &&
+    disabledW.document.getElementById('btn-send-page').disabled === true,
+    'status=' + JSON.stringify(textOf(disabledW, '#status-title')));
+  if (typeof disabledW.setLang === 'function') {
+    disabledW.setLang('en', false);
+    const enDisInBody = bodyArabicCountOutsideLangAr(disabledW.document);
+    report('حالة إيقاف التكامل: تبديل اللغة إلى الإنجليزية يُعيد ترجمتها بصفر عربية',
+      textOf(disabledW, '#status-title') === I18N.en['status.disabled'] &&
+      textOf(disabledW, '.disabled-steps li') === I18N.en['disabled.step1'] &&
+      !!disDlLink && disDlLink.classList.contains('hidden') &&
+      enDisInBody === 0,
+      'title=' + JSON.stringify(textOf(disabledW, '#status-title')) + ' ar=' + enDisInBody);
+  }
 
   const downForb = render(src, ['ar'], { down: 'Access to the specified native messaging host is forbidden.' });
   await sleep(30);
@@ -301,7 +360,7 @@ async function measure(src, report) {
     'وُجد ' + JSON.stringify({ t: textOf(downForb, '#status-title'), ch: textOf(downForb, '#status-channel') }));
   if (typeof downForb.setLang === 'function') {
     downForb.setLang('en', false);
-    const enForbInBody = [...downForb.document.body.textContent].filter((c) => AR.test(c)).length;
+    const enForbInBody = bodyArabicCountOutsideLangAr(downForb.document);
     report('إ6/م6: تبديل اللغة على شاشة forbidden يعيد ترجمتها بلا عربية',
       textOf(downForb, '#status-title') === I18N.en['status.forbidden'] &&
       textOf(downForb, '.forbidden-steps li') === I18N.en['forbidden.step1'] && enForbInBody === 0,
@@ -315,7 +374,7 @@ async function measure(src, report) {
     'وُجد ' + JSON.stringify(textOf(nonSend, '#send-result')));
   if (typeof nonSend.setLang === 'function') {
     nonSend.setLang('en', false);
-    const enSendInBody = [...nonSend.document.body.textContent].filter((c) => AR.test(c)).length;
+    const enSendInBody = bodyArabicCountOutsideLangAr(nonSend.document);
     report('إ7/م4: تبديل اللغة يُحدّث #send-result للإنجليزية بصفر عربية (عطل م4)',
       textOf(nonSend, '#send-result') === I18N.en['send.unsendable'] && enSendInBody === 0,
       'sendResult=' + JSON.stringify(textOf(nonSend, '#send-result')) + ' ar=' + enSendInBody);
@@ -549,6 +608,20 @@ async function measureContent(src, report) {
       if (L.lang === 'en') {
         const arChars = [...known.text].filter((c) => AR.test(c)).length;
         report('والمعروض في الواجهة الإنجليزية بصفر محرف عربي', arChars === 0, 'وُجد ' + arChars + ' محرفاً');
+      }
+    }
+    /* (أ2) رمز إيقاف التكامل (`bridge_disabled`) ⇒ نصّ توجيهي مخصّص بلغته. */
+    const brDisabled = await contentError(src.js, L.langs, { ok: false, error: 'التكامل مع المتصفح موقوف', code: 'bridge_disabled' });
+    const wantDisabled = I18N[L.lang] ? I18N[L.lang]['code.bridge_disabled'] : null;
+    if (!brDisabled.text) {
+      report(`[${L.lang}] صفر مدخل: الزرّ حُقن والتوست ظهر (bridge_disabled)`, false, brDisabled.why);
+    } else {
+      report(`[${L.lang}] رمز \`bridge_disabled\` ⇒ نصّ تفعيل التكامل بلغته لا النصّ الخام`,
+        typeof wantDisabled === 'string' && brDisabled.text === '✗ ' + wantDisabled,
+        'وُجد ' + JSON.stringify(brDisabled.text));
+      if (L.lang === 'en') {
+        const arChars = [...brDisabled.text].filter((c) => AR.test(c)).length;
+        report('وتوست bridge_disabled في الإنجليزية بصفر محرف عربي', arChars === 0, 'وُجد ' + arChars + ' محرفاً');
       }
     }
     /* (ب) رمز مجهول ⇒ النصّ الخام كما هو (توافق خلفي)، والاتجاه يتبع اللغة. */
@@ -991,12 +1064,16 @@ async function measureX1(src, report) {
   /* (د) مبدّل اللغة. */
   const defAr = popupLang(src.popup, ['ar-SA', 'en-US'], {});  report('[lang] الافتراضيّ يبقى لغة المتصفّح (‏ar-SA ⇒ rtl/ar)', defAr.dir === 'rtl' && defAr.lang === 'ar',
     'dir=' + defAr.dir + ' lang=' + defAr.lang);
-  report('[lang] والمختار مُعلَن بـ`aria-pressed` (‏ar)', defAr.arPressed === 'true' && defAr.enPressed === 'false',
+  report('[lang] والمختار مُعلَن بـ`aria-pressed` (‏ar) مع ثبات نصّي الزرّين',
+    defAr.arPressed === 'true' && defAr.enPressed === 'false' &&
+    textOf(defAr.w, '#lang-ar') === 'العربية' && textOf(defAr.w, '#lang-en') === 'English',
     'ar=' + defAr.arPressed + ' en=' + defAr.enPressed);
   const storedEn = popupLang(src.popup, ['ar-SA', 'en-US'], { 'hl.lang': 'en' });
   report('[lang] تفضيل مخزَّن `en` يغلب لغة المتصفّح العربية', storedEn.dir === 'ltr' && storedEn.lang === 'en',
     'dir=' + storedEn.dir + ' lang=' + storedEn.lang);
-  report('[lang] وعلامة الزرّ تتبع المخزَّن لا المتصفّح', storedEn.arPressed === 'false' && storedEn.enPressed === 'true',
+  report('[lang] وعلامة الزرّ تتبع المخزَّن لا المتصفّح مع ثبات «العربية / English»',
+    storedEn.arPressed === 'false' && storedEn.enPressed === 'true' &&
+    textOf(storedEn.w, '#lang-ar') === 'العربية' && textOf(storedEn.w, '#lang-en') === 'English',
     'ar=' + storedEn.arPressed + ' en=' + storedEn.enPressed);
   const storedAr = popupLang(src.popup, ['en-US', 'ar'], { 'hl.lang': 'ar' });
   report('[lang] وتفضيل مخزَّن `ar` يغلب لغة متصفّح إنجليزية', storedAr.dir === 'rtl' && storedAr.lang === 'ar',
@@ -1034,11 +1111,15 @@ async function measureX1(src, report) {
        كل المواضع تُسقط ضابطاً سليماً. والمقيس هو المعنى: لا عربية في واجهة إنجليزية. */
     const bound = [...popupHtml.matchAll(/\bdata-i18n="([^"]*)"/g)].map((m) => m[1]);
     const withArabic = bound.filter((k) => {
+      if (k === 'lang.ar') return false;
       const tx = textOf(click.w, '[data-i18n="' + k + '"]');
       return tx && AR.test(tx);
     });
-    report('[lang] وكل نصّ مربوط صار إنجليزياً — صفر محرف عربي (' + bound.length + ' موضعاً)',
-      withArabic.length === 0, 'يحمل عربية: ' + withArabic.join(' · '));
+    report('[lang] وكل نصّ مربوط صار إنجليزياً — صفر محرف عربي (' + bound.length + ' موضعاً، عدا lang.ar الثابت)',
+      withArabic.length === 0 &&
+      textOf(click.w, '#lang-ar') === 'العربية' &&
+      textOf(click.w, '#lang-en') === 'English',
+      'يحمل عربية: ' + withArabic.join(' · '));
     report('[lang] ونصوص الصفحة الثابتة بلغتها الجديدة (`header.sub` · `send.button`)',
       textOf(click.w, '[data-i18n="header.sub"]') === popupTable.en['header.sub']
       && textOf(click.w, '[data-i18n="send.button"]') === popupTable.en['send.button'],

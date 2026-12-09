@@ -108,13 +108,22 @@ let updateInstalling = false;
 let dismissedBannerVersion: string | null = null;
 
 /** نصّ الصفّ: نجاحاً أو فشلاً. `isError` يلوّنه ويعلن سبب الخطأ للقارئ. */
-function setUpdRow(text: string, isError: boolean): void {
+function setUpdRow(text: string, isError: boolean, mirrorBanner = false): void {
   const el = document.getElementById('update-status');
-  if (!el) return;
-  el.textContent = text;
-  el.classList.toggle('text-error', isError);
-  el.classList.toggle('text-on-surface-variant', !isError);
-  el.classList.remove('hidden');
+  if (el) {
+    el.textContent = text;
+    el.classList.toggle('text-error', isError);
+    el.classList.toggle('text-on-surface-variant', !isError);
+    el.classList.remove('hidden');
+  }
+  if (mirrorBanner) {
+    const bannerText = document.getElementById('update-banner-text');
+    if (bannerText) {
+      bannerText.textContent = text;
+      bannerText.classList.toggle('text-error', isError);
+      bannerText.classList.toggle('text-cream-text', !isError);
+    }
+  }
 }
 
 /** زرّ التحديث المباشر (أو صفحة التنزيل في النسخة المحمولة) يظهر عند وجود أحدث فقط. */
@@ -136,22 +145,34 @@ function setUpdDownload(url: string | null, portable = false): void {
 }
 
 function setUpdateProgress(pct: number | null): void {
-  const wrap = document.getElementById('update-progress-wrap');
-  const bar = document.getElementById('update-progress') as HTMLProgressElement | null;
-  if (wrap) wrap.classList.toggle('hidden', pct === null);
-  if (bar && pct !== null) bar.value = Math.max(0, Math.min(100, pct));
+  for (const [wrapId, barId] of [
+    ['update-progress-wrap', 'update-progress'],
+    ['update-banner-progress-wrap', 'update-banner-progress'],
+  ] as const) {
+    const wrap = document.getElementById(wrapId);
+    const bar = document.getElementById(barId) as HTMLProgressElement | null;
+    if (wrap) wrap.classList.toggle('hidden', pct === null);
+    if (bar && pct !== null) bar.value = Math.max(0, Math.min(100, pct));
+  }
 }
 
 function setUpdateBanner(version: string | null, url: string | null, portable = false): void {
   const banner = document.getElementById('update-banner');
   const textEl = document.getElementById('update-banner-text');
   const installBtn = document.getElementById('btn-update-banner-install');
+  const bannerWrap = document.getElementById('update-banner-progress-wrap');
   if (!banner) return;
   if (!version || dismissedBannerVersion === version) {
     banner.classList.add('hidden');
+    if (!updateInstalling && bannerWrap) bannerWrap.classList.add('hidden');
     return;
   }
-  if (textEl) textEl.textContent = t('upd_banner_text', { v: version });
+  if (textEl) {
+    textEl.textContent = t('upd_banner_text', { v: version });
+    textEl.classList.remove('text-error');
+    textEl.classList.add('text-cream-text');
+  }
+  if (!updateInstalling && bannerWrap) bannerWrap.classList.add('hidden');
   if (installBtn) {
     installBtn.dataset.url = url || UPDATE_PAGE_FALLBACK;
     installBtn.dataset.version = version;
@@ -173,7 +194,7 @@ async function openFallbackUrl(url: string): Promise<void> {
   try {
     await openUrl(url);
   } catch (e) {
-    setUpdRow(`${t('upd_open_failed')} — ${errText(e)}`, true);
+    setUpdRow(`${t('upd_open_failed')} — ${errText(e)}`, true, true);
     showToast(t('upd_open_failed'));
     invoke('push_log', { level: 'warn', message: `open download page failed: ${String(e)}` });
   }
@@ -202,6 +223,7 @@ export async function installAvailableUpdate(fallbackUrl: string): Promise<void>
   updateInstalling = true;
   const dlBtn = document.getElementById('btn-update-download') as HTMLButtonElement | null;
   const bannerBtn = document.getElementById('btn-update-banner-install') as HTMLButtonElement | null;
+  const dismissBtn = document.getElementById('btn-update-banner-dismiss') as HTMLButtonElement | null;
   try {
     if (await isPortableCopy()) {
       await openFallbackUrl(fallbackUrl);
@@ -210,15 +232,16 @@ export async function installAvailableUpdate(fallbackUrl: string): Promise<void>
     const jobs = await invoke<unknown[]>('active_jobs').catch(() => []);
     if (Array.isArray(jobs) && jobs.length > 0) {
       const msg = t('upd_busy_jobs');
-      setUpdRow(msg, true);
+      setUpdRow(msg, true, true);
       showToast(msg);
       return;
     }
 
     if (dlBtn) dlBtn.disabled = true;
     if (bannerBtn) bannerBtn.disabled = true;
+    if (dismissBtn) dismissBtn.disabled = true;
     setUpdateProgress(0);
-    setUpdRow(t('upd_downloading', { pct: 0 }), false);
+    setUpdRow(t('upd_downloading', { pct: 0 }), false, true);
 
     const update = await check();
     if (!update) throw new Error('no updater artifact');
@@ -234,10 +257,10 @@ export async function installAvailableUpdate(fallbackUrl: string): Promise<void>
         downloaded += ev.data.chunkLength;
         const pct = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
         setUpdateProgress(pct);
-        setUpdRow(t('upd_downloading', { pct }), false);
+        setUpdRow(t('upd_downloading', { pct }), false, true);
       } else if (ev.event === 'Finished') {
         setUpdateProgress(100);
-        setUpdRow(t('upd_installing'), false);
+        setUpdRow(t('upd_installing'), false, true);
       }
     });
 
@@ -246,13 +269,14 @@ export async function installAvailableUpdate(fallbackUrl: string): Promise<void>
     invoke('push_log', { level: 'warn', message: `direct update failed: ${errText(e)}` });
     setUpdateProgress(null);
     const msg = t('upd_install_fallback');
-    setUpdRow(msg, true);
+    setUpdRow(msg, true, true);
     showToast(msg);
     await openFallbackUrl(fallbackUrl);
   } finally {
     updateInstalling = false;
     if (dlBtn) dlBtn.disabled = false;
     if (bannerBtn) bannerBtn.disabled = false;
+    if (dismissBtn) dismissBtn.disabled = false;
   }
 }
 
@@ -327,13 +351,10 @@ export function wireUpdateCheck(): void {
     const btn = document.getElementById('btn-update-banner-install');
     const url = btn?.dataset.url || UPDATE_PAGE_FALLBACK;
     void (async () => {
-      const portable = btn?.dataset.portable === '1' || (await isPortableCopy());
-      if (portable) {
+      if (btn?.dataset.portable === '1') {
         await openFallbackUrl(url);
         return;
       }
-      openSettingsScreen(document);
-      showTab(document, 'update');
       await installAvailableUpdate(url);
     })();
   });

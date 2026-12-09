@@ -401,6 +401,7 @@ const i18n = {
     'code.engine_error': 'فشل المحرّك: {e}',
     'code.unknown_message': 'رسالة غير معروفة بين الإضافة والتطبيق',
     'code.bad_input': 'طلب غير صالح',
+    'code.bridge_disabled': 'التكامل مع المتصفح موقوف في إعدادات HaramLite — افتح الإعدادات وفعّل «التكامل مع المتصفح»',
     // ── **رموز نتيجة تحديث yt-dlp** (`U_*` في `src-tauri/src/yt_dlp.rs` — ط-٤) ──
     // **العطل المقيس**: `ensure_updated` يُرجع تسعة مواضع كلّها نصوص عربية،
     // و`bool` يفصل حالتين ⇒ سبعة منها كانت تُعرض عربيةً لقارئ إنجليزي. وهذه
@@ -742,6 +743,7 @@ const i18n = {
     'code.engine_error': 'Engine failed: {e}',
     'code.unknown_message': 'Unknown message between the extension and the app',
     'code.bad_input': 'Invalid request',
+    'code.bridge_disabled': 'Browser integration is turned off in HaramLite Settings — open Settings and enable browser integration',
     'u.not_due': 'The update check is not due yet',
     'u.busy': 'A yt-dlp update is already in progress — wait for it to finish',
     'u.fetch_failed': 'The update check could not reach the release data',

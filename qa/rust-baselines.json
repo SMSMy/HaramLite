@@ -1,7 +1,7 @@
 {
   "why": "خطّ أساس مقيس لبوّابات Rust — يُحدَّث بـ--update بعد مراجعة السبب، ولا يُخفَّض لتُمرَّر بوّابة.",
   "clippy_unique_warnings": 14,
-  "tests_passed": 602,
+  "tests_passed": 604,
   "tests_ignored": 11,
   "tests": [
     "atomic::tests::a_failed_write_keeps_the_old_file_and_leaves_no_temp",
@@ -41,7 +41,9 @@
     "bridge::tests::empty_and_garbage_files_removed",
     "bridge::tests::engine_subcodes_are_reached_by_code_and_the_raw_reason_is_kept",
     "bridge::tests::every_registry_target_is_covered_by_one_list",
+    "bridge::tests::host_allows_messages_when_bridge_enabled_default_or_true",
     "bridge::tests::host_manifest_allows_only_trusted_ids",
+    "bridge::tests::host_reports_bridge_disabled_and_refuses_operational_messages",
     "bridge::tests::host_seen_recency_boundaries",
     "bridge::tests::last_payload_carries_a_distinguishing_mode_and_the_served_map",
     "bridge::tests::log_note_clamps_level_and_length",
@@ -611,5 +613,5 @@
     "cargo": "cargo 1.95.0 (f2d3ce0bd 2026-03-21)",
     "clippy": "clippy 0.1.95 (59807616e1 2026-04-14)"
   },
-  "measured_at": "2026-12-03 · قياس محلي"
+  "measured_at": "2026-12-09 · قياس محلي"
 }

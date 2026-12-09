@@ -465,8 +465,12 @@ function audit(text, label, opts) {
   /* ── ④ب لا محرف عربي في قيمة **إنجليزية** ──────────────────────────────────
    * ثقب أثبته جاسوس مستقلّ بمُفسَد مرّ: تكافؤ **المفاتيح** كان يُقاس، وتكافؤ
    * **القيم** لا — فقيمة `en` عربية (ترجمة ناقصة) تمرّ صامتة، فيرى مستخدم
-   * إنجليزي عربية في منتصف واجهته. */
-  const arInEn = enKeys.filter((k) => typeof en[k] === 'string' && AR.test(en[k]));
+   * إنجليزي عربية في منتصف واجهته. الاستثناء الوحيد المصرَّح بالاسم:
+   * اسمَا مبدّل اللغة («العربية» و«English») ليبقيا مقروءين لأهلهما دائماً. */
+  const isNativeLangLabel = (lang, key, value) =>
+    (lang === 'en' && key === 'lang.ar' && value === 'العربية') ||
+    (lang === 'ar' && key === 'lang.en' && value === 'English');
+  const arInEn = enKeys.filter((k) => typeof en[k] === 'string' && !isNativeLangLabel('en', k, en[k]) && AR.test(en[k]));
   res.checks++;
   if (arInEn.length) {
     res.failures.push('✗ ' + arInEn.length + ' قيمة إنجليزية تحمل عربية في ' + label + ' (ترجمة ناقصة): ' +
@@ -545,7 +549,7 @@ function audit(text, label, opts) {
   }
 
   /* ── ⑥ القيم العربية تحمل عربياً (المرجع عربي، وقيمة بلا عربية = عطب نقل) ─ */
-  const arBlank = arKeys.filter((k) => !AR.test(String(ar[k])));
+  const arBlank = arKeys.filter((k) => !isNativeLangLabel('ar', k, String(ar[k])) && !AR.test(String(ar[k])));
   res.checks++;
   if (arBlank.length) {
     res.failures.push('✗ قيمة في `ar` بلا أيّ محرف عربي (يُرجَّح نقل خاطئ) في ' + label + ': ' +
@@ -1267,8 +1271,8 @@ const TARGETS = [
     tableFrom: 'browser-extension/popup.js',
     declared: {
       bindings: {
-        text: 26, attr: 2,
-        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٦ نصّاً (٢٣ القائمة + ٣ بطاقة تحذير إصدار التطبيق outdated.*) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
+        text: 27, attr: 2,
+        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٧ نصّاً (٢٣ القائمة + ٣ بطاقة تحذير إصدار التطبيق outdated.* + رابط تنزيل التطبيق offline.download) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
       },
     },
   },
@@ -1430,9 +1434,13 @@ function auditAll(texts) {
   const ALLOWED_SORTED = [...ALLOWED_LATIN].sort((a, b) => b.text.length - a.text.length);
   const oneLangBad = [];
   const oneLangN = { ar: 0, en: 0 };
+  const isNativeLangLabel = (lang, key, value) =>
+    (lang === 'en' && key === 'lang.ar' && value === 'العربية') ||
+    (lang === 'ar' && key === 'lang.en' && value === 'English');
   const checkOneLang = (where, lang, key, value) => {
     oneLangN[lang]++;
     const raw = String(value);
+    if (isNativeLangLabel(lang, key, raw)) return;
     // ② الواجهة الإنجليزية: صفر محرف عربي (ولا قائمة بيضاء هنا — الاسم لاتينيّ أصلاً).
     if (lang === 'en') {
       if ([...raw].some((c) => AR.test(c))) {

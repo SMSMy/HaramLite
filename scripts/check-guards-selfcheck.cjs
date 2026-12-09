@@ -432,7 +432,7 @@ CASES.push({
   },
   controlArgs: (dir) => ['--root=' + dir],
   saw: (dir, res) => { const m = res.out.match(/(\d+) رمزاً مُصدَراً/); return m ? Number(m[1]) : 0; },
-  sawExpected: 7,
+  sawExpected: 8,
   mutants: [
     { label: 'رمز جديد في bridge.rs بلا مدخل في جدول الإضافة',
       apply: (dir) => fs.appendFileSync(path.join(dir, 'src-tauri/src/bridge.rs'),

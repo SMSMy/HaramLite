@@ -286,10 +286,15 @@ pub fn native_host_entry() -> i32 {
     0
 }
 
+fn bridge_enabled_setting() -> bool {
+    crate::settings::load(&data_dir()).bridge_enabled
+}
+
 fn handle_host_message(msg: &serde_json::Value) {
     // هـ1 (1.1.10): معرّف الطلب يُصدّ في الردّ إن حملته الرسالة (بكل الأنواع) —
     // به تُطابِق الإضافة الردّ بطلبه فيتجاهل المتأخر ولا يحلّ التالي.
     let rid = msg.get("id").and_then(|v| v.as_u64());
+    let enabled = bridge_enabled_setting();
     match msg.get("type").and_then(|t| t.as_str()).unwrap_or("") {
         "ping" => reply_ok(
             rid,
@@ -298,20 +303,52 @@ fn handle_host_message(msg: &serde_json::Value) {
                 "app": "HaramLite",
                 "version": env!("CARGO_PKG_VERSION"),
                 "protocol_version": 2,
+                "bridge_enabled": enabled,
             }),
         ),
         "status" => reply_ok(
             rid,
-            serde_json::json!({
-                "ok": true,
-                "version": env!("CARGO_PKG_VERSION"),
-                "protocol_version": 2,
-                "state": read_state(),
-                // Expert D2د: provider truth for the page CPU-only policy (the
-                // host process cannot see ACTIVE_PROVIDER — it reads the file).
-                "provider": crate::separator::read_provider(),
-            }),
+            if enabled {
+                serde_json::json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "protocol_version": 2,
+                    "bridge_enabled": true,
+                    "state": read_state(),
+                    // Expert D2د: provider truth for the page CPU-only policy (the
+                    // host process cannot see ACTIVE_PROVIDER — it reads the file).
+                    "provider": crate::separator::read_provider(),
+                })
+            } else {
+                serde_json::json!({
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "protocol_version": 2,
+                    "bridge_enabled": false,
+                    "state": { "running": null, "last": null },
+                    "provider": null,
+                })
+            },
         ),
+        "open_folder"
+        | "open_file"
+        | "cancel"
+        | "link"
+        | "result_file"
+        | "page_units"
+        | "page_unit"
+        | "page_clip_chunks"
+        | "page_clip_chunk"
+        | "prioritize_page_audio"
+        | "log"
+            if !enabled =>
+        {
+            reply_err(
+                rid,
+                E_BRIDGE_DISABLED,
+                "التكامل مع المتصفح موقوف في إعدادات HaramLite",
+            );
+        }
         "open_folder" => {
             let dir = dirs::video_dir().unwrap_or_default().join("HaramLite");
             let _ = std::fs::create_dir_all(&dir);
@@ -498,8 +535,26 @@ fn with_request_id(rid: Option<u64>, mut v: serde_json::Value) -> serde_json::Va
     v
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_REPLIES: std::cell::RefCell<Option<Vec<serde_json::Value>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn reply_ok(rid: Option<u64>, v: serde_json::Value) {
-    let bytes = serde_json::to_vec(&with_request_id(rid, v)).unwrap_or_default();
+    let payload = with_request_id(rid, v);
+    #[cfg(test)]
+    if TEST_REPLIES.with(|cell| {
+        if let Some(buf) = cell.borrow_mut().as_mut() {
+            buf.push(payload.clone());
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
+    let bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut out = std::io::stdout();
     let _ = out.write_all(&(bytes.len() as u32).to_le_bytes());
     let _ = out.write_all(&bytes);
@@ -626,6 +681,8 @@ fn engine_subcode(msg: &str) -> &'static str {
 pub const E_UNKNOWN_MESSAGE: &str = "unknown_message";
 /// طلب غير قابل للتنفيذ: إطار مشوّه · JSON غير مقروء · رابط فارغ · لا مخرج مكتمل.
 pub const E_BAD_INPUT: &str = "bad_input";
+/// التكامل مع المتصفح موقوف صراحةً في إعدادات التطبيق (التطبيق مثبّت لكن المستخدم أوقف الجسر).
+pub const E_BRIDGE_DISABLED: &str = "bridge_disabled";
 
 /// حمولة `last` الفاشلة في الحالة (يقرأها `status`): النصّ `error` **كما هو** + `code`.
 /// وترتيب الوسائط (`code` أولاً) هو نفسه في `reply_err` عمداً: يحرسه
@@ -2049,6 +2106,29 @@ fn handle_request(
         (s, n)
     };
 
+    if !s.bridge_enabled {
+        tracing::info!(
+            target: "bridge",
+            "رُفض طلب المتصفح لأن التكامل موقوف في الإعدادات: {url}"
+        );
+        forget_seen(url);
+        write_state(&serde_json::json!({
+            "running": null,
+            "queue": 0,
+            "last": err_last(
+                E_BRIDGE_DISABLED,
+                url,
+                "التكامل مع المتصفح موقوف في إعدادات HaramLite",
+            )
+        }));
+        pending
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+                Some(v.saturating_sub(1))
+            })
+            .ok();
+        return;
+    }
+
     // Field #3: temp watch-listens process audio-only inside the managed
     // page-audio dir — nothing is ever saved to the user folder, and each
     // completion sweeps the previous temp (deleted when no longer wanted).
@@ -2480,16 +2560,14 @@ pub fn heal_manifests_in(base: &Path, exe: &Path) -> (PathBuf, PathBuf) {
     (chrome_path, firefox_path)
 }
 
-/// Self-healing: called at every app startup — if the registry key vanished
-/// (cleaner tools, manual reset) or an upgrade left a legacy mixed manifest,
-/// rewrite the separate Chrome and Firefox manifests and registry keys.
+/// Self-healing: called at every app startup — keeps both Chrome and Firefox
+/// manifests and HKCU registry keys intact while HaramLite is installed (removed
+/// only on real uninstall), so updates self-heal and the browser extension can
+/// always distinguish "installed with integration off" from "not installed".
 pub fn ensure_registered() {
     let base = crate::paths::data_dir();
     let chrome_manifest = manifest_path_for(&base);
     let firefox_manifest = firefox_manifest_path_for(&base);
-    if !chrome_manifest.is_file() && !firefox_manifest.is_file() {
-        return; // user never enabled integration — nothing to heal
-    }
     if let Ok(exe) = std::env::current_exe() {
         let _ = heal_manifests_in(&base, &exe);
     }
@@ -2555,6 +2633,7 @@ fn chromium_registry_targets() -> [&'static str; 3] {
 }
 
 /// All native-messaging registry locations we manage (Chrome group + Firefox).
+#[cfg(test)]
 pub fn registry_targets() -> [&'static str; 4] {
     [
         r"Software\Google\Chrome\NativeMessagingHosts",
@@ -2632,32 +2711,6 @@ pub fn is_registered(app: &tauri::AppHandle) -> bool {
     }
 }
 
-/// Disable integration: remove every registry subkey we manage (missing is
-/// fine) and delete both host manifests so startup self-heal stays quiet.
-pub fn unregister(app: &tauri::AppHandle) -> Result<String, String> {
-    let _ = app;
-    #[cfg(target_os = "windows")]
-    {
-        use winreg::enums::HKEY_CURRENT_USER;
-        use winreg::RegKey;
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        for t in registry_targets() {
-            let sub = format!("{t}\\{HOST_NAME}");
-            if let Ok((parent, _)) = hkcu.create_subkey(t) {
-                let _ = parent.delete_value(HOST_NAME);
-            }
-            let _ = hkcu.delete_subkey(&sub);
-        }
-    }
-    let base = crate::paths::data_dir();
-    for manifest in [manifest_path_for(&base), firefox_manifest_path_for(&base)] {
-        if manifest.is_file() {
-            std::fs::remove_file(&manifest).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok("أُوقف التكامل مع المتصفح — أُزيلت المفاتيح والمانيفست ✓".into())
-}
-
 #[cfg(target_os = "windows")]
 fn write_and_verify_registry(
     hkcu: &winreg::RegKey,
@@ -2682,8 +2735,7 @@ fn write_and_verify_registry(
     Ok(())
 }
 
-pub fn register(app: &tauri::AppHandle, browser: &str) -> Result<String, String> {
-    let _ = app;
+fn register_browser(browser: &str) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let base = crate::paths::data_dir();
     let dir = base.join("native-host");
@@ -2741,6 +2793,16 @@ pub fn register(app: &tauri::AppHandle, browser: &str) -> Result<String, String>
     Ok(format!(
         "سُجّل التكامل مع {browser_name} وتحقّق منه ✓\n⚠ أغلق المتصفح بالكامل ثم أعد فتحه لتفعيل الاتصال، ثم حمّل الإضافة من مجلد browser-extension"
     ))
+}
+
+/// Silent registration helper for CLI / NSIS post-install hooks (no AppHandle required).
+pub fn register_current_exe() -> Result<(), String> {
+    register_browser("all").map(|_| ())
+}
+
+pub fn register(app: &tauri::AppHandle, browser: &str) -> Result<String, String> {
+    let _ = app;
+    register_browser(browser)
 }
 
 #[cfg(test)]
@@ -4211,6 +4273,106 @@ mod tests {
         // وحقول الحالة القديمة باقية كما كانت (تقادم تراكمي).
         assert_eq!(song["url"], serde_json::json!("https://youtu.be/x"));
         assert_eq!(song["ok"], serde_json::json!(true));
+    }
+
+    struct ReplyCaptureGuard;
+    impl Drop for ReplyCaptureGuard {
+        fn drop(&mut self) {
+            TEST_REPLIES.with(|cell| {
+                *cell.borrow_mut() = None;
+            });
+        }
+    }
+
+    fn capture_host_reply(msg: serde_json::Value) -> serde_json::Value {
+        TEST_REPLIES.with(|cell| {
+            *cell.borrow_mut() = Some(Vec::new());
+        });
+        let _guard = ReplyCaptureGuard;
+        handle_host_message(&msg);
+        TEST_REPLIES.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .and_then(|v| v.pop())
+                .expect("handle_host_message must emit a reply")
+        })
+    }
+
+    #[test]
+    fn host_reports_bridge_disabled_and_refuses_operational_messages() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("bridge_disabled_gate");
+        let disabled = Settings {
+            bridge_enabled: false,
+            ..Settings::default()
+        };
+        crate::settings::save(&data_dir(), &disabled).unwrap();
+        write_state(&serde_json::json!({
+            "running": { "url": "https://www.youtube.com/watch?v=old", "pct": 0.5 },
+            "last": { "ok": true, "url": "https://www.youtube.com/watch?v=old" },
+        }));
+
+        let ping = capture_host_reply(serde_json::json!({ "id": 1, "type": "ping" }));
+        assert_eq!(ping["ok"], serde_json::json!(true));
+        assert_eq!(ping["id"], serde_json::json!(1));
+        assert_eq!(ping["bridge_enabled"], serde_json::json!(false));
+
+        let status = capture_host_reply(serde_json::json!({ "id": 2, "type": "status" }));
+        assert_eq!(status["ok"], serde_json::json!(true));
+        assert_eq!(status["bridge_enabled"], serde_json::json!(false));
+        assert!(status["provider"].is_null());
+        assert!(status["state"]["running"].is_null());
+        assert!(status["state"]["last"].is_null());
+
+        for (rid, msg) in [
+            (
+                3,
+                serde_json::json!({ "id": 3, "type": "link", "url": "https://www.youtube.com/watch?v=abc" }),
+            ),
+            (4, serde_json::json!({ "id": 4, "type": "open_folder" })),
+            (5, serde_json::json!({ "id": 5, "type": "cancel" })),
+            (6, serde_json::json!({ "id": 6, "type": "result_file" })),
+            (7, serde_json::json!({ "id": 7, "type": "page_units" })),
+            (
+                8,
+                serde_json::json!({ "id": 8, "type": "log", "level": "info", "message": "hi" }),
+            ),
+        ] {
+            let reply = capture_host_reply(msg);
+            assert_eq!(reply["id"], serde_json::json!(rid));
+            assert_eq!(reply["ok"], serde_json::json!(false));
+            assert_eq!(reply["code"], serde_json::json!(E_BRIDGE_DISABLED));
+        }
+
+        let entries: Vec<_> = std::fs::read_dir(requests_dir())
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+        assert!(
+            entries.is_empty(),
+            "disabled bridge must never enqueue requests or write logs"
+        );
+        teardown(&base);
+    }
+
+    #[test]
+    fn host_allows_messages_when_bridge_enabled_default_or_true() {
+        let _serial = test_serial().lock().unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("bridge_enabled_default");
+
+        let ping = capture_host_reply(serde_json::json!({ "id": 10, "type": "ping" }));
+        assert_eq!(ping["ok"], serde_json::json!(true));
+        assert_eq!(ping["bridge_enabled"], serde_json::json!(true));
+
+        let status = capture_host_reply(serde_json::json!({ "id": 11, "type": "status" }));
+        assert_eq!(status["ok"], serde_json::json!(true));
+        assert_eq!(status["bridge_enabled"], serde_json::json!(true));
+
+        let link_empty =
+            capture_host_reply(serde_json::json!({ "id": 12, "type": "link", "url": "" }));
+        assert_eq!(link_empty["ok"], serde_json::json!(false));
+        assert_eq!(link_empty["code"], serde_json::json!(E_BAD_INPUT));
+
+        teardown(&base);
     }
 
     /// **ب٣ + ب٤ (طرفٌ لطرف — يحتاج ffmpeg)**: على **دالّة الإنتاج نفسها**

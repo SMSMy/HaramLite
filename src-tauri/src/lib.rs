@@ -347,6 +347,17 @@ pub fn native_host_entry() -> i32 {
     bridge::native_host_entry()
 }
 
+/// Silent post-install/post-update host registration called from main.rs (`--register-native-host`).
+pub fn register_native_host_cli() -> i32 {
+    match bridge::register_current_exe() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("register-native-host failed: {e}");
+            1
+        }
+    }
+}
+
 /// M5: download media from a URL via yt-dlp with live progress events.
 ///
 /// P1 ROOT CAUSE (proven from tauri 2.11.5 source, owner-verified): SYNC
@@ -1291,11 +1302,37 @@ async fn set_settings(
     Ok(v)
 }
 
+fn set_bridge_enabled_setting(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    enabled: bool,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let mut next = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    next.bridge_enabled = enabled;
+    next.bridge_auto_asked = true;
+    let app_data = paths::data_dir();
+    persist_then_publish(&state.settings, &next, |s| {
+        settings::save(&app_data, s).map_err(|e| e.to_string())
+    })?;
+    if let Ok(v) = serde_json::to_value(&next) {
+        let _ = app.emit("settings-changed", redact_settings_value(v));
+    }
+    Ok(())
+}
+
 /// Sprint E2: register HaramLite as a Native Messaging host for the given
-/// browser (writes the host manifest + HKCU registry keys).
+/// browser (writes the host manifest + HKCU registry keys) and persist
+/// `bridge_enabled = true`.
 #[tauri::command]
-fn register_native_host(app: tauri::AppHandle, browser: String) -> Result<String, String> {
-    bridge::register(&app, &browser)
+fn register_native_host(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    browser: String,
+) -> Result<String, String> {
+    let msg = bridge::register(&app, &browser)?;
+    set_bridge_enabled_setting(&app, &state, true)?;
+    Ok(msg)
 }
 
 /// Sprint E3: live integration status for the persistent checkbox —
@@ -1311,7 +1348,12 @@ fn register_native_host(app: tauri::AppHandle, browser: String) -> Result<String
 /// **التصنيف دالة نقية** ([`classify_host_recency`]) كي يُقاس بلا AppHandle
 /// — ومُفسِد «أعِد الشهر» يُسقط اختبارها.
 #[tauri::command]
-fn bridge_status(app: tauri::AppHandle) -> serde_json::Value {
+fn bridge_status(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> serde_json::Value {
+    let setting_enabled = state
+        .settings
+        .lock()
+        .map(|s| s.bridge_enabled)
+        .unwrap_or(true);
     // هل اتصل متصفح بهذا التطبيق من قبل؟ لا يمكن لتطبيق مكتبي أن يعدّ إضافات
     // المتصفح المثبَّتة، لكن المضيف يُسجّل أصل كل إضافة تتصل به — وسجلّ حديث
     // يعني أن الإضافة موجودة، وسجلّ غائب أو قديم يعني «لا نعرف» فيُوجَّه
@@ -1340,7 +1382,7 @@ fn bridge_status(app: tauri::AppHandle) -> serde_json::Value {
         None => (false, false, None, None, String::new()),
     };
     serde_json::json!({
-        "enabled": bridge::is_registered(&app),
+        "enabled": setting_enabled && bridge::is_registered(&app),
         "extension_now": extension_now,
         "extension_seen": extension_seen,
         "extension_minutes_ago": extension_minutes_ago,
@@ -1459,10 +1501,17 @@ fn set_autostart(on: bool) -> Result<serde_json::Value, String> {
     Ok(serde_json::json!({ "enabled": autostart::is_enabled() }))
 }
 
-/// Sprint E3: checkbox-off path — removes keys + manifest (mirror of register).
+/// Sprint E3: checkbox-off path — keep Native Messaging host manifests/keys
+/// registered so the extension can still tell "installed, integration off"
+/// from "not installed", while persisting `bridge_enabled = false`.
 #[tauri::command]
-fn unregister_native_host(app: tauri::AppHandle) -> Result<String, String> {
-    bridge::unregister(&app)
+fn unregister_native_host(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    bridge::ensure_registered();
+    set_bridge_enabled_setting(&app, &state, false)?;
+    Ok("أُوقف التكامل مع المتصفح ✓".into())
 }
 
 /// Sprint T1: live Telegram worker state for the settings panel (running,
@@ -2088,12 +2137,18 @@ pub fn run() {
             }
             if !loaded.bridge_auto_asked {
                 match bridge::register(app.handle(), "all") {
-                    Ok(msg) => tracing::info!(target: "bridge", "تفعيل تكامل المتصفح تلقائياً: {msg}"),
-                    Err(e) => tracing::warn!(target: "bridge", "تعذر التفعيل التلقائي لتكامل المتصفح: {e}"),
+                    Ok(msg) => {
+                        tracing::info!(target: "bridge", "تفعيل تكامل المتصفح تلقائياً: {msg}");
+                        loaded.bridge_enabled = true;
+                        loaded.bridge_auto_asked = true;
+                        settings_dirty = true;
+                    }
+                    Err(e) => {
+                        tracing::warn!(target: "bridge", "تعذر التفعيل التلقائي لتكامل المتصفح: {e}");
+                        loaded.bridge_enabled = true;
+                        settings_dirty = true;
+                    }
                 }
-                loaded.bridge_enabled = true;
-                loaded.bridge_auto_asked = true;
-                settings_dirty = true;
             }
             if settings_dirty {
                 if let Err(e) = settings::save(&app_data, &loaded) {

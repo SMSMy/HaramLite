@@ -297,6 +297,9 @@ export async function seedSettings(): Promise<void> {
         localStorage.setItem(ls, s[k] ? '1' : '0');
       }
     }
+    if (typeof s.bridge_enabled === 'boolean') {
+      localStorage.setItem('hl.bridge', s.bridge_enabled ? '1' : '0');
+    }
     const strs: [keyof RustSettings, string][] = [
       ['watch_mode', 'hl.watch_mode'], ['lang', 'hl.lang'],
       ['telegram_user_id', 'hl.tg_owner'],
