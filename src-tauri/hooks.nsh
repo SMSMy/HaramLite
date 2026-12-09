@@ -20,6 +20,12 @@
     WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "HaramLite" '"$INSTDIR\${MAINBINARYNAME}.exe" --hidden-start'
     DetailPrint "HaramLite: enabled with Windows startup (remove any time in settings)"
   ${EndIf}
+
+  ; تسجيل مضيف Native Messaging فوراً بعد التثبيت والتحديث (خاصةً بعد عزل HL_ISOLATE_AND_KILL)
+  ; ليعمل التكامل مع المتصفح افتراضياً وتتمكن الإضافة من كشف وجود البرنامج حتى قبل أول تشغيل.
+  DetailPrint "HaramLite: registering browser Native Messaging host..."
+  ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --register-native-host' $1
+  DetailPrint "HaramLite: register-native-host exit code: $1"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

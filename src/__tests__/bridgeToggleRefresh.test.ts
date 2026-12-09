@@ -24,6 +24,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => undefin
 vi.mock('@tauri-apps/api/event', () => ({ listen: h.listen }));
 
 import { wireBridge } from '../integration';
+import { seedSettings } from '../settings';
 import { wireSettings } from '../settingsPanel';
 
 function mountApp(): void {
@@ -182,5 +183,40 @@ describe('بلاغ المالك 2026-11-24 · الحالة تُقرأ من ال�
     // المُفسِد: بلا refreshBridgeExt في معالج الفتح لا يزيد عدد النداءات —
     // والصفّ يظل على قراءة الإقلاع وإن تغيّرت الحقيقة بعده.
     expect(callsAfterOpen, 'فتح الشاشة يقرأ الخلف من جديد').toBeGreaterThan(callsAfterInit);
+  });
+});
+
+describe('تفعيل التكامل مع المتصفح افتراضياً ومزامنته من الخلف', () => {
+  beforeEach(() => {
+    h.invoke.mockClear();
+    localStorage.clear();
+    mountApp();
+  });
+
+  it('seedSettings تصحح hl.bridge=0 العالق من حقيقة الخلف bridge_enabled=true وwireBridge يبدأ مفعّلاً', async () => {
+    localStorage.setItem('hl.bridge', '0');
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'get_settings') {
+        return { bridge_enabled: true, bridge_auto_asked: true };
+      }
+      if (cmd === 'bridge_status') {
+        return {
+          enabled: true,
+          extension_now: false,
+          extension_seen: false,
+          extension_minutes_ago: null,
+          extension_days_ago: null,
+        };
+      }
+      return 'ok';
+    });
+
+    await seedSettings();
+    expect(localStorage.getItem('hl.bridge')).toBe('1');
+
+    wireBridge();
+    expect(cb().checked).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(cb().checked).toBe(true);
   });
 });

@@ -90,6 +90,7 @@
       'foreign.bar': 'نسخة أخرى من إضافة HaramLite مفعَّلة وتحرس أزرار هذا المشغّل — عطّلها من chrome://extensions ثم أعد تحميل الصفحة، وإلا فالإلغاء والوضع لا يعملان من هذه النسخة',
       // الجسر
       'bridge.noResponse': 'فشل الاتصال',
+      'bridge.notInstalled': 'تطبيق HaramLite المكتبي غير مثبّت أو لم يُشغَّل بعد — ثبّت التطبيق وشغّله ثم أعد تشغيل المتصفح',
       // بدء المعالجة
       'start.sendFailed': 'فشل الإرسال',
       'start.received': '✓ استُلم الرابط — بدء التنزيل (الوضع المُرسَل: {m})',
@@ -149,6 +150,7 @@
       'code.engine_error': 'فشل المحرّك: {e}',
       'code.unknown_message': 'رسالة غير معروفة بين الإضافة والتطبيق',
       'code.bad_input': 'طلب غير صالح',
+      'code.bridge_disabled': 'التكامل مع المتصفح موقوف في إعدادات HaramLite — افتح الإعدادات وفعّل «التكامل مع المتصفح»',
       // ── **الرموز الفرعية لعطل المحرّك** (`subcode` — ط-١٢ · البند ٤) ──────────
       // **العطل المقيس**: `code.engine_error` وحده لا يقول **أيّ** عطل، فكان
       // `{e}` يُملأ بـ`detail` الخام من المحرّك — وهو **عربي دائماً** (التطبيق
@@ -200,6 +202,7 @@
       'menu.reprocess': '↻ Full reprocess',
       'foreign.bar': 'Another copy of the HaramLite extension is enabled and owns this player’s buttons — disable it in chrome://extensions, then reload the page; otherwise cancel and mode will not work from this copy',
       'bridge.noResponse': 'Connection failed',
+      'bridge.notInstalled': 'HaramLite desktop app is not installed or not registered yet — install and launch the app, then restart your browser',
       'start.sendFailed': 'Send failed',
       'start.received': '✓ Link received — starting the download (mode sent: {m})',
       'cancel.done': '⏹ Processing cancelled — press to start again',
@@ -250,6 +253,7 @@
       'code.engine_error': 'Engine failed: {e}',
       'code.unknown_message': 'Unknown message between the extension and the app',
       'code.bad_input': 'Invalid request',
+      'code.bridge_disabled': 'Browser integration is turned off in HaramLite Settings — open Settings and enable browser integration',
       'sub.engine_cancelled': 'Processing was cancelled by the user',
       'sub.engine_model_missing': 'The separation model is missing from the models folder',
       'sub.engine_tool_missing': 'A required tool is missing (ffmpeg, ffprobe or yt-dlp)',
@@ -363,6 +367,9 @@
    *     عربية على سطح إنجليزي، ولا سبب يُكتَم. */
   function errText(err, fallback) {
     const raw = String((err && (err.message || err.error)) || fallback || '');
+    if (!(err && err.code) && /native messaging host not found|no such native application/i.test(raw)) {
+      return t('bridge.notInstalled');
+    }
     switch ((err && err.code) || '') {
       case 'duplicate_link': return t('code.duplicate_link');
       case 'cancelled_by_user': return t('code.cancelled_by_user');
@@ -386,6 +393,7 @@
       }
       case 'unknown_message': return t('code.unknown_message');
       case 'bad_input': return t('code.bad_input');
+      case 'bridge_disabled': return t('code.bridge_disabled');
       default: return raw;
     }
   }
@@ -1040,6 +1048,12 @@
       try {
         const r = await native({ type: 'status' });
         fails = 0; // healthy again
+        if (r && r.bridge_enabled === false) {
+          stopPoll();
+          resetBar();
+          toast('⚠ ' + t('code.bridge_disabled'), 5000);
+          return;
+        }
         const st = (r && r.state) || {};
         if (!BUSY) return; // foreign jobs never touch our buttons
         const activeUrl = SENT_URL || location.href;
@@ -3528,6 +3542,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (r && (typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION) && !outdatedAppWarned) {
         outdatedAppWarned = true;
         toast(r.version ? fill(t('outdated.warnVersion'), { v: String(r.version) }) : t('outdated.warn'), 6000);
+      }
+      if (r && r.bridge_enabled === false) {
+        return false;
       }
       const st = r && r.state;
       LAST_STATE = st || null;

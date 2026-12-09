@@ -605,6 +605,31 @@
       font-size: 10px;
     }
 
+    .offline-box.warn {
+      background: rgba(243, 174, 53, 0.1);
+      border-color: rgba(243, 174, 53, 0.35);
+    }
+
+    .offline-box.warn h3 {
+      color: var(--warn);
+    }
+
+    .offline-download-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      align-self: flex-start;
+      color: var(--accent);
+      font-size: 11.5px;
+      font-weight: 700;
+      text-decoration: none;
+      margin-top: 2px;
+    }
+
+    .offline-download-link:hover {
+      text-decoration: underline;
+    }
+
     /* Footer with Zero Telemetry Guarantee */
     .popup-footer {
       padding: 10px 16px;

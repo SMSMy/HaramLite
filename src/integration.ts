@@ -20,7 +20,7 @@ import { listen } from '@tauri-apps/api/event';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { currentLang, errText, t } from './i18n';
-import { pushSettings, setAutostartAsked, setTelegramApiHash, setTelegramManaged, setTelegramToken } from './settings';
+import { pushSettings, setAutostartAsked, setBridgeAutoAsked, setTelegramApiHash, setTelegramManaged, setTelegramToken } from './settings';
 import { playDing, showToast, trapFocus } from './util';
 import * as session from './session';
 import {
@@ -874,6 +874,7 @@ export function wireTelegram(): void {
 export function wireBridge(): void {
   let bridgeCardTimer: number | undefined; // F-5: one pending hide at a time
   const cb = document.getElementById('setting-bridge') as HTMLInputElement | null;
+  if (cb) cb.checked = localStorage.getItem('hl.bridge') !== '0';
 
   async function applyBridge(on: boolean): Promise<void> {
     try {
@@ -889,6 +890,7 @@ export function wireBridge(): void {
         invoke('push_log', { level: 'info', message: r });
       }
       localStorage.setItem('hl.bridge', on ? '1' : '0');
+      setBridgeAutoAsked(true);
       if (cb) cb.checked = on;
       pushSettings();
       // ١-ج: الحالة لا تتحدّث عند تبديل المفتاح بلا هذا النداء —

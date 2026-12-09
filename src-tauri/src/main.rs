@@ -25,6 +25,12 @@ fn main() {
         std::process::exit(haramlite_rs_lib::native_host_entry());
     }
 
+    // Silent NSIS post-install/post-update hook: register Native Messaging host
+    // manifests + HKCU keys without opening a GUI or console window.
+    if args.iter().any(|a| a == "--register-native-host") {
+        std::process::exit(haramlite_rs_lib::register_native_host_cli());
+    }
+
     // GUI launch requested by the browser bridge while no instance is open:
     // start hidden (the in-page mini panel is the UI), but it is NOT a CLI run.
     let hidden_start = args.iter().any(|a| a == "--hidden-start");

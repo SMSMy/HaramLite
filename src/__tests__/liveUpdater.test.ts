@@ -201,4 +201,87 @@ describe('البند 4 و5 · المُحدِّث المباشر وإشعار ا�
     );
     expect(document.getElementById('update-banner')?.classList.contains('hidden')).toBe(true);
   });
+
+  it('الضغط على زر التحديث في الشاشة الرئيسية يبدأ التنزيل مباشرة بلا انتقال إلى الإعدادات ويعرض التقدّم في البانر', async () => {
+    const order: string[] = [];
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'is_portable') return false;
+      if (cmd === 'active_jobs') return [];
+      if (cmd === 'prepare_for_update') order.push('prepare_for_update');
+      if (cmd === 'relaunch_app') order.push('relaunch_app');
+      return null;
+    });
+    const bannerWrap = () => document.getElementById('update-banner-progress-wrap')!;
+    const bannerProg = () => document.getElementById('update-banner-progress') as HTMLProgressElement;
+    const bannerText = () => document.getElementById('update-banner-text')!;
+    const dismissBtn = () => document.getElementById('btn-update-banner-dismiss') as HTMLButtonElement;
+
+    const downloadAndInstall = vi.fn(async (cb: (ev: any) => void) => {
+      order.push('downloadAndInstall');
+      expect(dismissBtn().disabled).toBe(true);
+      expect(bannerWrap().classList.contains('hidden')).toBe(false);
+      cb({ event: 'Started', data: { contentLength: 200 } });
+      cb({ event: 'Progress', data: { chunkLength: 100 } });
+      expect(bannerProg().value).toBe(50);
+      expect(bannerText().textContent).toContain('50%');
+      cb({ event: 'Progress', data: { chunkLength: 100 } });
+      cb({ event: 'Finished', data: {} });
+      expect(bannerProg().value).toBe(100);
+    });
+    h.check.mockResolvedValue({ downloadAndInstall });
+
+    wireUpdateCheck();
+    await applyUpdateAvailable(
+      {
+        current: '0.3.1',
+        latest: '0.3.2',
+        update_available: true,
+        download_url: 'https://github.com/SMSMy/HaramLite/releases/tag/v0.3.2',
+        error: null,
+        from_cache: false,
+      },
+      false,
+    );
+
+    const bannerBtn = document.getElementById('btn-update-banner-install')!;
+    bannerBtn.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(document.body.classList.contains('settings-mode')).toBe(false);
+    expect(order).toEqual(['prepare_for_update', 'downloadAndInstall', 'relaunch_app']);
+    expect(dismissBtn().disabled).toBe(false);
+    expect(h.openUrl).not.toHaveBeenCalled();
+  });
+
+  it('وجود مهام نشطة عند الضغط من الشاشة الرئيسية يبقي المستخدم في الرئيسية ويعرض الخطأ في البانر نفسه', async () => {
+    h.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'is_portable') return false;
+      if (cmd === 'active_jobs') return [{ id: 1, label: 'running' }];
+      return null;
+    });
+
+    wireUpdateCheck();
+    await applyUpdateAvailable(
+      {
+        current: '0.3.1',
+        latest: '0.3.2',
+        update_available: true,
+        download_url: 'https://github.com/SMSMy/HaramLite/releases/tag/v0.3.2',
+        error: null,
+        from_cache: false,
+      },
+      false,
+    );
+
+    document.getElementById('btn-update-banner-install')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(document.body.classList.contains('settings-mode')).toBe(false);
+    expect(h.check).not.toHaveBeenCalled();
+    const bannerText = document.getElementById('update-banner-text')!;
+    expect(bannerText.textContent).toContain('مهام معالجة نشطة');
+    expect(bannerText.classList.contains('text-error')).toBe(true);
+  });
 });

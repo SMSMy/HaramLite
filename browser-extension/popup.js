@@ -13,6 +13,7 @@ const el = {
   statusTitle: $('status-title'),
   statusChannel: $('status-channel'),
   offline: $('card-offline'),
+  offlineDownload: $('offline-download-link'),
   outdated: $('card-outdated'),
   outdatedBody: $('outdated-body'),
   target: $('card-target'),
@@ -75,6 +76,7 @@ const I18N = {
     // حالة الاتصال
     'status.connected': 'متصل بتطبيق HaramLite',
     'status.disconnected': 'غير متصل بالجسر المحلي',
+    'status.disabled': 'التكامل مع المتصفح موقوف',
     'status.forbidden': 'رفض الجسر إذن الاتصال بهذه الإضافة',
     'status.checking': 'جارٍ الفحص…',
     // أخطاء الجسر
@@ -83,11 +85,17 @@ const I18N = {
     'err.connectFailed': 'فشل الاتصال',
     'err.unknown': 'خطأ غير معروف',
     // بطاقة التشخيص عند عدم الاتصال
-    'offline.title': 'تطبيق HaramLite المكتبي غير متصل',
-    'offline.step1': 'شغّل برنامج HaramLite على حاسوبك.',
-    'offline.step2': 'من الإعدادات: فعّل',
+    'offline.title': 'تعذّر العثور على تطبيق HaramLite المكتبي',
+    'offline.step1': 'نزّل وثبّت تطبيق HaramLite المكتبي إن لم يكن مثبّتاً على جهازك.',
+    'offline.step2': 'شغّل التطبيق مرة واحدة وتأكّد من تفعيل',
     'offline.step2code': 'التكامل مع المتصفح',
-    'offline.step3': 'أعد فتح هذه القائمة للاتصال الفوري بالجسر.',
+    'offline.step3': 'أعد تشغيل المتصفح إن كانت هذه المرة الأولى بعد التثبيت، ثم أعد فتح هذه القائمة.',
+    'offline.download': 'تنزيل تطبيق HaramLite المكتبي ↗',
+    'disabled.title': 'برنامج HaramLite مثبّت لكن التكامل مع المتصفح موقوف',
+    'disabled.step1': 'افتح برنامج HaramLite على حاسوبك.',
+    'disabled.step2': 'من الإعدادات ← التكامل: فعّل',
+    'disabled.step2code': 'التكامل مع المتصفح',
+    'disabled.step3': 'أعد فتح هذه القائمة للاتصال الفوري بالجسر.',
     'forbidden.title': 'رُفض اتصال هذه النسخة بالجسر',
     'forbidden.step1': 'تأكّد من استخدام الحزمة الرسمية للإضافة المطابِق معرّفها لقائمة الأذون.',
     'forbidden.step2': 'أعد تشغيل برنامج HaramLite ثم أعد فتح هذه القائمة.',
@@ -133,12 +141,10 @@ const I18N = {
     // التذييل
     'footer.privacy': 'معالجة محلية 100% · بلا سحابة',
     'footer.install': 'دليل التثبيت ⚙',
-    // مبدّل اللغة (بند ٤) — النصّان من الجدول، ومعروضهما يُعلَن بـ`aria-pressed`.
-    // واسم اللغة **بلغتها المعروضة** لا بلغة الطرف الآخر: في الواجهة العربية
-    // «العربية / الإنجليزية»، وفي الإنجليزية «Arabic / English» — وبهذا لا تحمل
-    // قيمة إنجليزية محرفاً عربياً (وهو ما يرفضه حارس الكتابة) ولا قيمة عربية بلا عربية.
+    // مبدّل اللغة (بند ٤) — كل زرّ يعرض اسم لغته الأمّ ثابتاً («العربية» و«English»)
+    // في الواجهتين معاً حتى يميّز كل ناطق لغته بغضّ النظر عن اللغة المعروضة حالياً.
     'lang.ar': 'العربية',
-    'lang.en': 'الإنجليزية',
+    'lang.en': 'English',
     'lang.title': 'لغة الواجهة',
     // رموز خطأ التطبيق المستقرّة (`code` في عقد الجسر — م٦-ج): النافذة تعرض
     // `last.error`، وهو نصّ يصوغه التطبيق بالعربية ⇒ يُترجم برمزه لا بنصّه.
@@ -150,6 +156,7 @@ const I18N = {
     'code.engine_error': 'فشل المحرّك: {e}',
     'code.unknown_message': 'رسالة غير معروفة بين الإضافة والتطبيق',
     'code.bad_input': 'طلب غير صالح',
+    'code.bridge_disabled': 'التكامل مع المتصفح موقوف في إعدادات HaramLite — افتح الإعدادات وفعّل «التكامل مع المتصفح»',
     // الرموز الفرعية لعطل المحرّك (`subcode`) — مساحة أسماء ثانية بمخطَّطها
     // الخاص، لأن حارس `check-bridge-codes.cjs` يفرض تقابلاً تامّاً بين `code.*`
     // والرموز المُصدَرة من الرست. وشرحها الكامل في `content.js` (المصدر واحد).
@@ -169,17 +176,24 @@ const I18N = {
     'header.iconAlt': 'HaramLite icon',
     'status.connected': 'Connected to the HaramLite app',
     'status.disconnected': 'Not connected to the local bridge',
+    'status.disabled': 'Browser integration is turned off',
     'status.forbidden': 'Bridge access forbidden',
     'status.checking': 'Checking…',
     'err.timeout': 'Timed out',
     'err.bridgeUnreachable': 'Could not reach the bridge',
     'err.connectFailed': 'Connection failed',
     'err.unknown': 'Unknown error',
-    'offline.title': 'The HaramLite desktop app is not connected',
-    'offline.step1': 'Run the HaramLite program on your computer.',
-    'offline.step2': 'In Settings, enable',
+    'offline.title': 'HaramLite desktop app was not found',
+    'offline.step1': 'Download and install the HaramLite desktop app if it is not installed yet.',
+    'offline.step2': 'Launch the app once and make sure',
     'offline.step2code': 'browser integration',
-    'offline.step3': 'Reopen this popup to connect to the bridge right away.',
+    'offline.step3': 'Restart your browser if this is your first time after installing, then reopen this popup.',
+    'offline.download': 'Download HaramLite desktop app ↗',
+    'disabled.title': 'HaramLite is installed, but browser integration is off',
+    'disabled.step1': 'Open HaramLite on your computer.',
+    'disabled.step2': 'Go to Settings → Integration and enable',
+    'disabled.step2code': 'browser integration',
+    'disabled.step3': 'Reopen this popup to connect to the bridge right away.',
     'forbidden.title': 'Extension access rejected by native host',
     'forbidden.step1': 'Use the official extension build whose ID is listed in allowed_origins.',
     'forbidden.step2': 'Restart HaramLite, then reopen this popup.',
@@ -216,7 +230,7 @@ const I18N = {
     'yt.body': 'The inline controls (process this video / watch without music) are added automatically to YouTube’s player bar.',
     'footer.privacy': '100% local processing · no cloud',
     'footer.install': 'Install guide ⚙',
-    'lang.ar': 'Arabic',
+    'lang.ar': 'العربية',
     'lang.en': 'English',
     'lang.title': 'Interface language',
     'code.duplicate_link': 'This link was already requested in this session — skipping the duplicate',
@@ -226,6 +240,7 @@ const I18N = {
     'code.engine_error': 'Engine failed: {e}',
     'code.unknown_message': 'Unknown message between the extension and the app',
     'code.bad_input': 'Invalid request',
+    'code.bridge_disabled': 'Browser integration is turned off in HaramLite Settings — open Settings and enable browser integration',
     'sub.engine_cancelled': 'Processing was cancelled by the user',
     'sub.engine_model_missing': 'The separation model is missing from the models folder',
     'sub.engine_tool_missing': 'A required tool is missing (ffmpeg, ffprobe or yt-dlp)',
@@ -330,6 +345,7 @@ function errText(err, fallback) {
     }
     case 'unknown_message': return t('code.unknown_message');
     case 'bad_input': return t('code.bad_input');
+    case 'bridge_disabled': return t('code.bridge_disabled');
     default: return raw;
   }
 }
@@ -429,6 +445,7 @@ function renderOutdated(outdated, version) {
 
 let STATE = 'ready';
 let DISCONNECT_ERR = null;
+let DISABLED_VER = '';
 let DONE_VIEW = null;
 let TAB_SENDABLE = false;
 
@@ -442,7 +459,11 @@ function setState(state, err) {
   STATE = state;   // مسجَّلة ليُعاد رسمها عند تبديل اللغة (بند ٤)
   if (state !== 'disconnected') DISCONNECT_ERR = null;
   else if (err !== undefined) DISCONNECT_ERR = err;
+  if (state !== 'disabled') DISABLED_VER = '';
+  else if (err !== undefined) DISABLED_VER = err ? String(err) : '';
   // Reset to the ready layout, then narrow it down for the current state.
+  el.offline.classList.remove('warn');
+  if (el.offlineDownload) show(el.offlineDownload, false);
   show(el.offline, false);
   show(el.progress, false);
   show(el.completed, false);
@@ -465,13 +486,49 @@ function setState(state, err) {
     show(el.action, false);
     show(el.completed, true);
     show(el.completedActions, true);
+  } else if (state === 'disabled') {
+    const titleNode = el.offline.querySelector('[data-i18n="offline.title"]');
+    const stepsNode = el.offline.querySelector('.offline-steps:not(.forbidden-steps):not(.disabled-steps)');
+    const forbNode = el.offline.querySelector('.forbidden-steps');
+    let disNode = el.offline.querySelector('.disabled-steps');
+    el.indicator.className = 'status-dot warn';
+    el.statusTitle.textContent = t('status.disabled');
+    el.statusChannel.textContent = DISABLED_VER ? 'HaramLite v' + DISABLED_VER : 'HaramLite';
+    el.offline.classList.add('warn');
+    if (titleNode) titleNode.textContent = t('disabled.title');
+    if (stepsNode) show(stepsNode, false);
+    if (forbNode) show(forbNode, false);
+    if (!disNode) {
+      disNode = document.createElement('ol');
+      disNode.className = 'offline-steps disabled-steps hidden';
+      disNode.appendChild(document.createElement('li'));
+      const li2 = document.createElement('li');
+      li2.appendChild(document.createElement('span'));
+      li2.appendChild(document.createTextNode(' '));
+      li2.appendChild(document.createElement('code'));
+      li2.appendChild(document.createTextNode('.'));
+      disNode.appendChild(li2);
+      disNode.appendChild(document.createElement('li'));
+      el.offline.appendChild(disNode);
+    }
+    disNode.children[0].textContent = t('disabled.step1');
+    disNode.children[1].querySelector('span').textContent = t('disabled.step2');
+    disNode.children[1].querySelector('code').textContent = t('disabled.step2code');
+    disNode.children[2].textContent = t('disabled.step3');
+    show(disNode, true);
+    show(el.offline, true);
+    show(el.modes, false);
+    show(el.ytNotice, false);
+    el.send.disabled = true;
   } else if (state === 'disconnected') {
     OUTDATED_VIEW = null;
     show(el.outdated, false);
     const kind = disconnectKind(DISCONNECT_ERR);
     const titleNode = el.offline.querySelector('[data-i18n="offline.title"]');
-    const stepsNode = el.offline.querySelector('.offline-steps:not(.forbidden-steps)');
+    const stepsNode = el.offline.querySelector('.offline-steps:not(.forbidden-steps):not(.disabled-steps)');
     let forbNode = el.offline.querySelector('.forbidden-steps');
+    const disNode = el.offline.querySelector('.disabled-steps');
+    if (disNode) show(disNode, false);
     el.indicator.className = 'status-dot bad';
     if (kind === 'forbidden') {
       el.statusTitle.textContent = t('status.forbidden');
@@ -494,6 +551,7 @@ function setState(state, err) {
       if (titleNode) titleNode.textContent = t('offline.title');
       if (stepsNode) show(stepsNode, true);
       if (forbNode) show(forbNode, false);
+      if (el.offlineDownload) show(el.offlineDownload, true);
     }
     show(el.offline, true);
     show(el.modes, false);
@@ -596,7 +654,7 @@ function loadTarget() {
     TAB_SENDABLE = sendable;
     el.targetTitle.textContent = (activeTab && activeTab.title) || '—';
     el.targetUrl.textContent = url || '';
-    if (STATE !== 'disconnected') el.send.disabled = !TAB_SENDABLE;
+    if (STATE !== 'disconnected' && STATE !== 'disabled') el.send.disabled = !TAB_SENDABLE;
     if (!sendable) {
       el.send.disabled = true;
       showHint('send.unsendable', false);
@@ -609,6 +667,7 @@ const HINT_TEXT = {
   'send.unsendable': () => t('send.unsendable'),
   'send.sending': () => t('send.sending'),
   'send.failed': () => t('send.failed'),
+  'send.disabled': () => t('code.bridge_disabled'),
   'send.sent': () => t('send.sent'),
   'watch.started': () => t('watch.started'),
   'watch.needPlayer': () => t('watch.needPlayer'),
@@ -691,6 +750,11 @@ function pollProgress(sentUrl, initialSawRunning) {
     native({ type: 'status' }).then((r) => {
       if (seq !== POLL_SEQ) return;
       fails = 0;
+      if (r && r.bridge_enabled === false) {
+        stopPoll();
+        setState('disabled', r.version || '');
+        return;
+      }
       const st = (r && r.state) || {};
       const provider = r && r.provider;
       if (st.running) {
@@ -721,6 +785,15 @@ el.send.addEventListener('click', () => {
     el.send.disabled = !TAB_SENDABLE;
     if (chrome.runtime.lastError || !resp || !resp.ok) {
       showHint('send.failed', false);
+      return;
+    }
+    if (resp.reply && resp.reply.ok === false) {
+      if (resp.reply.code === 'bridge_disabled') {
+        setState('disabled', '');
+        showHint('send.disabled', false);
+      } else {
+        showHint('send.failed', false);
+      }
       return;
     }
     showHint('send.sent', true);
@@ -780,6 +853,10 @@ function boot(got) {
   status().then((r) => {
     const outdated = typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION;
     renderOutdated(outdated, r.version || '');
+    if (r && r.bridge_enabled === false) {
+      setState('disabled', r.version || '');
+      return;
+    }
     const st = (r && r.state) || {};
     if (st.running) {
       renderProgress(st, r.provider);
