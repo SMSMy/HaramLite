@@ -84,7 +84,7 @@ function hasClass(name) {
 }
 
 // ── ١) أصناف الخطوط المستخدمة فعلاً في صفحات الموقع ─────────────────────────
-const ROOT_PAGES = ['docs/index.html', 'docs/bridge.html', 'docs/PRIVACY.html', 'docs/bridge-privacy.html', 'docs/TRANSPARENCY.html', 'docs/404.html'];
+const ROOT_PAGES = ['docs/index.html', 'docs/bridge.html', 'docs/haramtube.html', 'docs/PRIVACY.html', 'docs/bridge-privacy.html', 'docs/TRANSPARENCY.html', 'docs/404.html'];
 for (const rel of ROOT_PAGES) {
   if (!fs.existsSync(path.join(root, rel))) die('صفحة جذرية مفقودة: ' + rel + ' (القائمة المرجعية للصفحات ناقصة)');
 }

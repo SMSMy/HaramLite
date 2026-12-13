@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Search in the phone Settings (Arabic) -->
+<resources>
+    <string name="mobile_settings_search_hint">البحث في الإعدادات</string>
+    <string name="mobile_settings_search_none">لا توجد إعدادات تطابق «%1$s»</string>
+
+    <string name="mobile_settings_search_kw_account">تسجيل الدخول خروج جوجل حساب تبديل ملف شخصي</string>
+    <string name="mobile_settings_search_kw_theme">مظهر داكن فاتح ليلي الوان سمة</string>
+    <string name="mobile_settings_search_kw_pure_black">اسود خالص اموليد اوليد amoled oled بطارية ليلي</string>
+    <string name="mobile_settings_search_kw_country">بلد دولة منطقة موقع</string>
+    <string name="mobile_settings_search_kw_start_screen">بداية تشغيل افتراضي رئيسية تبويب</string>
+    <string name="mobile_settings_search_kw_interface_size">حجم الخط تكبير تصغير واجهة مقياس كثافة</string>
+    <string name="mobile_settings_search_kw_tabs">شريط سفلي اقسام تنقل استكشاف</string>
+    <string name="mobile_settings_search_kw_hidden">اخفاء مشاهدة تصفية بث مباشر عروض قادمة</string>
+    <string name="mobile_settings_search_kw_video_menu">قائمة خيارات ثلاث نقاط ضغط مطول</string>
+    <string name="mobile_settings_search_kw_channels_order">ترتيب قنوات اشتراكات فرز</string>
+    <string name="mobile_settings_search_kw_watch_history">ايقاف السجل تصفح خفي</string>
+    <string name="mobile_settings_search_kw_video_ends">تشغيل تلقائي تكرار اعادة خلط التالي</string>
+    <string name="mobile_settings_search_kw_background">خلفية صورة داخل صورة pip صوت فقط تصغير</string>
+    <string name="mobile_settings_search_kw_natural_voice">نبرة طبقة صوت تسريع تبطيء</string>
+    <string name="mobile_settings_search_kw_audio_focus">مكالمات اشعارات تطبيقات اخرى انقطاع</string>
+    <string name="mobile_settings_search_kw_hide_related">مقترحات توصيات فيديوهات مشابهة</string>
+    <string name="mobile_settings_search_kw_dislikes">عدم الاعجاب ديسلايك ryd</string>
+    <string name="mobile_settings_search_kw_quality">دقة 4k 1080p 720p hd توفير بيانات جوال</string>
+    <string name="mobile_settings_search_kw_loudness">توازن صوت تلقائي مرتفع منخفض</string>
+    <string name="mobile_settings_search_kw_player_volume">صوت منخفض مرتفع مستوى</string>
+    <string name="mobile_settings_search_kw_captions">ترجمة نصية سبتايتل cc</string>
+    <string name="mobile_settings_search_kw_sponsorblock">تخطي اعلانات رعاة مقدمات سبونسر</string>
+    <string name="mobile_settings_search_kw_dearrow">عناوين مضللة صور مصغرة</string>
+    <string name="mobile_settings_search_kw_backup">تصدير استيراد حفظ اعدادات</string>
+    <string name="mobile_settings_search_kw_video_format">ترميز كودك vp9 av1 h264 avc hdr 60fps</string>
+    <string name="mobile_settings_search_kw_buffer">تخزين مؤقت كاش ذاكرة تقطيع</string>
+    <string name="mobile_settings_search_kw_dns">dns ipv4 ipv6 خوادم</string>
+    <string name="mobile_settings_search_kw_conscrypt">ssl tls امان حجب شهادات byebyedpi</string>
+    <string name="mobile_settings_search_kw_multi_profiles">ملفات شخصية لكل حساب منفصل</string>
+    <string name="mobile_settings_search_kw_updates">تحديث اصدار نسخة جديدة</string>
+    <string name="mobile_settings_search_kw_diagnostic_log">ابلاغ خطا سجل تشخيص</string>
+    <string name="mobile_settings_search_kw_gesture_levels">ايماءات سحب سطوع اضاءة صوت</string>
+    <string name="mobile_settings_search_kw_gesture_seek">ايماءات تقديم ترجيع سحب</string>
+    <string name="mobile_settings_search_kw_music_removal">عزل ازالة موسيقى اغاني صوت بشري تحميلات haramlite mss npu qnn</string>
+</resources>

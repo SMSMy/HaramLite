@@ -27,12 +27,13 @@
   <a href="https://haramlite.com/">Website</a> ·
   <a href="https://haramlite.com/#download">Download</a> ·
   <a href="https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg">Browser extension</a> ·
+  <a href="https://haramlite.com/haramtube.html">Android app (HaramTube)</a> ·
   <a href="https://haramlite.com/PRIVACY.html">Privacy policy</a> ·
   <a href="https://github.com/SMSMy/HaramLite/releases/latest">Releases</a>
 </p>
 
 <p align="center">
-  <img src="IMG/0.2.6-en.png" alt="HaramLite 0.2.6 — English interface" width="840">
+  <img src="IMG/0.3.3-en.png" alt="HaramLite 0.3.3 — English interface" width="840">
 </p>
 
 ---
@@ -118,6 +119,17 @@ A free Chrome extension: send the current link to the app with one click, then w
 
 **[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · Its four permissions (`contextMenus` · `nativeMessaging` · `activeTab` · `storage`) and its single host scope (`youtube.com`) are documented in [`docs/STORE.md`](docs/STORE.md) *(in Arabic)*.
 
+## HaramTube (Android Mobile App — Early Release)
+
+**HaramTube** ([`haramtube/`](haramtube/)) is the Android mobile companion app in the HaramLite ecosystem, featuring on-device real-time music removal during playback and offline video downloads.
+
+> **Early Release Notice:**
+> - **Initial release:** HaramTube is still in its **early/initial release** stage.
+> - **Device testing:** So far, it has been **tested on Samsung devices only** (Snapdragon / Galaxy S24 Ultra). Behavior on other manufacturers or non-Snapdragon chipsets is not yet verified.
+> - **Speed vs. quality trade-off:** Because mobile hardware is significantly more constrained than desktop hardware, **HaramTube prioritizes real-time speed over maximum separation quality** — unlike the **HaramLite desktop app**, which combines both speed and high quality.
+
+See [`haramtube/README.md`](haramtube/README.md) for local build instructions, model placement (excluded from Git via `.gitignore`), and release signing details.
+
 ## For developers
 
 Building from source is documented in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) *(in Arabic)*.
@@ -128,6 +140,7 @@ Building from source is documented in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.m
 src/                 frontend
 src-tauri/src/       processing pipeline (GUI + CLI)
 browser-extension/   MV3 extension — a local bridge with no tracking
+haramtube/           Android mobile app (early release — on-device music removal)
 docs/                contributing guide
 ```
 

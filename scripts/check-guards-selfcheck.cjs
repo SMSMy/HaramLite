@@ -247,7 +247,7 @@ CASES.push({
     mk(dir, 'docs/assets/sans.woff2', 'FONT');
     mk(dir, 'docs/assets/display.woff2', 'FONT');
     mk(dir, 'docs/assets/icons-subset.txt', 'play_arrow\n');
-    for (const p of ['index', 'bridge', 'PRIVACY', 'bridge-privacy', 'TRANSPARENCY', '404']) {
+    for (const p of ['index', 'bridge', 'haramtube', 'PRIVACY', 'bridge-privacy', 'TRANSPARENCY', '404']) {
       mk(dir, 'docs/' + p + '.html',
         '<!doctype html><html><body class="font-sans"><span class="material-symbols-outlined">play_arrow</span></body></html>\n');
     }
@@ -266,8 +266,8 @@ CASES.push({
       apply: (dir) => mk(dir, 'docs/404.html',
         '<!doctype html><html><body><span class="material-symbols-outlined">graphic_eq</span></body></html>\n') },
   ],
-  zero: { label: 'صفحات الجذر الست غائبة',
-    apply: (dir) => { for (const p of ['index', 'bridge', 'PRIVACY', 'bridge-privacy', 'TRANSPARENCY', '404']) fs.rmSync(path.join(dir, 'docs/' + p + '.html'), { force: true }); } },
+  zero: { label: 'صفحات الجذر السبع غائبة',
+    apply: (dir) => { for (const p of ['index', 'bridge', 'haramtube', 'PRIVACY', 'bridge-privacy', 'TRANSPARENCY', '404']) fs.rmSync(path.join(dir, 'docs/' + p + '.html'), { force: true }); } },
 });
 
 /* ═══ 5) حاكم المُفسَدات (يُقاس بـ--spec على حارس مصنوع) ═══════════════════ */

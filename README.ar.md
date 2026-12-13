@@ -31,12 +31,13 @@
   <a href="https://haramlite.com/">الموقع الرسمي</a> ·
   <a href="https://haramlite.com/#download">التحميل</a> ·
   <a href="https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg">إضافة المتصفح</a> ·
+  <a href="https://haramlite.com/haramtube.html">تطبيق الأندرويد (HaramTube)</a> ·
   <a href="https://haramlite.com/PRIVACY.html">سياسة الخصوصية</a> ·
   <a href="https://github.com/SMSMy/HaramLite/releases/latest">الإصدارات</a>
 </p>
 
 <p align="center">
-  <img src="IMG/0.2.6-AR.png" alt="واجهة HaramLite 0.2.6 بالعربية" width="840">
+  <img src="IMG/0.3.3-AR.png" alt="واجهة HaramLite 0.3.3 بالعربية" width="840">
 </p>
 
 ---
@@ -122,6 +123,17 @@ Get-FileHash .\HaramLite_*_x64-setup.exe -Algorithm SHA256
 
 **[التثبيت من متجر كروم](https://chromewebstore.google.com/detail/kaijaffkolenjhfcbaepmjndheahhikg)** · صلاحياتها الأربع (`contextMenus` · `nativeMessaging` · `activeTab` · `storage`) ونطاق عملها (`youtube.com`) موثّقة في [`docs/STORE.md`](docs/STORE.md).
 
+## HaramTube (تطبيق الأندرويد — الإطلاق الأولي)
+
+**HaramTube** ([`haramtube/`](haramtube/)) هو تطبيق الهواتف (أندرويد) ضمن منظومة **HaramLite**، يتيح مشاهدة الفيديوهات وتحميلها مع إزالة الموسيقى محلياً على الجهاز دون رفع أي بيانات.
+
+> **ملاحظات مهمّة حول الإطلاق الأولي:**
+> - التطبيق لا يزال في **الإطلاق الأولي** (قيد التطوير والتحسين المستمر).
+> - **تمت تجربته على أجهزة سامسونج فقط حتى الآن** (Galaxy S24 Ultra بمعالج Snapdragon)، ولم يُتحقق بعد من أدائه على باقي الشركات أو المعالجات.
+> - **تفضيل السرعة على الجودة:** نظراً لمحدودية عتاد الهواتف، **فضّلنا في HaramTube السرعة والاستجابة الفورية على حساب أقصى جودة للعزل** — على عكس **برنامج الكمبيوتر HaramLite** الذي يجمع بين السرعة والجودة معاً.
+
+لتفاصيل البناء المحلي ومكان وضع النماذج (المستثناة عبر `.gitignore`) راجع [`haramtube/README.md`](haramtube/README.md).
+
 ## للمطورين
 
 البناء من المصدر موثّق في [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
@@ -132,6 +144,7 @@ Get-FileHash .\HaramLite_*_x64-setup.exe -Algorithm SHA256
 src/                 الواجهة
 src-tauri/src/       خط المعالجة (GUI + CLI)
 browser-extension/   إضافة MV3 — جسر محلي بلا تتبع
+haramtube/           تطبيق أندرويد للهواتف (الإطلاق الأولي — إزالة الموسيقى محلياً)
 docs/                دليل المساهمة
 ```
 

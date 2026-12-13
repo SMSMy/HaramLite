@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mss_init_channel_name">تهيئة محرك الصوت</string>
+    <string name="mss_init_channel_desc">تقدّم تجهيز نموذج إزالة الموسيقى محلياً على جهازك</string>
+    <string name="mss_init_notification_title">محرك إزالة الموسيقى</string>
+    <string name="mss_init_starting">جاري تشغيل محرك الصوت…</string>
+    <string name="mss_init_failed">فشلت تهيئة محرك الصوت</string>
+    <string name="mss_phase_verifying_model">التحقق من النموذج</string>
+    <string name="mss_phase_context_already_ready">محرك الصوت جاهز بالفعل</string>
+    <string name="mss_phase_checking_prebuilt">فحص السياقات الجاهزة المطابقة</string>
+    <string name="mss_phase_prebuilt_loaded">تم تحميل السياق الجاهز المطابق</string>
+    <string name="mss_phase_preparing_qnn">تجهيز محرك المعالجة العصبية (NPU)</string>
+    <string name="mss_phase_allocating_tensors">تخصيص ذاكرة النموذج</string>
+    <string name="mss_phase_building_context">بناء سياق المعالجة على الجهاز</string>
+    <string name="mss_phase_saving_context">حفظ سياق المعالجة</string>
+    <string name="mss_phase_context_ready">محرك الصوت جاهز</string>
+</resources>

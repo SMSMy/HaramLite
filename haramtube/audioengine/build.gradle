@@ -1,0 +1,30 @@
+apply from: gradle.ext.sharedModulesConstants
+apply plugin: 'com.android.library'
+
+android {
+    namespace = 'com.newtube.audioengine'
+    compileSdk = project.ext.compileSdkVersion
+    ndkVersion = '28.2.13676358'
+    defaultConfig {
+        minSdk = project.ext.minSdkVersion
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions.unitTests.includeAndroidResources = true
+}
+
+dependencies {
+    api 'androidx.media3:media3-common:' + media3Version
+    api 'androidx.media3:media3-exoplayer:' + media3Version
+    implementation 'androidx.annotation:annotation:' + annotationXVersion
+    compileOnly 'com.google.ai.edge.litert:litert:1.4.0'
+    compileOnly 'com.qualcomm.qti:qnn-runtime:2.34.0'
+    compileOnly 'com.qualcomm.qti:qnn-litert-delegate:2.34.0'
+    testImplementation 'com.google.ai.edge.litert:litert:1.4.0'
+    testImplementation 'com.qualcomm.qti:qnn-runtime:2.34.0'
+    testImplementation 'com.qualcomm.qti:qnn-litert-delegate:2.34.0'
+    testImplementation 'junit:junit:' + junitVersion
+    testImplementation 'org.robolectric:robolectric:' + robolectricVersion
+}

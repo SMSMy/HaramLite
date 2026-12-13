@@ -1,0 +1,27 @@
+# Local Android SDK & signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# AI models and prebuilt Qualcomm QNN contexts (local only — never commit)
+smarttubetv/local-audio/
+*.tflite
+**/qnn-contexts/
+**/*.bin
+
+# Gradle & Android build outputs
+.gradle/
+.kotlin/
+.idea/
+.cxx/
+.externalNativeBuild/
+captures/
+build/
+**/build/
+*.apk
+*.aab
+*.iml
+*.hprof
+.DS_Store
+Thumbs.db

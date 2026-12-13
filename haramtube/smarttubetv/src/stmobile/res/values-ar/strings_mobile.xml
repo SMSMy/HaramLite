@@ -1,0 +1,439 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mobile_brand_tagline_pre">الموسيقى لا تليق بقلبٍ يريد</string>
+    <string name="mobile_brand_tagline_highlight">الطمأنينة</string>
+    <string name="mobile_player_back">رجوع</string>
+    <string name="mobile_player_minimize">تصغير</string>
+    <string name="mobile_player_play">تشغيل</string>
+    <string name="mobile_player_pause">إيقاف مؤقت</string>
+    <string name="mobile_player_replay">إعادة التشغيل</string>
+    <string name="mobile_player_fullscreen">ملء الشاشة</string>
+    <string name="mobile_player_quality">الجودة</string>
+    <string name="mobile_player_audio_track">المسار الصوتي</string>
+    <string name="mobile_player_subtitles">الترجمة</string>
+    <string name="mobile_player_speed">سرعة التشغيل</string>
+    <string name="mobile_player_music_removal">إزالة الموسيقى</string>
+    <string name="mobile_player_music_removal_setup_title">تهيئة إزالة الموسيقى</string>
+    <string name="mobile_player_music_removal_setup_message">تستغرق التهيئة الأولى للنموذج نحو 96 ثانية وتستهلك ذاكرة كبيرة مؤقتاً. تعمل في عملية منفصلة ولا تبدأ تلقائياً عند فتح أي فيديو.</string>
+    <string name="mobile_player_music_removal_setup">تهيئة</string>
+    <string name="mobile_player_music_removal_setup_started">جاري تهيئة محرك الصوت. يظهر التقدّم في الإشعار.</string>
+    <string name="mobile_player_music_removal_setup_ready">محرك الصوت جاهز. فعّل «إزالة الموسيقى» مرة أخرى لاستخدامها.</string>
+    <string name="mobile_player_music_removal_setup_failed">فشلت تهيئة محرك الصوت: %1$s</string>
+    <string name="mobile_player_music_removal_starting">جاري بدء إزالة الموسيقى…</string>
+    <string name="mobile_player_music_removal_failed">توقفت إزالة الموسيقى؛ تمت استعادة الصوت الأصلي.</string>
+    <string name="mobile_player_music_removal_on_desc">إزالة الموسيقى مفعّلة. اسحب لليسار أو اضغط لاستعادة الصوت الأصلي</string>
+    <string name="mobile_player_music_removal_off_desc">إزالة الموسيقى متوقفة. اسحب لليمين أو اضغط لإزالة الموسيقى</string>
+    <string name="mobile_music_removal_first_run_title">تفعيل إزالة الموسيقى</string>
+    <string name="mobile_music_removal_first_run_message">لتفعيل إزالة الموسيقى تلقائياً أثناء المشاهدة والتحميل، يحتاج HaramTube إلى تهيئة محرك الصوت مرة واحدة على هذا الجهاز.</string>
+    <string name="mobile_music_removal_enable_now">تفعيل الآن</string>
+    <string name="mobile_music_removal_ready_active">تم تفعيل إزالة الموسيقى تلقائياً بنجاح</string>
+    <string name="mobile_player_chapter_button">الفصل: %1$s. عرض جميع الفصول</string>
+    <string name="mobile_player_release_to_cancel">اترك للإلغاء</string>
+    <string name="mobile_player_pip">صورة داخل صورة</string>
+    <string name="mobile_player_previous">السابق</string>
+    <string name="mobile_player_next">التالي</string>
+    <string name="mobile_playlist_play_all">تشغيل الكل</string>
+    <string name="mobile_playlist_shuffle">تشغيل عشوائي</string>
+    <string name="mobile_player_zoom_fill">تكبير لملء الشاشة</string>
+    <string name="mobile_player_zoom_original">الحجم الأصلي</string>
+
+    <!-- Player gear bottom-sheet menu -->
+    <string name="mobile_player_more">خيارات إضافية</string>
+    <string name="mobile_menu_more">المزيد</string>
+    <string name="mobile_quality_auto_current">تلقائي (%1$s)</string>
+    <string name="mobile_quality_auto_short">تلقائي</string>
+    <string name="mobile_menu_repeat">وضع التكرار</string>
+    <string name="mobile_menu_shuffle">تشغيل عشوائي</string>
+    <string name="mobile_menu_zoom">التكبير</string>
+    <string name="mobile_menu_background">التشغيل في الخلفية</string>
+    <string name="mobile_menu_stats">إحصائيات تقنية</string>
+    <string name="mobile_menu_playlist_add">حفظ في قائمة تشغيل</string>
+    <string name="mobile_menu_queue">قائمة الانتظار</string>
+    <string name="mobile_menu_on">تشغيل</string>
+    <string name="mobile_menu_off">إيقاف</string>
+
+    <!-- Background playback media notification -->
+    <string name="mobile_playback_channel_name">التشغيل</string>
+    <string name="mobile_playback_channel_desc">عناصر التحكم بالتشغيل في الخلفية</string>
+
+    <!-- Watch page -->
+    <string name="mobile_watch_like">أعجبني</string>
+    <string name="mobile_watch_dislike">لم يعجبني</string>
+    <string name="mobile_watch_share">مشاركة</string>
+    <string name="mobile_watch_save">حفظ</string>
+    <string name="mobile_watch_saved">محفوظ</string>
+    <string name="mobile_watch_subscribe">اشتراك</string>
+    <string name="mobile_watch_subscribed">مشترك</string>
+    <string name="mobile_watch_related">التالي</string>
+    <string name="mobile_watch_offline">لا يوجد اتصال بالإنترنت</string>
+    <string name="mobile_watch_queue_from">قيد التشغيل من %1$s</string>
+    <string name="mobile_watch_queue_fallback">قائمة الانتظار</string>
+    <string name="mobile_watch_queue_now_playing">قيد التشغيل الآن</string>
+    <string name="mobile_watch_description">الوصف</string>
+    <string name="mobile_watch_share_subject">شاهد هذا الفيديو</string>
+
+    <!-- Comments panel -->
+    <string name="mobile_comments_entry">التعليقات</string>
+    <string name="mobile_comments_title">التعليقات</string>
+    <string name="mobile_comments_replies_title">الردود</string>
+    <string name="mobile_comments_none">لا توجد تعليقات بعد</string>
+    <string name="mobile_comments_load_error">تعذّر تحميل التعليقات.</string>
+    <string name="mobile_comments_replies_load_error">تعذّر تحميل الردود.</string>
+    <string name="mobile_comments_sort_top">الأهم</string>
+    <string name="mobile_comments_sort_top_hint">الأكثر إعجاباً أولاً</string>
+    <string name="mobile_comments_sort_newest">الأحدث</string>
+    <string name="mobile_comments_sort_newest_hint">قد يتضمّن تعليقات مزعجة</string>
+    <string name="mobile_comments_sort_description">ترتيب التعليقات: %1$s</string>
+    <string name="mobile_comments_close">إغلاق التعليقات</string>
+    <string name="mobile_comments_back">العودة إلى التعليقات</string>
+    <string name="mobile_comments_read_more">قراءة المزيد</string>
+    <string name="mobile_comments_show_less">عرض أقل</string>
+    <string name="mobile_comments_open_replies">عرض الردود</string>
+    <string name="mobile_comments_copy">نسخ التعليق</string>
+    <string name="mobile_comments_copied">تم نسخ التعليق</string>
+    <string name="mobile_comments_like">إعجاب بالتعليق</string>
+    <string name="mobile_comments_unlike">إزالة الإعجاب</string>
+    <string name="mobile_comments_liked">أعجبك</string>
+    <string name="mobile_comments_sign_in_to_like">سجّل الدخول للإعجاب بالتعليقات</string>
+    <string name="mobile_comments_add_hint">أضف تعليقاً&#8230;</string>
+    <string name="mobile_comments_reply_hint">أضف رداً&#8230;</string>
+    <string name="mobile_comments_reply">رد</string>
+    <string name="mobile_comments_post">نشر</string>
+    <string name="mobile_comments_posted">تم نشر التعليق</string>
+    <string name="mobile_comments_reply_posted">تم نشر الرد</string>
+    <string name="mobile_comments_view_reply">عرض</string>
+    <string name="mobile_comments_post_failed">تعذّر نشر التعليق</string>
+    <string name="mobile_comments_post_failed_reason">تعذّر النشر: %1$s</string>
+    <string name="mobile_comments_try_again">إعادة المحاولة</string>
+    <string name="mobile_comments_sign_in_to_comment">سجّل الدخول للتعليق</string>
+    <string name="mobile_comments_more">خيارات إضافية</string>
+    <string name="mobile_comments_delete">حذف</string>
+    <string name="mobile_comments_delete_title">حذف التعليق؟</string>
+    <string name="mobile_comments_delete_reply_title">حذف الرد؟</string>
+    <string name="mobile_comments_delete_message">سيتم حذفه للجميع.</string>
+    <string name="mobile_comments_delete_cancel">إلغاء</string>
+    <string name="mobile_comments_deleted">تم حذف التعليق</string>
+    <string name="mobile_comments_delete_failed">تعذّر حذف التعليق</string>
+    <plurals name="mobile_comments_replies">
+        <item quantity="zero">%1$d رد</item>
+        <item quantity="one">رد واحد</item>
+        <item quantity="two">ردّان</item>
+        <item quantity="few">%1$d ردود</item>
+        <item quantity="many">%1$d رداً</item>
+        <item quantity="other">%1$d رد</item>
+    </plurals>
+
+    <!-- Live chat panel -->
+    <string name="mobile_live_chat_entry">المحادثة المباشرة</string>
+    <string name="mobile_live_chat_title">المحادثة المباشرة</string>
+    <string name="mobile_live_chat_empty">بانتظار الرسائل&#8230;</string>
+
+    <string name="mobile_sheet_close">إغلاق</string>
+    <string name="mobile_dialog_back">رجوع</string>
+    <string name="mobile_dialog_unavailable">غير متوفر على الهاتف بعد.</string>
+    <string name="mobile_back">رجوع</string>
+    <string name="mobile_search_hint">ابحث عن فيديوهات</string>
+    <string name="mobile_search_button">بحث</string>
+    <string name="mobile_search_voice">بحث صوتي</string>
+    <string name="mobile_search_insert">تعديل عبارة البحث</string>
+    <string name="mobile_search_clear">مسح البحث</string>
+    <string name="mobile_search_no_results">لا توجد نتائج لـ «%1$s»</string>
+    <string name="mobile_search_error">تعذّر تحميل النتائج.</string>
+    <string name="mobile_channel_tab_videos">الفيديوهات</string>
+    <string name="mobile_channel_tab_more">المزيد</string>
+
+    <!-- Bottom-nav "You" tab -->
+    <string name="mobile_nav_you">أنت</string>
+    <string name="mobile_you_explore">استكشاف</string>
+
+    <!-- External-link handoff -->
+    <string name="mobile_no_browser">لم يُعثر على تطبيق لفتح هذا الرابط</string>
+
+    <!-- Companion-device pairing -->
+    <string name="mobile_add_device_title">اقتران جهاز</string>
+    <string name="mobile_add_device_done">تم</string>
+
+    <!-- Quality / Audio / Captions / Speed sheets -->
+    <string name="mobile_quality_title">الجودة</string>
+    <string name="mobile_quality_auto">تلقائي (موصى به)</string>
+    <string name="mobile_audio_default">افتراضي</string>
+    <string name="mobile_audio_role_original">الأصلي</string>
+    <string name="mobile_audio_role_dubbed">مدبلج</string>
+    <string name="mobile_audio_role_auto_dubbed">دبلجة تلقائية</string>
+    <string name="mobile_audio_role_descriptive">وصف صوتي</string>
+    <string name="mobile_audio_track_toast">المسار الصوتي: %1$s</string>
+
+    <string name="mobile_captions_off">إيقاف الترجمة</string>
+    <string name="mobile_captions_empty">لا توجد ترجمة متاحة لهذا الفيديو</string>
+    <string name="mobile_captions_style">نمط وحجم الترجمة</string>
+    <string name="mobile_captions_on_toast">تم تفعيل الترجمة (%1$s)</string>
+    <string name="mobile_captions_off_toast">تم إيقاف الترجمة</string>
+
+    <string name="mobile_speed_normal">عادي</string>
+    <string name="mobile_speed_more">المزيد من السرعات</string>
+    <string name="mobile_speed_toast">سرعة التشغيل: %1$s</string>
+
+    <!-- Sign-in screen -->
+    <string name="mobile_signin_title">تسجيل الدخول</string>
+    <string name="mobile_signin_lead">اربط حسابك في Google للوصول إلى اشتراكاتك وقوائم التشغيل وسجل المشاهدة.</string>
+    <string name="mobile_signin_step1_title">اضغط «المتابعة باستخدام Google»</string>
+    <string name="mobile_signin_step1_caption">ستُفتح صفحة تسجيل الدخول من Google هنا مباشرة.</string>
+    <string name="mobile_signin_step2_title">اختر حسابك واسمح بالوصول</string>
+    <string name="mobile_signin_step2_caption">قد تذكر الصفحة جهاز تلفاز أو جهازاً آخر — هذا طبيعي؛ إذ يسجّل التطبيق الدخول بطريقة أجهزة التلفاز دون أن تمرّ كلمة مرورك بالتطبيق أبداً.</string>
+    <string name="mobile_signin_step3_title">عُد إلى التطبيق</string>
+    <string name="mobile_signin_step3_caption">سيكتمل تسجيل الدخول تلقائياً دون أي خطوة إضافية.</string>
+    <string name="mobile_signin_code_label">ستعرض Google هذا الرمز — تأكد من تطابقه:</string>
+    <string name="mobile_signin_copy_hint">اضغط على الرمز لنسخه</string>
+    <string name="mobile_signin_code_copied">تم نسخ الرمز إلى الحافظة</string>
+    <string name="mobile_signin_open_button">المتابعة باستخدام Google</string>
+    <string name="mobile_signin_manual_hint">ألا يعمل الزر؟ افتح هذا الرابط في أي متصفح وأدخل الرمز:</string>
+    <string name="mobile_signin_notification">جاري تسجيل الدخول عبر Google&#8230;</string>
+    <string name="mobile_signin_waiting_title">بانتظار Google&#8230;</string>
+    <string name="mobile_signin_waiting_caption">أكمل الخطوات في صفحة Google: اختر حسابك واسمح بالوصول، وسيتم تسجيل دخولك هنا تلقائياً.</string>
+    <string name="mobile_signin_reopen_button">إعادة فتح صفحة تسجيل الدخول</string>
+    <string name="mobile_signin_success">تم تسجيل الدخول بنجاح!</string>
+    <string name="mobile_signin_error">تعذّر إكمال تسجيل الدخول. تحقق من اتصالك وحاول مجدداً للحصول على رمز جديد.</string>
+    <string name="mobile_signin_retry_button">إعادة المحاولة</string>
+
+    <!-- Accounts sheet -->
+    <string name="mobile_accounts_title">الحسابات</string>
+    <string name="mobile_accounts_signed_out">الاستخدام دون حساب</string>
+    <string name="mobile_accounts_sign_out">تسجيل الخروج</string>
+    <string name="mobile_accounts_sign_out_title">تسجيل الخروج؟</string>
+    <string name="mobile_accounts_sign_out_confirm">ستتم إزالة %1$s من هذا الجهاز. يمكنك تسجيل الدخول مجدداً في أي وقت.</string>
+
+    <!-- Empty / sign-in-gated / error placeholders -->
+    <string name="mobile_empty_signin_section">سجّل الدخول لعرض %1$s</string>
+    <string name="mobile_empty_signin_generic">سجّل الدخول لعرض هذا المحتوى</string>
+    <string name="mobile_empty_signin_subscriptions">سجّل الدخول لعرض اشتراكاتك</string>
+    <string name="mobile_empty_signin_channels">سجّل الدخول لعرض القنوات التي تتابعها</string>
+    <string name="mobile_empty_signin_playlists">سجّل الدخول لعرض قوائم التشغيل</string>
+    <string name="mobile_empty_signin_my_videos">سجّل الدخول لعرض فيديوهاتك</string>
+    <string name="mobile_empty_signin_history">سجّل الدخول لعرض سجل المشاهدة</string>
+    <string name="mobile_empty_signin_notifications">سجّل الدخول لعرض إشعاراتك</string>
+    <string name="action_signin">تسجيل الدخول</string>
+    <string name="mobile_empty_generic">لا يوجد محتوى لعرضه هنا بعد</string>
+    <string name="mobile_empty_subscriptions">ستظهر هنا فيديوهات القنوات التي تشترك بها</string>
+    <string name="mobile_empty_no_connection">لا يوجد اتصال. تحقق من الشبكة وحاول مجدداً.</string>
+    <string name="mobile_page_load_error">تعذّر تحميل هذه الصفحة.</string>
+    <string name="mobile_load_more_error">تعذّر تحميل المزيد.</string>
+    <string name="mobile_refresh_error">تعذّر التحديث.</string>
+
+    <!-- Mini-player & menus -->
+    <string name="mobile_mini_play_pause">تشغيل أو إيقاف مؤقت</string>
+    <string name="mobile_mini_expand">توسيع المشغّل</string>
+    <string name="pin_playlist">تثبيت القائمة في «أنت»</string>
+    <string name="pin_channel">تثبيت القناة في «أنت»</string>
+    <string name="pinned_to_sidebar">تم التثبيت في «أنت»</string>
+    <string name="unpin_from_sidebar">إلغاء التثبيت من «أنت»</string>
+    <string name="unpinned_from_sidebar">تم إلغاء التثبيت من «أنت»</string>
+    <string name="subscribe_to_channel">اشتراك</string>
+    <string name="unsubscribe_from_channel">إلغاء الاشتراك</string>
+    <string name="subscribe_unsubscribe_from_channel">الاشتراك أو إلغاء الاشتراك</string>
+    <string name="share_link">مشاركة</string>
+    <string name="mobile_you_pinned">المثبّتة</string>
+    <string name="pin_unpin_from_sidebar">تثبيت في «أنت»</string>
+    <string name="mobile_settings_experimental">تجريبي</string>
+    <string name="mobile_settings_gestures">الإيماءات</string>
+    <string name="mobile_settings_gesture_levels">السحب للسطوع ومستوى الصوت</string>
+    <string name="mobile_settings_gesture_levels_summary">لأعلى وأسفل على يمين أو يسار الفيديو بوضع ملء الشاشة</string>
+    <string name="mobile_settings_gesture_seek">السحب للتقديم والترجيع</string>
+    <string name="mobile_settings_gesture_seek_summary">أفقياً على شاشة الفيديو</string>
+    <string name="subscribed_to_channel">مشترك</string>
+    <string name="unsubscribed_from_channel">تم إلغاء الاشتراك</string>
+    <string name="mobile_player_settings">الإعدادات</string>
+    <string name="mobile_more_options_for">خيارات إضافية لـ %1$s</string>
+    <string name="mobile_card_go_to_channel">الانتقال إلى قناة %1$s</string>
+    <string name="mobile_comment_likes">%1$s إعجاب</string>
+    <string name="mobile_mini_close">إغلاق المشغّل</string>
+
+    <!-- First-run session warmup -->
+    <string name="mobile_first_run_setup">تهيئة أولية لمرة واحدة — جاري تجهيز يوتيوب…</string>
+
+    <!-- Casting -->
+    <string name="mobile_cast_button">البث إلى التلفاز</string>
+    <string name="mobile_cast_picker_title">البث إلى</string>
+    <string name="mobile_cast_searching">جاري البحث عن الأجهزة…</string>
+    <string name="mobile_cast_empty">لم يُعثر على أجهزة على شبكة Wi-Fi هذه</string>
+    <string name="mobile_cast_subtitle_no_ads">التحكم بالجودة من هاتفك</string>
+    <string name="mobile_cast_subtitle_youtube_app">YouTube أو SmartTube على التلفاز</string>
+    <string name="mobile_cast_chooser_title">البث إلى %1$s</string>
+    <string name="mobile_cast_option_direct_title">بث مباشر</string>
+    <string name="mobile_cast_option_direct_subtitle">التحكم بالجودة من هاتفك · دون ترجمة</string>
+    <string name="mobile_cast_option_app_title">التشغيل عبر تطبيق التلفاز</string>
+    <string name="mobile_cast_option_app_subtitle">مطلوب للبث المباشر والترجمة · التحكم بالجودة بريموت التلفاز</string>
+    <string name="mobile_cast_connecting_youtube_app">جاري الاتصال بتطبيق YouTube على التلفاز…</string>
+    <string name="mobile_cast_direct_live_unsupported">يتطلّب البث المباشر تطبيق YouTube أو SmartTube على التلفاز</string>
+    <string name="mobile_cast_direct_incompatible">لا يمكن بث هذا الفيديو مباشرة (لا توجد صيغة يدعمها التلفاز)</string>
+    <string name="mobile_cast_direct_load_failed">تعذّر تجهيز هذا الفيديو للبث المباشر</string>
+    <string name="mobile_cast_direct_no_wifi">يتطلّب البث المباشر اتصال الهاتف والتلفاز بنفس شبكة Wi-Fi</string>
+    <string name="mobile_cast_link_code">الربط برمز التلفاز</string>
+    <string name="mobile_cast_link_code_subtitle">يعمل مع YouTube وSmartTube</string>
+    <string name="mobile_cast_code_hint">رمز من 12 رقماً</string>
+    <string name="mobile_cast_code_title">ربط التلفاز</string>
+    <string name="mobile_cast_code_app_label">تطبيق التلفاز</string>
+    <string name="mobile_cast_code_choose_app">اختر التطبيق المفتوح على تلفازك.</string>
+    <string name="mobile_cast_code_open_smarttube">في SmartTube على تلفازك، افتح:</string>
+    <string name="mobile_cast_code_open_youtube">في YouTube على تلفازك، افتح:</string>
+    <string name="mobile_cast_code_find">اعثر على الرمز في أحد تطبيقي التلفاز:</string>
+    <string name="mobile_cast_code_youtube_path">الإعدادات ← الربط برمز التلفاز</string>
+    <string name="mobile_cast_code_smarttube_path">الإعدادات ← التحكم عن بُعد</string>
+    <string name="mobile_cast_code_helper">الشرطات والمسافات مقبولة</string>
+    <string name="mobile_cast_code_smarttube_benefit">نصيحة: مع SmartTube تحصل على تحكم كامل بالجودة والترجمة على التلفاز.</string>
+    <string name="mobile_cast_code_positive">ربط</string>
+    <string name="mobile_cast_code_invalid">يجب أن يتكوّن الرمز من 12 رقماً</string>
+    <string name="mobile_cast_pairing">جاري الربط بالتلفاز…</string>
+    <string name="mobile_cast_pair_failed">تعذّر الربط بهذا الرمز. تحقق منه وحاول مجدداً.</string>
+    <string name="mobile_cast_connecting">جاري الاتصال بـ %1$s…</string>
+    <string name="mobile_cast_launch_failed">تعذّر الوصول إلى تطبيق YouTube على التلفاز. جرّب «الربط برمز التلفاز».</string>
+    <string name="mobile_cast_unavailable">البث غير متوفر في هذا الإصدار بعد</string>
+    <string name="mobile_cast_playing_on">قيد التشغيل على %1$s</string>
+    <string name="mobile_cast_disconnect">قطع الاتصال</string>
+    <string name="mobile_cast_channel_name">البث للتلفاز</string>
+    <string name="mobile_cast_channel_desc">عناصر التحكم بجلسة البث على التلفاز</string>
+    <string name="mobile_cast_fallback_switching">جاري تجربة YouTube على التلفاز…</string>
+    <string name="mobile_cast_trying_smarttube">جاري تجربة SmartTube على التلفاز…</string>
+    <string name="mobile_cast_trying_direct">جاري تجربة البث المباشر…</string>
+    <string name="mobile_cast_trying_saved">جاري تجربة تطبيق التلفاز المحفوظ…</string>
+    <string name="mobile_cast_checking_ad_free">جاري فحص التلفاز…</string>
+    <string name="mobile_cast_smarttube_title">SmartTube</string>
+    <string name="mobile_cast_smarttube_subtitle">SmartTube · يمكنك استخدام هاتفك بحرية</string>
+    <string name="mobile_cast_youtube_title">YouTube</string>
+    <string name="mobile_cast_youtube_subtitle">YouTube · خيار بديل</string>
+    <string name="mobile_cast_unknown_title">تطبيق تلفاز محفوظ</string>
+    <string name="mobile_cast_unknown_subtitle">تطبيق التلفاز غير محدّد · اضغط ⋮ لتحديده</string>
+    <string name="mobile_cast_identify_app">من أي تطبيق تلفاز أخذت هذا الرمز؟</string>
+    <string name="mobile_cast_onboarding_title">هل تستخدم SmartTube على تلفازك؟</string>
+    <string name="mobile_cast_onboarding_body">اقترن به مرة واحدة وستُفتح الفيديوهات التي تبثها داخل SmartTube.</string>
+    <string name="mobile_cast_pair_smarttube">اقتران SmartTube</string>
+    <string name="mobile_cast_receiver_no_playback">لم يبدأ تطبيق التلفاز التشغيل</string>
+    <string name="mobile_cast_switching_tv_app">جاري فتح عناصر التحكم بـ YouTube على التلفاز…</string>
+    <string name="mobile_cast_choose_method">اختر طريقة البث</string>
+    <string name="mobile_cast_more_options">خيارات تشغيل التلفاز</string>
+    <string name="mobile_cast_controls_title">خيارات تشغيل التلفاز</string>
+    <string name="mobile_cast_direct_summary">بث مباشر · الجودة من هذا الهاتف · الترجمة تتطلّب تطبيق التلفاز</string>
+    <string name="mobile_cast_app_summary">تطبيق التلفاز · الترجمة من هذا الهاتف · الجودة من ريموت التلفاز</string>
+    <string name="mobile_cast_quality_auto_1080">تلقائي (حتى 1080p)</string>
+    <string name="mobile_cast_quality_cap">حتى %1$dp</string>
+    <string name="mobile_cast_quality_tv_remote">استخدم ريموت التلفاز</string>
+    <string name="mobile_cast_subtitles_need_tv_app">التبديل لتطبيق التلفاز</string>
+    <string name="mobile_cast_quality_receiver_help">اختر الجودة من إعدادات المشغّل على التلفاز.</string>
+    <string name="mobile_cast_subtitles_sent">تم إرسال اختيار الترجمة إلى التلفاز</string>
+    <string name="mobile_cast_subtitles_failed">تعذّر تغيير الترجمة على هذا الجهاز</string>
+    <string name="mobile_cast_switch_subtitles_title">استخدام تطبيق التلفاز للترجمة؟</string>
+    <string name="mobile_cast_switch_subtitles_message">يدعم تطبيق التلفاز الترجمة ويتحكم بالجودة عبر الريموت. نجرب SmartTube المقترن أولاً ثم YouTube.</string>
+    <string name="mobile_cast_switch_subtitles_positive">تبديل</string>
+    <string name="mobile_cast_tv_volume_label">صوت التلفاز</string>
+
+    <!-- Watch-page feedback & Downloads -->
+    <string name="mobile_sign_in_to_rate">سجّل الدخول للإعجاب بالفيديوهات أو عدم الإعجاب بها</string>
+    <string name="mobile_subscribed_to">تم الاشتراك في %1$s</string>
+    <string name="mobile_unsubscribed_from">تم إلغاء الاشتراك من %1$s</string>
+    <string name="mobile_subscribed">مشترك</string>
+    <string name="mobile_unsubscribed">تم إلغاء الاشتراك</string>
+    <string name="mobile_undo">تراجع</string>
+    <string name="mobile_liked">أُضيف إلى الفيديوهات التي أعجبتك</string>
+    <string name="mobile_like_removed">أُزيل من الفيديوهات التي أعجبتك</string>
+    <string name="mobile_disliked">تم تسجيل عدم الإعجاب</string>
+    <string name="mobile_dislike_removed">تمت إزالة عدم الإعجاب</string>
+    <string name="mobile_rate_not_ready">ما زال الفيديو قيد التحميل. حاول بعد لحظة.</string>
+    <string name="mobile_rating_not_saved">تعذّر حفظ تقييمك. تحقق من الاتصال وحاول مجدداً.</string>
+    <string name="mobile_download_started">بدأ التحميل</string>
+    <string name="mobile_download_started_size">بدأ التحميل • %1$s</string>
+    <string name="mobile_download_done">تم التحميل</string>
+    <string name="mobile_download_done_size">تم التحميل • %1$s</string>
+    <string name="mobile_download_already_here">محمّل بالفعل</string>
+    <string name="mobile_download_view">عرض</string>
+    <string name="mobile_download_preparing">جاري تجهيز التحميل…</string>
+    <string name="mobile_download_unavailable">لا يمكن تحميل هذا الفيديو</string>
+    <string name="mobile_download_unavailable_live">لا يمكن تحميل البث المباشر</string>
+    <string name="mobile_download_audio_only">صوت فقط</string>
+    <string name="mobile_download_already">محمّل بالفعل</string>
+    <string name="mobile_download_state_queued">بانتظار التحميل</string>
+    <string name="mobile_download_state_downloading">جاري التحميل · %1$d%% · %2$s من %3$s</string>
+    <string name="mobile_download_state_downloading_bytes">جاري التحميل · %1$s</string>
+    <string name="mobile_download_state_processing">جاري الإنهاء…</string>
+    <string name="mobile_download_state_removing_music">جاري إزالة الموسيقى…</string>
+    <string name="mobile_download_state_removing_music_percent">جاري إزالة الموسيقى · %1$d%%</string>
+    <string name="mobile_download_music_removed">بدون موسيقى</string>
+    <string name="mobile_download_error_generic">فشل التحميل. اضغط لإعادة المحاولة.</string>
+    <string name="mobile_download_error_link">انتهت صلاحية رابط التحميل. اضغط لإعادة المحاولة.</string>
+    <string name="mobile_download_error_music_removal">تعذّرت إزالة الموسيقى. اضغط لإعادة المحاولة.</string>
+    <string name="mobile_download_done_title">اكتمل التحميل</string>
+    <string name="mobile_download_play">تشغيل</string>
+    <string name="mobile_download_retry">إعادة التحميل</string>
+    <string name="mobile_download_cancel">إلغاء التحميل</string>
+    <string name="mobile_download_delete">حذف التحميل</string>
+    <string name="mobile_download_file_missing">لم يعد الملف المحمّل موجوداً على هذا الجهاز</string>
+    <string name="mobile_download_pill_downloaded">محمّل</string>
+    <string name="mobile_downloads_empty">تظهر هنا الفيديوهات التي تحمّلها.\nاستخدم «تحميل» من قائمة الفيديو أو من صفحة المشاهدة.</string>
+    <string name="mobile_download_badge_queued">بالانتظار</string>
+    <string name="mobile_download_badge_downloading">جاري التحميل</string>
+    <string name="mobile_download_badge_removing_music">إزالة الموسيقى</string>
+    <string name="mobile_download_badge_failed">فشل</string>
+    <string name="mobile_download_channel_name">التحميلات</string>
+    <string name="mobile_download_channel_desc">تقدّم تحميل الفيديوهات وإزالة الموسيقى</string>
+
+    <!-- App updates -->
+    <string name="mobile_update_checking">جاري التحقق من التحديثات…</string>
+    <string name="mobile_update_up_to_date">التطبيق محدّث لآخر إصدار</string>
+    <string name="mobile_update_version">الإصدار %1$s</string>
+    <string name="mobile_update_check_failed_title">تعذّر التحقق من التحديثات</string>
+    <string name="mobile_update_check_failed_body">تحقق من اتصالك بالإنترنت وحاول مجدداً.</string>
+    <string name="mobile_update_available_title">يتوفر تحديث جديد</string>
+    <string name="mobile_update_app_version">HaramTube %1$s</string>
+    <string name="mobile_update_app_version_size">HaramTube %1$s · %2$s</string>
+    <string name="mobile_update_metered">أنت متصل ببيانات الجوال.</string>
+    <string name="mobile_update_whats_new_in">ما الجديد في %1$s</string>
+    <string name="mobile_update_release_notes">ملاحظات الإصدار الكاملة</string>
+    <string name="mobile_update_later">لاحقاً</string>
+    <string name="mobile_update_update">تحديث</string>
+    <string name="mobile_update_downloading_title">جاري تنزيل التحديث</string>
+    <string name="mobile_update_progress">%1$s من %2$s</string>
+    <string name="mobile_update_cancel">إلغاء</string>
+    <string name="mobile_update_download_failed_title">لم يكتمل تنزيل التحديث</string>
+    <string name="mobile_update_download_failed_body">حاول مجدداً، أو نزّل HaramTube %1$s من GitHub.</string>
+    <string name="mobile_update_install_failed_title">تعذّر فتح المثبّت</string>
+    <string name="mobile_update_github">فتح GitHub</string>
+    <string name="mobile_update_try_again">إعادة المحاولة</string>
+    <string name="mobile_update_ready_title">جاهز للتثبيت</string>
+    <string name="mobile_update_install">تثبيت</string>
+    <string name="mobile_update_permission_title">السماح للتطبيق بتثبيت التحديثات</string>
+    <string name="mobile_update_permission_body">يطلب أندرويد هذا الإذن مرة واحدة. في الشاشة التالية، فعّل «السماح من هذا المصدر» ثم عُد ليبدأ التثبيت فوراً.</string>
+    <string name="mobile_update_open_settings">فتح الإعدادات</string>
+    <string name="mobile_update_not_now">ليس الآن</string>
+    <string name="mobile_update_done">تم</string>
+    <string name="mobile_update_whats_new">ما الجديد</string>
+    <string name="mobile_update_updated">تم التحديث إلى HaramTube %1$s</string>
+    <string name="mobile_update_downloaded">تم تنزيل التحديث</string>
+    <string name="mobile_update_row_available">يتوفر تحديث جديد</string>
+    <string name="mobile_update_row_downloading">جاري تنزيل التحديث</string>
+    <string name="mobile_update_row_downloading_percent">HaramTube %1$s · %2$d%%</string>
+    <string name="mobile_update_row_ready">التحديث جاهز للتثبيت</string>
+    <string name="mobile_update_channel_name">تحديثات التطبيق</string>
+    <string name="mobile_update_channel_desc">تنزيل تحديثات التطبيق</string>
+
+    <!-- Theme -->
+    <string name="mobile_theme">وضع الإضاءة</string>
+    <string name="mobile_theme_system">افتراضي النظام</string>
+    <string name="mobile_theme_light">فاتح</string>
+    <string name="mobile_theme_dark">داكن</string>
+    <string name="mobile_theme_palette">سمة الألوان</string>
+    <string name="mobile_theme_palette_haramlite">HaramLite (الطين والفحم)</string>
+    <string name="mobile_theme_palette_haramlite_desc">ألوان منظومة HaramLite الدافئة (الافتراضي)</string>
+    <string name="mobile_theme_palette_classic">كلاسيكي</string>
+    <string name="mobile_theme_palette_classic_desc">ألوان يوتيوب المحايدة</string>
+    <string name="mobile_theme_pure_black">أسود خالص</string>
+    <string name="mobile_theme_pure_black_summary">أسود كامل بدل الرمادي الداكن في الوضع الداكن. يوفّر البطارية على شاشات OLED</string>
+
+    <!-- About -->
+    <string name="mobile_about_star">تمييز HaramTube بنجمة على GitHub</string>
+    <string name="mobile_about_star_desc">مجاني ومفتوح المصدر. النجمة تساعد الآخرين في العثور عليه</string>
+    <string name="mobile_about_share">مشاركة HaramTube</string>
+    <string name="mobile_about_share_desc">أرسل الرابط لمن قد يعجبه التطبيق</string>
+    <string name="mobile_about_share_text">HaramTube — جزء من HaramLite، تطبيق يوتيوب للهواتف مع إزالة الموسيقى على الجهاز: %1$s</string>
+
+    <!-- Experimental SABR playback -->
+    <string name="sabr_vod_option">تفضيل SABR حتى عند عمل الروابط (تجريبي؛ بدءاً من الفيديو التالي)</string>
+    <string name="sabr_vod_stopped">توقّف تشغيل SABR التجريبي. اضغط تشغيل للمحاولة مجدداً، أو عطّل SABR من الإعدادات.</string>
+</resources>

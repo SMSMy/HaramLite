@@ -1,0 +1,6 @@
+[submodule "haramtube/SharedModules"]
+	path = haramtube/SharedModules
+	url = https://github.com/aleixrodriala/SharedModules
+[submodule "haramtube/MediaServiceCore"]
+	path = haramtube/MediaServiceCore
+	url = https://github.com/aleixrodriala/MediaServiceCore

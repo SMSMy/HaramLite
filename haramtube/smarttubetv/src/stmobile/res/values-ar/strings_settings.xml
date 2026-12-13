@@ -1,0 +1,321 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phone Settings Arabic localization -->
+<resources>
+    <!-- Shared -->
+    <string name="mobile_settings_restart_needed">أعد تشغيل HaramTube لتطبيق هذا التغيير</string>
+    <string name="mobile_settings_restart">إعادة التشغيل</string>
+    <string name="mobile_settings_off">إيقاف</string>
+    <string name="mobile_settings_more">المزيد</string>
+    <string name="mobile_settings_default_value">%1$s (افتراضي)</string>
+    <string name="mobile_settings_clear">مسح</string>
+    <string name="mobile_settings_cleared">تم المسح</string>
+    <string name="mobile_settings_unavailable">غير متوفر على هذا الهاتف</string>
+    <plurals name="mobile_settings_minutes">
+        <item quantity="zero">%d دقيقة</item>
+        <item quantity="one">دقيقة واحدة</item>
+        <item quantity="two">دقيقتان</item>
+        <item quantity="few">%d دقائق</item>
+        <item quantity="many">%d دقيقة</item>
+        <item quantity="other">%d دقيقة</item>
+    </plurals>
+    <plurals name="mobile_settings_hours">
+        <item quantity="zero">%d ساعة</item>
+        <item quantity="one">ساعة واحدة</item>
+        <item quantity="two">ساعتان</item>
+        <item quantity="few">%d ساعات</item>
+        <item quantity="many">%d ساعة</item>
+        <item quantity="other">%d ساعة</item>
+    </plurals>
+    <string name="mobile_settings_hours_minutes">%1$d س %2$d د</string>
+
+    <!-- Top level -->
+    <string name="mobile_settings_account">الحساب</string>
+    <string name="mobile_settings_account_signed_out">غير مسجّل الدخول · سجّل الدخول لعرض اشتراكاتك</string>
+    <string name="mobile_settings_account_switch">تبديل الحسابات أو إدارتها</string>
+    <string name="mobile_settings_group_app">التطبيق</string>
+    <string name="mobile_settings_group_video">الفيديو والصوت</string>
+    <string name="mobile_settings_group_other">أخرى</string>
+    <string name="mobile_settings_general">عام</string>
+    <string name="mobile_settings_general_summary">المظهر، اللغة، شاشة البداية</string>
+    <string name="mobile_settings_general_summary_value">المظهر %1$s، اللغة، شاشة البداية</string>
+    <string name="mobile_settings_theme_system_short">النظام</string>
+    <string name="mobile_settings_theme_light_short">الفاتح</string>
+    <string name="mobile_settings_theme_dark_short">الداكن</string>
+    <string name="mobile_settings_feeds">التبويبات والخلاصات</string>
+    <string name="mobile_settings_feeds_summary">التبويبات، الفيديوهات المخفية، قائمة الفيديو</string>
+    <string name="mobile_settings_privacy">السجل والخصوصية</string>
+    <string name="mobile_settings_privacy_summary">سجل المشاهدة والبحث</string>
+    <string name="mobile_settings_playback">التشغيل</string>
+    <string name="mobile_settings_playback_summary">التشغيل التلقائي، التشغيل بالخلفية، السرعة</string>
+    <string name="mobile_settings_quality">جودة الفيديو</string>
+    <string name="mobile_settings_captions">الترجمة النصية</string>
+    <string name="mobile_settings_captions_summary">النمط، الحجم والموضع</string>
+    <string name="mobile_settings_sponsorblock_on">مفعّل · يتخطّى الإعلانات والمقدمات</string>
+    <string name="mobile_settings_dearrow_both">عناوين وصور مصغّرة أفضل</string>
+    <string name="mobile_settings_dearrow_titles_only">عناوين أفضل</string>
+    <string name="mobile_settings_dearrow_thumbnails_only">صور مصغّرة أفضل</string>
+    <string name="mobile_settings_backup">النسخ الاحتياطي والاستعادة</string>
+    <string name="mobile_settings_backup_summary">حفظ إعداداتك في ملف</string>
+    <string name="mobile_settings_advanced">إعدادات متقدمة</string>
+    <string name="mobile_settings_advanced_summary">البث، الشبكة والإصلاحات</string>
+    <string name="mobile_settings_about">حول التطبيق</string>
+
+    <!-- General -->
+    <string name="mobile_settings_language">اللغة</string>
+    <string name="mobile_settings_country">الموقع</string>
+    <string name="mobile_settings_start_screen">شاشة البداية</string>
+    <string name="mobile_settings_interface_size">حجم الواجهة</string>
+    <string name="mobile_settings_voice_search">البحث الصوتي مباشرة</string>
+    <string name="mobile_settings_voice_search_summary">فتح البحث يبدأ الاستماع فوراً</string>
+    <string name="mobile_settings_24_hour">استخدام تنسيق 24 ساعة</string>
+    <string name="mobile_settings_24_hour_summary">لأوقات بدء العروض الأولى والبث المباشر</string>
+
+    <!-- Tabs and feeds -->
+    <string name="mobile_settings_tabs">التبويبات</string>
+    <string name="mobile_settings_tabs_summary">اختر ما يظهر في الشريط السفلي وفي تبويب أنت</string>
+    <string name="mobile_settings_tabs_bottom_bar">الشريط السفلي</string>
+    <string name="mobile_settings_tabs_you">أنت</string>
+    <string name="mobile_settings_tabs_note">يمكنك أيضاً الضغط المطوّل على أي تبويب أو صف في «أنت» لنقله أو إعادة تسميته أو إخفائه.</string>
+    <string name="mobile_settings_hidden">الفيديوهات المخفية</string>
+    <string name="mobile_settings_hidden_none">لا شيء مخفي</string>
+    <plurals name="mobile_settings_hidden_count">
+        <item quantity="zero">لا توجد أنواع مخفية</item>
+        <item quantity="one">نوع واحد من الفيديوهات مخفي</item>
+        <item quantity="two">نوعان من الفيديوهات مخفيان</item>
+        <item quantity="few">%d أنواع من الفيديوهات مخفية</item>
+        <item quantity="many">%d نوعاً من الفيديوهات مخفية</item>
+        <item quantity="other">%d نوع من الفيديوهات مخفي</item>
+    </plurals>
+    <string name="mobile_settings_hidden_watched">الفيديوهات المُشاهَدة</string>
+    <string name="mobile_settings_hidden_watched_home">إخفاء الفيديوهات المُشاهَدة في الرئيسية</string>
+    <string name="mobile_settings_hidden_watched_subscriptions">إخفاء الفيديوهات المُشاهَدة في الاشتراكات</string>
+    <string name="mobile_settings_hidden_watched_later">إزالة المُشاهَدة من «المشاهدة لاحقاً»</string>
+    <string name="mobile_settings_hidden_watched_later_summary">يحذف الفيديو من قائمة «المشاهدة لاحقاً» بعد إنهائه</string>
+    <string name="mobile_settings_hidden_watched_note">يعتمد على سجل المشاهدة في يوتيوب، لذا يتطلّب تسجيل الدخول.</string>
+    <string name="mobile_settings_hidden_upcoming">العروض الأولى والبثوث القادمة</string>
+    <string name="mobile_settings_hidden_upcoming_home">إخفاء في الرئيسية</string>
+    <string name="mobile_settings_hidden_upcoming_subscriptions">إخفاء في الاشتراكات</string>
+    <string name="mobile_settings_hidden_upcoming_channels">إخفاء في صفحات القنوات</string>
+    <string name="mobile_settings_hidden_live">البث المباشر</string>
+    <string name="mobile_settings_hidden_live_subscriptions">إخفاء البث المباشر في الاشتراكات</string>
+    <string name="mobile_settings_video_menu">قائمة الفيديو</string>
+    <string name="mobile_settings_video_menu_summary">اختر العناصر التي تظهر في قائمة ⋮</string>
+    <string name="mobile_settings_video_menu_note">الخيارات التي تظهر في قائمة ⋮ على الفيديو، وقائمة الضغط المطوّل على التبويب. يظهر كل عنصر في موضعه المناسب فقط.</string>
+    <string name="mobile_settings_menu_play">التشغيل</string>
+    <string name="mobile_settings_menu_queue_add">إضافة إلى قائمة الانتظار</string>
+    <string name="mobile_settings_menu_save">الحفظ</string>
+    <string name="mobile_settings_menu_recent_playlist">الحفظ في آخر قائمة تشغيل استُخدمت</string>
+    <string name="mobile_settings_menu_save_playlist">حفظ قائمة التشغيل أو إزالتها</string>
+    <string name="mobile_settings_menu_channel">القناة والاقتراحات</string>
+    <string name="mobile_settings_menu_hide_subscriptions">إخفاء من الاشتراكات</string>
+    <string name="mobile_settings_menu_share">المشاركة والتفاصيل</string>
+    <string name="mobile_settings_menu_playlists">قوائم التشغيل</string>
+    <string name="mobile_settings_menu_tabs">قائمة التبويبات</string>
+    <string name="mobile_settings_menu_move_section">النقل لأعلى وأسفل</string>
+    <string name="mobile_settings_menu_usual_order">الترتيب المعتاد</string>
+    <string name="mobile_settings_menu_usual_order_summary">إعادة عناصر القائمة إلى ترتيبها الأصلي</string>
+    <string name="mobile_settings_menu_usual_order_done">تمت استعادة ترتيب القائمة</string>
+    <string name="mobile_settings_thumbnails">الصور المصغّرة</string>
+    <string name="mobile_settings_thumbnails_default">الصورة المصغّرة للناشر</string>
+    <string name="mobile_settings_thumbnails_start">إطار من بداية الفيديو</string>
+    <string name="mobile_settings_thumbnails_middle">إطار من منتصف الفيديو</string>
+    <string name="mobile_settings_thumbnails_end">إطار من نهاية الفيديو</string>
+    <string name="mobile_settings_original_titles">العناوين الأصلية</string>
+    <string name="mobile_settings_original_titles_summary">عرض العناوين بلغتها الأصلية بدل ترجمة يوتيوب</string>
+    <string name="mobile_settings_channels_order">ترتيب القنوات في «أنت»</string>
+    <string name="mobile_settings_channels_order_recent">المُشاهَدة مؤخراً أولاً</string>
+    <string name="mobile_settings_channels_order_name">أبجدياً</string>
+    <string name="mobile_settings_channels_order_new">الفيديوهات الجديدة أولاً</string>
+    <string name="mobile_settings_pinned_channels">القنوات المثبّتة تعرض</string>
+    <string name="mobile_settings_pinned_channels_all">الصفحة الرئيسية للقناة</string>
+    <string name="mobile_settings_pinned_channels_uploads">فيديوهاتها فقط</string>
+    <string name="mobile_settings_playlists_style">قوائم التشغيل في «أنت»</string>
+    <string name="mobile_settings_playlists_style_grid">كل قائمة على حدة</string>
+    <string name="mobile_settings_playlists_style_rows">كل الفيديوهات متتابعة</string>
+
+    <!-- History and privacy -->
+    <string name="mobile_settings_watch_history">سجل المشاهدة</string>
+    <string name="mobile_settings_watch_history_auto">اتّباع إعداد يوتيوب</string>
+    <string name="mobile_settings_watch_history_auto_desc">يُحفظ إذا كان حساب يوتيوب يفعّل السجل</string>
+    <string name="mobile_settings_watch_history_on">الحفظ دائماً</string>
+    <string name="mobile_settings_watch_history_on_desc">يعيد تفعيل سجل مشاهدة يوتيوب في كل مرة يُفتح فيها التطبيق</string>
+    <string name="mobile_settings_watch_history_off">عدم الحفظ</string>
+    <string name="mobile_settings_watch_history_off_desc">يتوقف التطبيق عن إرسال ما تشاهده إلى يوتيوب</string>
+    <string name="mobile_settings_clear_watch_history">مسح سجل المشاهدة</string>
+    <string name="mobile_settings_clear_watch_history_summary">يحذف الفيديوهات التي شاهدتها من سجل يوتيوب</string>
+    <string name="mobile_settings_clear_watch_history_confirm">مسح سجل المشاهدة؟</string>
+    <string name="mobile_settings_clear_watch_history_body">سيتم حذف جميع الفيديوهات من سجل مشاهدتك على يوتيوب. لا يمكن التراجع عن ذلك.</string>
+    <string name="mobile_settings_search_history_off">عدم حفظ سجل البحث</string>
+    <string name="mobile_settings_search_history_off_summary">لا تُحفظ عمليات البحث السابقة ولا تُقترح</string>
+    <string name="mobile_settings_clear_search_history">مسح سجل البحث</string>
+    <string name="mobile_settings_clear_search_history_summary">يحذف عمليات البحث المحفوظة على هذا الهاتف</string>
+    <string name="mobile_settings_clear_search_history_confirm">مسح سجل البحث؟</string>
+    <string name="mobile_settings_clear_search_history_body">سيتم حذف عمليات البحث المحفوظة على هذا الهاتف. لا يمكن التراجع عن ذلك.</string>
+
+    <!-- Backup -->
+    <string name="mobile_settings_backup_now">نسخ احتياطي الآن</string>
+    <string name="mobile_settings_backup_now_summary">يحفظ إعداداتك في %1$s</string>
+    <string name="mobile_settings_backup_done">تم حفظ النسخة الاحتياطية</string>
+    <string name="mobile_settings_restore">استعادة</string>
+    <string name="mobile_settings_restore_summary">من نسخة احتياطية في %1$s</string>
+    <string name="mobile_settings_auto_backup">نسخ احتياطي تلقائي</string>
+    <string name="mobile_settings_auto_backup_off">أبداً</string>
+    <string name="mobile_settings_backup_note">تحتوي النسخة الاحتياطية على جميع إعداداتك داخل التطبيق، بينما تبقى الاشتراكات والسجل مرتبطة بحسابك في يوتيوب.</string>
+
+    <!-- Playback -->
+    <string name="mobile_settings_video_ends">عند انتهاء الفيديو</string>
+    <string name="mobile_settings_video_ends_next">تشغيل الفيديو التالي</string>
+    <string name="mobile_settings_video_ends_repeat">تكرار الفيديو</string>
+    <string name="mobile_settings_video_ends_shuffle">خلط قائمة التشغيل</string>
+    <string name="mobile_settings_video_ends_list">إنهاء قائمة التشغيل ثم التوقف</string>
+    <string name="mobile_settings_video_ends_reverse">تشغيل القائمة بترتيب عكسي</string>
+    <string name="mobile_settings_video_ends_pause">إيقاف مؤقت</string>
+    <string name="mobile_settings_video_ends_close">إغلاق المشغّل</string>
+    <string name="mobile_settings_background">عند مغادرة التطبيق</string>
+    <string name="mobile_settings_background_pip_desc">يستمر الفيديو بالعمل في نافذة صغيرة</string>
+    <string name="mobile_settings_background_audio_desc">يستمر الصوت فقط بالعمل</string>
+    <string name="mobile_settings_remember_speed">تذكّر سرعة التشغيل</string>
+    <string name="mobile_settings_remember_speed_channel">لكل قناة</string>
+    <string name="mobile_settings_remember_speed_video">لكل فيديو</string>
+    <string name="mobile_settings_remember_speed_all">نفس السرعة لكل الفيديوهات</string>
+    <string name="mobile_settings_remember_speed_none">عدم التذكّر</string>
+    <string name="mobile_settings_remember_speed_none_desc">يعود إلى 1x في كل مرة يبدأ فيها التطبيق</string>
+    <string name="mobile_settings_speed_list">السرعات في «المزيد من السرعات»</string>
+    <string name="mobile_settings_speed_list_basic">قائمة مختصرة</string>
+    <string name="mobile_settings_speed_list_fine">خطوات دقيقة</string>
+    <string name="mobile_settings_speed_list_finest">كل 0.05x</string>
+    <string name="mobile_settings_natural_voice">صوت طبيعي عند تغيير السرعة</string>
+    <string name="mobile_settings_natural_voice_summary">يحافظ على نبرة الصوت الطبيعية عند التسريع أو الإبطاء</string>
+    <string name="mobile_settings_music_removal">إزالة الموسيقى (MSS)</string>
+    <string name="mobile_settings_music_removal_engine">حالة محرك الصوت</string>
+    <string name="mobile_settings_music_removal_ready">جاهز — HTP</string>
+    <string name="mobile_settings_music_removal_not_initialized">غير مهيّأ</string>
+    <string name="mobile_settings_music_removal_initializing">جاري التجهيز: %1$s (%2$d%%)</string>
+    <string name="mobile_settings_music_removal_unavailable">غير متوفر: %1$s</string>
+    <string name="mobile_settings_music_removal_prepare">تهيئة إزالة الموسيقى</string>
+    <string name="mobile_settings_music_removal_prepare_summary">يستخدم سياق QNN المحلي المطابق إن توفّر، وإلا يبنيه على هذا الجهاز</string>
+    <string name="mobile_settings_music_removal_prepare_warning">وجود سياق جاهز مطابق يجعل التهيئة سريعة. وبدونه قد تستغرق التهيئة الأولى نحو 96 ثانية وتستهلك ذاكرة كبيرة مؤقتاً. تعمل في عملية منفصلة ولا تبدأ تلقائياً عند فتح الفيديو.</string>
+    <string name="mobile_settings_music_removal_already_initializing">تهيئة محرك الصوت قيد التشغيل بالفعل</string>
+    <string name="mobile_settings_music_removal_start_failed">تعذّر بدء تهيئة محرك الصوت: %1$s</string>
+    <string name="mobile_settings_music_removal_cache_summary">يمكن وضع السياقات المخصّصة للأجهزة في local-audio/qnn-contexts. لا يُستخدم السياق إلا عند تطابق الجهاز وإصدار Android SDK وإصدار QNN وبصمة SHA-256 للنموذج؛ وإلا تبقى التهيئة على الجهاز متاحة.</string>
+    <string name="mobile_settings_unknown_error">خطأ غير معروف</string>
+    <string name="mobile_settings_music_removal_auto">إزالة الموسيقى تلقائياً</string>
+    <string name="mobile_settings_music_removal_auto_summary">يزيل الموسيقى أثناء التشغيل عندما يكون المحرك جاهزاً؛ وإلا يستمر التشغيل دون تغيير</string>
+    <string name="mobile_settings_music_removal_downloads">إزالة الموسيقى من التحميلات</string>
+    <string name="mobile_settings_music_removal_downloads_summary">يزيل الموسيقى من الفيديوهات والملفات الصوتية المحمّلة عندما يكون محرك الصوت جاهزاً</string>
+    <string name="mobile_settings_sleep_timer">مؤقّت النوم</string>
+    <string name="mobile_settings_sleep_timer_summary">يوقف التشغيل مؤقتاً بعد %1$s من فتح الفيديو</string>
+    <string name="mobile_settings_audio_focus">الإيقاف للأصوات الأخرى</string>
+    <string name="mobile_settings_audio_focus_summary">يوقف التشغيل مؤقتاً عند المكالمات وأصوات التطبيقات الأخرى. يُطبّق بدءاً من الفيديو التالي</string>
+    <string name="mobile_settings_resume">استئناف التشغيل</string>
+    <string name="mobile_settings_resume_short">استئناف الفيديوهات القصيرة</string>
+    <string name="mobile_settings_resume_short_summary">الفيديوهات الأقصر من 6 دقائق تبدأ من البداية ما لم يُفعّل هذا الخيار</string>
+    <string name="mobile_settings_resume_live">استئناف البث المباشر</string>
+    <string name="mobile_settings_resume_live_summary">يكمل البث المباشر من حيث توقفت وليس من اللحظة الحالية</string>
+    <string name="mobile_settings_watch_page">أسفل الفيديو</string>
+    <string name="mobile_settings_hide_related">إخفاء «التالي»</string>
+    <string name="mobile_settings_hide_related_summary">يخفي الفيديوهات المقترحة أسفل المشغّل</string>
+    <string name="mobile_settings_dislikes">إظهار عدد عدم الإعجاب</string>
+    <string name="mobile_settings_dislikes_summary">عبر خدمة Return YouTube Dislike التي تتلقى معرّف الفيديو</string>
+    <string name="mobile_settings_paid_promotion">إشعار الترويج المدفوع</string>
+    <string name="mobile_settings_paid_promotion_summary">رسالة قصيرة عندما يتضمن الفيديو إعلاناً مدفوعاً</string>
+
+    <!-- Video quality -->
+    <string name="mobile_settings_quality_intro">الجودة التي تبدأ بها الفيديوهات. يمكنك تغييرها لفيديو واحد من إعدادات المشغّل.</string>
+    <string name="mobile_settings_default_quality">الجودة الافتراضية</string>
+    <string name="mobile_settings_quality_auto">تلقائي (حتى %1$dp)</string>
+    <string name="mobile_settings_quality_auto_desc">موصى به. أفضل جودة يسمح بها اتصالك</string>
+    <string name="mobile_settings_quality_up_to">حتى %1$s</string>
+    <string name="mobile_settings_quality_more_data">يستهلك بيانات أكثر</string>
+    <string name="mobile_settings_quality_less_data">يستهلك بيانات أقل</string>
+    <string name="mobile_settings_quality_data_saver">توفير البيانات</string>
+    <string name="mobile_settings_audio">الصوت</string>
+    <string name="mobile_settings_loudness">موازنة مستوى الصوت</string>
+    <string name="mobile_settings_loudness_summary">يخفض الفيديوهات المرتفعة إلى مستوى يوتيوب المعتاد</string>
+    <string name="mobile_settings_player_volume">مستوى صوت المشغّل</string>
+    <string name="mobile_settings_quality_data_saver_note">عند تفعيل موفّر البيانات في أندرويد، يقلّل التطبيق التحميل المسبق على بيانات الجوال.</string>
+
+    <!-- Captions -->
+    <string name="mobile_settings_caption_style">النمط</string>
+    <string name="mobile_settings_caption_size">الحجم</string>
+    <string name="mobile_settings_caption_position">المسافة من الأسفل</string>
+    <string name="mobile_settings_caption_per_channel">تذكّر الترجمة لكل قناة</string>
+    <string name="mobile_settings_caption_per_channel_summary">تعود الترجمة التي فعّلتها لنفس القناة فقط. عند الإيقاف: تتبعك آخر لغة ترجمة لكل الفيديوهات</string>
+    <string name="mobile_settings_caption_system">إعدادات الترجمة في أندرويد</string>
+    <string name="mobile_settings_caption_system_summary">تُستخدم مع نمط النظام</string>
+    <string name="mobile_settings_captions_note">فعّل الترجمة أو اختر لغتها من زر CC داخل المشغّل.</string>
+
+    <!-- SponsorBlock -->
+    <string name="mobile_settings_sponsorblock_summary">يتخطّى المقاطع التي حدّدها المجتمع داخل الفيديوهات</string>
+    <string name="mobile_settings_sponsorblock_segments">عند بداية المقطع</string>
+    <string name="mobile_settings_segment_skip">تخطّي</string>
+    <string name="mobile_settings_segment_skip_notify">تخطّي مع إشعار</string>
+    <string name="mobile_settings_segment_ask">اسألني</string>
+    <string name="mobile_settings_segment_nothing">عدم التخطي</string>
+    <string name="mobile_settings_segment_marks">علامات على شريط التقديم</string>
+    <string name="mobile_settings_segment_marks_summary">تم تعليم %1$d من %2$d أنواع</string>
+    <string name="mobile_settings_segment_marks_note">توضح العلامات الملوّنة على شريط التقديم موضع كل مقطع، حتى المقاطع غير المتخطّاة.</string>
+    <string name="mobile_settings_segment_min">عدم تخطي المقاطع الأقصر من</string>
+    <string name="mobile_settings_segment_once">تخطّي كل مقطع مرة واحدة فقط</string>
+    <string name="mobile_settings_segment_once_summary">إذا رجعت إلى مقطع تم تخطيه فسيتم تشغيله</string>
+    <string name="mobile_settings_segment_alt_server_summary">جرّبه إذا توقف تحميل المقاطع</string>
+    <string name="mobile_settings_segment_alt_server">استخدام الخادم البديل</string>
+
+    <!-- DeArrow -->
+    <string name="mobile_settings_dearrow_titles">عناوين أفضل</string>
+    <string name="mobile_settings_dearrow_titles_summary">يستبدل العناوين المضلّلة بعناوين أوضح من المجتمع</string>
+    <string name="mobile_settings_dearrow_thumbnails">صور مصغّرة أفضل</string>
+    <string name="mobile_settings_dearrow_thumbnails_summary">يستبدل الصور المصغّرة بإطارات حقيقية اختارها المجتمع</string>
+    <string name="mobile_settings_dearrow_note">يتلقى DeArrow معرّفات الفيديوهات الظاهرة في القوائم.</string>
+
+    <!-- Advanced -->
+    <string name="mobile_settings_advanced_note">لا يحتاج معظم المستخدمين لهذه الخيارات، فهي تغيّر طريقة البث والاتصال.</string>
+    <string name="mobile_settings_streaming">البث</string>
+    <string name="mobile_settings_video_format">صيغة الفيديو</string>
+    <string name="mobile_settings_buffer">التخزين المؤقت</string>
+    <string name="mobile_settings_buffer_low_desc">نحو 25 ثانية مسبقاً. أقل استهلاك للذاكرة</string>
+    <string name="mobile_settings_buffer_med_desc">نحو 50 ثانية مسبقاً</string>
+    <string name="mobile_settings_buffer_high_desc">حتى 75 ثانية مسبقاً</string>
+    <string name="mobile_settings_buffer_highest_desc">حتى دقيقتين مسبقاً. أعلى استهلاك للذاكرة</string>
+    <string name="mobile_settings_stall_quality">خفض الجودة عند استمرار التقطيع</string>
+    <string name="mobile_settings_stall_quality_summary">يخفض الجودة درجة واحدة بعد نحو 20 ثانية من التحميل. إيقافه قد يساعد مع VPN</string>
+    <string name="mobile_settings_high_bitrate">صيغ بمعدل بت مرتفع</string>
+    <string name="mobile_settings_high_bitrate_summary">يضيف بثوث 1080p عالية الجودة عند توفرها، مقابل طلب شبكة إضافي</string>
+    <string name="mobile_settings_sabr">البث عبر SABR (تجريبي)</string>
+    <string name="mobile_settings_sabr_summary">بروتوكول البث الأحدث من يوتيوب بدءاً من الفيديو التالي. يستهلك بيانات أقل قليلاً</string>
+    <string name="mobile_settings_legacy_codecs">بثوث الملف الواحد</string>
+    <string name="mobile_settings_legacy_codecs_summary">يشغّل البث القديم بملف واحد (غالباً 360p) دون تغيير جودة. للهواتف البطيئة جداً فقط</string>
+    <string name="mobile_settings_live">البث المباشر</string>
+    <string name="mobile_settings_live_edge">البدء عند اللحظة المباشرة</string>
+    <string name="mobile_settings_live_edge_summary">يشغّل البث بأقل تأخير ممكن دون هامش 15 ثانية</string>
+    <string name="mobile_settings_live_hls">تشغيل البث المباشر عبر HLS</string>
+    <string name="mobile_settings_live_hls_summary">قد يكون أسلس على الهواتف البطيئة، لكنه لا يدعم الرجوع للخلف ويتوقف عند 1080p</string>
+    <string name="mobile_settings_player">المشغّل</string>
+    <string name="mobile_settings_controls_on_next">إظهار أزرار التحكم مع الفيديو التالي</string>
+    <string name="mobile_settings_controls_on_next_summary">تظهر أزرار التحكم تلقائياً عند بدء الفيديو التالي</string>
+    <string name="mobile_settings_list_queue">تشغيل القائمة التي بدأت منها</string>
+    <string name="mobile_settings_list_queue_summary">الفيديو المفتوح من قائمة يشغّل بقية عناصرها بنفس الترتيب</string>
+    <string name="mobile_settings_queue_mode">قائمة الانتظار تتبع «عند انتهاء الفيديو»</string>
+    <string name="mobile_settings_queue_mode_summary">مع الإيقاف المؤقت أو إغلاق المشغّل، تتوقف قائمة الانتظار أيضاً</string>
+    <string name="mobile_settings_chapter_popup">إشعارات الفصول</string>
+    <string name="mobile_settings_chapter_popup_summary">يعرض اسم كل فصل عند بدايته، ويمكنك الضغط عليه للانتقال للفصل التالي</string>
+    <string name="mobile_settings_network">الشبكة</string>
+    <string name="mobile_settings_proxy">وكيل الويب (Proxy)</string>
+    <string name="mobile_settings_proxy_summary">يمرّر اتصال التطبيق عبر وكيل HTTP أو SOCKS</string>
+    <string name="mobile_settings_dns">تحديد خوادم يوتيوب (DNS)</string>
+    <string name="mobile_settings_dns_ipv4">IPv4 أولاً</string>
+    <string name="mobile_settings_dns_ipv4_desc">الافتراضي. يحل مشاكل الشبكات ذات IPv6 المعطّل</string>
+    <string name="mobile_settings_dns_system">DNS الهاتف</string>
+    <string name="mobile_settings_dns_google">Google DNS</string>
+    <string name="mobile_settings_conscrypt">Conscrypt</string>
+    <string name="mobile_settings_conscrypt_summary">مكتبة أمان مدمجة للاتصالات. قد تساعد عند حجب يوتيوب مع تطبيقات مثل ByeByeDPI</string>
+    <string name="mobile_settings_accounts">الحسابات</string>
+    <string name="mobile_settings_multi_profiles">إعدادات منفصلة لكل حساب</string>
+    <string name="mobile_settings_multi_profiles_summary">يحتفظ كل حساب بإعداداته الخاصة بدءاً من الإعدادات الافتراضية</string>
+    <string name="mobile_settings_legacy_feeds">الخلاصات القديمة</string>
+    <string name="mobile_settings_legacy_feeds_summary">يحمّل الاشتراكات والقنوات وقوائم التشغيل بطريقة تطبيق التلفاز. جرّبه إذا ظهرت فارغة</string>
+
+    <!-- About -->
+    <string name="mobile_settings_version">الإصدار</string>
+    <string name="mobile_settings_update_notify_summary">يُعلمك عند توفر إصدار جديد</string>
+</resources>

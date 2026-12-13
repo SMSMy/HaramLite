@@ -139,3 +139,25 @@ dist-ext/
 worker/node_modules/
 worker/.wrangler/
 worker/.dev.vars
+
+# ═══ HaramTube (Android mobile app — haramtube/) ═══
+# نماذج عزل الموسيقى وسياقات QNN المحلية — لا تُرفع إلى المستودع أبداً
+haramtube/smarttubetv/local-audio/
+**/*.tflite
+**/qnn-contexts/
+haramtube/**/*.bin
+# مفاتيح التوقيع وبناء أندرويد — محلية فقط
+haramtube/keystore.properties
+*.jks
+*.keystore
+*.apk
+*.aab
+*.iml
+haramtube/.gradle/
+haramtube/.kotlin/
+haramtube/build/
+haramtube/**/build/
+haramtube/local.properties
+haramtube/.cxx/
+haramtube/.externalNativeBuild/
+haramtube/captures/

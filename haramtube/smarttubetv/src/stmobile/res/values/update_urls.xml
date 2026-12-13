@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="update_urls">
+        <!-- HaramTube in-app updates are imported from the published GitHub Release manifest. -->
+        <item>https://github.com/SMSMy/HaramLite/releases/latest/download/haramtube.json</item>
+    </string-array>
+</resources>
