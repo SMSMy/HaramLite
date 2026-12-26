@@ -1,10 +1,30 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const INIT_SQL = readFileSync(resolve(__dirname, '../migrations/0001_init.sql'), 'utf8');
+const MIGRATIONS_DIR = resolve(__dirname, '../migrations');
+
+function loadMigrations(): Array<{ name: string; sql: string }> {
+  const files = readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql'))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (files.length === 0) {
+    throw new Error(`No .sql migration files found in ${MIGRATIONS_DIR}`);
+  }
+  return files.map((name) => ({
+    name,
+    sql: readFileSync(resolve(MIGRATIONS_DIR, name), 'utf8'),
+  }));
+}
+
+const MIGRATIONS = loadMigrations();
+
+export type BeforeQueryHook = (
+  sql: string,
+  op: 'first' | 'run' | 'all',
+) => Promise<void> | void;
 
 class SqlitePreparedStatement {
   private readonly db: SqliteD1Database;
@@ -26,6 +46,9 @@ class SqlitePreparedStatement {
   }
 
   async first<T = unknown>(colName?: string): Promise<T | null> {
+    if (this.db.beforeQuery && !this.db.inBatch) {
+      await this.db.beforeQuery(this.sql, 'first');
+    }
     this.db.recordOp(this.sql);
     const stmt = this.db.raw.prepare(this.sql);
     const row = stmt.get(...this.params);
@@ -37,6 +60,9 @@ class SqlitePreparedStatement {
   }
 
   async run<T = unknown>(): Promise<D1Result<T>> {
+    if (this.db.beforeQuery && !this.db.inBatch) {
+      await this.db.beforeQuery(this.sql, 'run');
+    }
     this.db.recordOp(this.sql);
     const stmt = this.db.raw.prepare(this.sql);
     const info = stmt.run(...this.params);
@@ -56,6 +82,9 @@ class SqlitePreparedStatement {
   }
 
   async all<T = unknown>(): Promise<D1Result<T>> {
+    if (this.db.beforeQuery && !this.db.inBatch) {
+      await this.db.beforeQuery(this.sql, 'all');
+    }
     this.db.recordOp(this.sql);
     const stmt = this.db.raw.prepare(this.sql);
     const rows = stmt.all(...this.params) as T[];
@@ -82,12 +111,18 @@ class SqlitePreparedStatement {
 
 export class SqliteD1Database {
   readonly raw: DatabaseSync;
+  readonly appliedMigrations: readonly string[];
   reads = 0;
   writes = 0;
+  inBatch = false;
+  beforeQuery?: BeforeQueryHook;
 
   constructor() {
     this.raw = new DatabaseSync(':memory:');
-    this.raw.exec(INIT_SQL);
+    for (const migration of MIGRATIONS) {
+      this.raw.exec(migration.sql);
+    }
+    this.appliedMigrations = MIGRATIONS.map((m) => m.name);
   }
 
   resetCounters(): void {
@@ -110,6 +145,7 @@ export class SqliteD1Database {
 
   async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
     this.raw.exec('BEGIN IMMEDIATE');
+    this.inBatch = true;
     try {
       const results: D1Result<T>[] = [];
       for (const stmt of statements) {
@@ -120,6 +156,8 @@ export class SqliteD1Database {
     } catch (err) {
       this.raw.exec('ROLLBACK');
       throw err;
+    } finally {
+      this.inBatch = false;
     }
   }
 

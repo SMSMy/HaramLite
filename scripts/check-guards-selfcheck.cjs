@@ -946,10 +946,12 @@ function relFakeCargo(dir, { warnings, passed, failed = 0, ignored = 4, silent =
     'if "%1"=="clippy" if "%2"=="--version" ( echo clippy 0.1.95-probe & exit /b 0 )',
     'if "%1"=="clippy" (',
   ];
-  if (!silent) for (const l of jsonLines) lines.push('  echo ' + l.replace(/\^/g, '^^').replace(/[<>|&]/g, '^$&'));
-  /* **الطرفان معاً**: سطر نهاية البناء (`build-finished.success`) ورمز الخروج من `dl2`،
-   * ثم سطور الاختبارات الفردية التي يُبنى عليها جرد الأسماء من هذه الشجرة. */
-  lines.push('  echo ' + JSON.stringify({ reason: 'build-finished', success: buildOk }));
+  if (!silent) {
+    for (const l of jsonLines) lines.push('  echo ' + l.replace(/\^/g, '^^').replace(/[<>|&]/g, '^$&'));
+    /* **الطرفان معاً**: سطر نهاية البناء (`build-finished.success`) ورمز الخروج من `dl2`،
+     * ثم سطور الاختبارات الفردية التي يُبنى عليها جرد الأسماء من هذه الشجرة. */
+    lines.push('  echo ' + JSON.stringify({ reason: 'build-finished', success: buildOk }));
+  }
   lines.push('  exit /b ' + clippyExit, ')');
   /* سطور الاختبارات الفردية: هي ما يُبنى عليه الجرد. أسماء ASCII بلا محارف صدفة. */
   if (names) for (const n of names) lines.push('echo test ' + n + ' ... ok');
@@ -1007,12 +1009,24 @@ CASES.push({
     { label: 'بلا جرد أسماء إطلاقاً ⇒ صفر مدخل يسمّي السبب (لا نجاح على لا شيء)',
       apply: (dir) => { relFakeCargo(dir, { warnings: 15, passed: 349 }); },
       mustMatch: /صفر مدخل: لم يُقرأ سطر اختبار واحد/ },
-    { label: 'صفر تشخيص (لا JSON) ⇒ صفر مدخل لا نجاح فارغ',
+    { label: 'صفر تشخيص بلا build-finished (خرج صامت) ⇒ صفر مدخل لا نجاح فارغ',
       apply: (dir) => { relFakeCargo(dir, { warnings: 15, passed: 349, silent: true, names: relTestNames(349) }); },
       mustMatch: /صفر مدخل/ },
+    { label: 'صفر تحذيرات clippy مع build-finished ناجح ⇒ يمرّ أخضر (F-P2-43)',
+      apply: (dir) => {
+        relFakeCargo(dir, { warnings: 0, passed: 349, names: relTestNames(349) });
+        relBaseline(dir, 0, 349, relTestNames(349));
+      },
+      expectPass: true,
+      mustMatch: /clippy 0\/0 موضعاً فريداً/ },
     { label: 'خطّ أساس مفقود ⇒ صفر مدخل يسمّي الملف',
       apply: (dir) => fs.rmSync(path.join(dir, 'qa', 'rust-baselines.json'), { force: true }),
       mustMatch: /خطّ الأساس مفقود/ },
+    { label: 'خطّ أساس بلا جرد أسماء (tests مفقود) ⇒ صفر مدخل لا يُقبل',
+      apply: (dir) => {
+        mk(dir, 'qa/rust-baselines.json', JSON.stringify({ clippy_unique_warnings: 15, tests_passed: 349, tests_ignored: 4 }, null, 2) + '\n');
+      },
+      mustMatch: /حقل «tests» مفقود/ },
     /* **G5 المقيس** (ثقب الجاسوس الثاني): حارس نُزع واختبار تافه مكانه ⇒ العدد ٣٤٩ كما هو،
        والاسم الأخير استُبدل بـ`…_trivial_placeholder`. العدّ يمرّ، والجرد **يسقط**. */
     { label: 'G5: نزع حارس + اختبار تافه مكانه (العدد كما هو ٣٤٩) ⇒ الجرد يسقط باسمه',
@@ -1281,6 +1295,7 @@ async function main() {
     if (c.needsScriptCopy) {
       copyInto(base, 'scripts/build-info.cjs', S('build-info.cjs'));
       copyInto(base, 'scripts/sbom.cjs', S('sbom.cjs'));
+      copyInto(base, 'scripts/lib/rust-const.cjs', S('lib/rust-const.cjs'));
     }
 
     /* ② الضابط: البيئة السليمة يجب أن تمرّ، وقد رأت مدخلاً غير صفري */

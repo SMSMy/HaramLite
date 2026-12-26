@@ -44,13 +44,36 @@ pub fn unseal(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Storage form of a settings string: empty stays empty, an already-sealed
-/// value is left alone, plaintext is sealed when possible.
-pub fn seal_setting(value: &str) -> String {
+/// Seal a secret for storage. Never falls back to plaintext when DPAPI fails.
+pub fn seal_setting(value: &str) -> Result<String, String> {
+    seal_setting_with(value, seal)
+}
+
+fn seal_setting_with(
+    value: &str,
+    do_seal: impl Fn(&str) -> Option<String>,
+) -> Result<String, String> {
     if value.is_empty() || is_sealed(value) {
-        return value.to_string();
+        return Ok(value.to_string());
     }
-    seal(value).unwrap_or_else(|| value.to_string())
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = do_seal;
+        Ok(value.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match do_seal(value) {
+            Some(sealed) => Ok(sealed),
+            None => {
+                tracing::error!(
+                    target: "app",
+                    "فشل تشفير سرّ الإعدادات بواجهة DPAPI — رفض الحفظ بدل كتابة نصّ صريح"
+                );
+                Err("فشل تشفير سرّ الإعدادات بواجهة حماية البيانات (DPAPI)".to_string())
+            }
+        }
+    }
 }
 
 /// In-memory form: sealed values are opened; plaintext passes through; an
@@ -174,7 +197,7 @@ mod tests {
     fn plaintext_is_recognised_and_empty_stays_empty() {
         assert!(!is_sealed("1234567890:AAHsecret"));
         assert!(is_sealed("dpapi:v1:0011ff"));
-        assert_eq!(seal_setting(""), "");
+        assert_eq!(seal_setting("").unwrap(), "");
         assert_eq!(open_setting(""), "");
         // A plaintext value passes through `open_setting` untouched, so an
         // upgraded install keeps working before the first re-save.
@@ -193,8 +216,18 @@ mod tests {
         );
         assert_eq!(unseal(&sealed).as_deref(), Some(secret), "round-trip");
         // Sealing is deterministic in shape but not in bytes (DPAPI salts).
-        assert_eq!(seal_setting(&sealed), sealed, "already sealed ⇒ untouched");
+        assert_eq!(
+            seal_setting(&sealed).unwrap(),
+            sealed,
+            "already sealed ⇒ untouched"
+        );
         assert_eq!(open_setting(&sealed), secret);
+        // Failure inside DPAPI layer must return Err, never plaintext fallback.
+        let failed = seal_setting_with("plain_secret", |_| None);
+        assert!(
+            failed.is_err(),
+            "DPAPI failure must not fall back to plaintext"
+        );
     }
 
     #[test]

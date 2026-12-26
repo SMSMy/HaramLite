@@ -157,7 +157,10 @@ describe('د5 · الإلغاء بالرمز أولاً والنصّ احتيا�
     // المسار بالفراغ في jsdom — مُسجَّل في i18nConsumers).
     const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
     // جسد `separate_cmd_error` يجب أن يبني الرمزَ نفسه ومن الثابت نفسه:
-    const src = readFileSync(join(REPO_ROOT, 'src-tauri/src/lib.rs'), 'utf8');
+    const src =
+      readFileSync(join(REPO_ROOT, 'src-tauri/src/lib.rs'), 'utf8') +
+      '\n' +
+      readFileSync(join(REPO_ROOT, 'src-tauri/src/commands/media.rs'), 'utf8');
     const at = src.indexOf('fn separate_cmd_error(');
     expect(at, 'المصنِّف موجود في lib.rs').toBeGreaterThan(0);
     const body = src.slice(at, src.indexOf('\n}', at) === -1 ? src.length : src.indexOf('\n}', at));

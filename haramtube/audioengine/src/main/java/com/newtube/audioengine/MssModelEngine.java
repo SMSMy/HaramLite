@@ -1,13 +1,17 @@
 package com.newtube.audioengine;
 
+import android.annotation.SuppressLint;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.content.res.AssetManager;
 import android.os.Build;
+import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.qualcomm.qti.QnnDelegate;
 
@@ -20,9 +24,16 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -59,43 +70,142 @@ public final class MssModelEngine implements AutoCloseable {
             this.progress = progress;
             this.detail = detail;
         }
+
+        public static EngineStatus initializing(int progress, @Nullable String detail) {
+            return new EngineStatus(EngineState.INITIALIZING,
+                    Math.max(0, Math.min(100, progress)), detail);
+        }
     }
 
-    public static final class Session {
+    public static final class Session implements AutoCloseable {
+        @Nullable
+        private final MssModelEngine owner;
         final ByteBuffer state0;
         final ByteBuffer state2;
+        final ByteBuffer inputSpectrum;
+        final ByteBuffer musicSpectrum;
+        final MssDsp.Scratch dspScratch = new MssDsp.Scratch();
         final float[] overlap = new float[MssDsp.HOP * MssDsp.CHANNELS];
         final float[] overlapNorm = new float[MssDsp.HOP];
+        private volatile boolean closed;
 
         Session(int state0Bytes, int state2Bytes) {
+            this(null, state0Bytes, state2Bytes);
+        }
+
+        private Session(@Nullable MssModelEngine owner, int state0Bytes, int state2Bytes) {
+            this.owner = owner;
             state0 = ByteBuffer.allocateDirect(state0Bytes).order(ByteOrder.nativeOrder());
             state2 = ByteBuffer.allocateDirect(state2Bytes).order(ByteOrder.nativeOrder());
+            inputSpectrum = ByteBuffer.allocateDirect(MssDsp.SIGNAL_BYTES)
+                    .order(ByteOrder.nativeOrder());
+            musicSpectrum = ByteBuffer.allocateDirect(MssDsp.SIGNAL_BYTES)
+                    .order(ByteOrder.nativeOrder());
             reset();
+        }
+
+        public boolean isClosed() {
+            return closed;
         }
 
         public void reset() {
             zeroBuffer(state0);
             zeroBuffer(state2);
+            zeroBuffer(inputSpectrum);
+            zeroBuffer(musicSpectrum);
             Arrays.fill(overlap, 0f);
             Arrays.fill(overlapNorm, 0f);
         }
+
+        @Override
+        public void close() {
+            if (owner == null) {
+                closed = true;
+                return;
+            }
+            owner.releaseSession(this);
+        }
+    }
+
+    /** Kernel-backed file lock held by {@code :audio_init} for the lifetime of cold context init. */
+    public static final class InitializationLock implements AutoCloseable {
+        private final RandomAccessFile raf;
+        private final FileLock lock;
+        private boolean closed;
+
+        private InitializationLock(RandomAccessFile raf, FileLock lock) {
+            this.raf = raf;
+            this.lock = lock;
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                if (lock != null && lock.isValid()) {
+                    lock.release();
+                }
+            } catch (IOException ignored) {
+            }
+            try {
+                raf.close();
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    interface AtomicFileMover {
+        boolean move(File source, File target) throws IOException;
+    }
+
+    interface DirectoryMover {
+        boolean moveDirectory(File source, File target);
+    }
+
+    interface LockProbe {
+        boolean isLockHeld(File parent);
+    }
+
+    interface RunningProcessLookup {
+        @Nullable
+        Boolean isInitializerProcessAlive(int pid);
+    }
+
+    interface InferenceRunner {
+        void run(Object[] inputs, Map<Integer, Object> outputs);
     }
 
     public static final String MODEL_ASSET = "mss_v0.23.0_VMWO_2_fp32.tflite";
     public static final String MODEL_SHA256 =
             "13da95d6d4a594242c166153a202b2023079b5519ee604a62a80080b46cfa182";
-    private static final String CACHE_ROOT = "mss-qnn-context";
+    static final String CACHE_ROOT = "mss-qnn-context";
     private static final String PREBUILT_CONTEXTS_ASSET = "qnn-contexts";
     private static final String SKEL_ASSETS_DIR = "qnn-skel";
     private static final String SKEL_MANIFEST = "manifest.properties";
     private static final String SKEL_EXTRACT_ROOT = "mss-qnn-skel";
+    private static final String SKEL_EXTRACT_LOCK_FILE = ".extract.lock";
     private static final String METADATA = "metadata.properties";
-    private static final String INITIALIZATION_STATUS = "initialization.properties";
+    static final String INITIALIZATION_STATUS = "initialization.properties";
+    static final String INITIALIZATION_STATUS_TMP_PREFIX = "init_status.";
+    static final String INITIALIZATION_LOCK_FILE = "init.lock";
+    private static final String CONTEXT_MIGRATE_LOCK_FILE = CACHE_ROOT + ".migrate.lock";
+    static final long INITIALIZATION_TIMEOUT_MS = 10L * 60L * 1000L;
+    static final String PROP_STATE = "state";
+    static final String PROP_PID = "pid";
+    static final String PROP_STARTED_AT_MS = "startedAtMs";
+    static final String PROP_PROGRESS = "progress";
+    static final String PROP_PHASE = "phase";
+    static final String PROP_ERROR = "error";
     private static final String META_DEVICE = "device";
     private static final String META_SDK = "sdk";
     private static final String META_QNN = "qnn_version";
     private static final String META_MODEL = "model_sha256";
     private static final Object SKEL_EXTRACT_LOCK = new Object();
+    private static final Object CONTEXT_MIGRATION_LOCK = new Object();
+    private static final Object INIT_LOCK_PROBE_MUTEX = new Object();
     private static volatile boolean qnnNativeLibraryLoaded;
     private static final int WARMUP_RUNS = 3;
     private static final int EXPECTED_INPUTS = 3;
@@ -104,16 +214,58 @@ public final class MssModelEngine implements AutoCloseable {
     private static final MssModelEngine INSTANCE = new MssModelEngine();
 
     private final ReentrantLock inferenceLock = new ReentrantLock(true);
+    @Nullable
+    private final InferenceRunner testRunner;
+    @Nullable
+    volatile Runnable onAfterStft;
+    @Nullable
+    volatile Runnable onAfterInference;
+    @Nullable
+    volatile Runnable onAfterIstft;
     private QnnDelegate delegate;
     private Interpreter interpreter;
+    private volatile boolean prepared;
+    private volatile int activeSessions;
     private ByteBuffer modelBuffer;
     private List<ByteBuffer> inputs;
     private Map<Integer, Object> outputs;
-    private int generation = -1;
-    private final float[] overlap = new float[MssDsp.HOP * MssDsp.CHANNELS];
-    private final float[] overlapNorm = new float[MssDsp.HOP];
 
     private MssModelEngine() {
+        this.testRunner = null;
+    }
+
+    private MssModelEngine(InferenceRunner testRunner, int state0Bytes, int state2Bytes) {
+        this.testRunner = testRunner;
+        int signalBytes = MssDsp.CHANNELS * MssDsp.FRAMES * MssDsp.BINS
+                * MssDsp.COMPLEX * Float.BYTES;
+        int separatedBytes = MssDsp.MODEL_STEMS * signalBytes;
+        this.inputs = Arrays.asList(
+                ByteBuffer.allocateDirect(state0Bytes).order(ByteOrder.nativeOrder()),
+                ByteBuffer.allocateDirect(signalBytes).order(ByteOrder.nativeOrder()),
+                ByteBuffer.allocateDirect(state2Bytes).order(ByteOrder.nativeOrder()));
+        this.outputs = new HashMap<>(EXPECTED_OUTPUTS);
+        this.outputs.put(0, ByteBuffer.allocateDirect(separatedBytes).order(ByteOrder.nativeOrder()));
+        this.outputs.put(1, ByteBuffer.allocateDirect(state0Bytes).order(ByteOrder.nativeOrder()));
+        this.outputs.put(2, ByteBuffer.allocateDirect(state2Bytes).order(ByteOrder.nativeOrder()));
+        this.prepared = true;
+    }
+
+    static MssModelEngine createForTesting(InferenceRunner runner, int state0Bytes, int state2Bytes) {
+        return new MssModelEngine(runner, state0Bytes, state2Bytes);
+    }
+
+    Session openSessionForTesting() {
+        inferenceLock.lock();
+        try {
+            if (inputs == null) {
+                throw new IllegalStateException("Test MSS model engine is closed");
+            }
+            Session session = new Session(this, inputs.get(0).capacity(), inputs.get(2).capacity());
+            activeSessions++;
+            return session;
+        } finally {
+            inferenceLock.unlock();
+        }
     }
 
     public static MssModelEngine instance() {
@@ -131,37 +283,174 @@ public final class MssModelEngine implements AutoCloseable {
         }
         try {
             String qnnVersion = qnnVersion();
-            File parent = new File(appContext.getCacheDir(), CACHE_ROOT);
-            if (isContextUsable(contextDirectory(appContext, qnnVersion), qnnVersion)) {
+            File parent = resolveContextRoot(appContext);
+            if (isContextUsable(contextDirectory(parent, qnnVersion), qnnVersion)) {
                 return new EngineStatus(EngineState.READY, 100, null);
             }
-
-            Properties initialization = readInitializationStatus(parent);
-            String state = initialization.getProperty("state");
-            if ("initializing".equals(state)) {
-                return new EngineStatus(EngineState.INITIALIZING,
-                        parseProgress(initialization.getProperty("progress")),
-                        initialization.getProperty("phase"));
-            }
-            if ("failed".equals(state)) {
-                return new EngineStatus(EngineState.FAILED, 0,
-                        initialization.getProperty("error", "QNN initialization failed"));
-            }
-            return new EngineStatus(EngineState.NOT_INITIALIZED, 0, null);
+            return resolveInitializationStatus(
+                    parent,
+                    System.currentTimeMillis(),
+                    MssModelEngine::isInitializationLockHeld,
+                    pid -> isInitializerProcessRunning(appContext, pid));
         } catch (IOException | LinkageError | RuntimeException failure) {
             Log.e(TAG, "Unable to inspect QNN engine status", failure);
             return new EngineStatus(EngineState.FAILED, 0, failureMessage(failure));
         }
     }
 
+    static EngineStatus resolveInitializationStatus(File parent, long nowMs,
+                                                    LockProbe lockProbe,
+                                                    RunningProcessLookup processLookup)
+            throws IOException {
+        Properties initialization = readInitializationStatus(parent);
+        String state = initialization.getProperty(PROP_STATE);
+        if ("initializing".equals(state)) {
+            int savedPid = parseInt(initialization.getProperty(PROP_PID), -1);
+            long startedAtMs = parseLong(initialization.getProperty(PROP_STARTED_AT_MS), -1L);
+            if (startedAtMs <= 0L) {
+                File statusFile = new File(parent, INITIALIZATION_STATUS);
+                long lastModified = statusFile.lastModified();
+                if (lastModified > 0L) {
+                    startedAtMs = lastModified;
+                }
+            }
+            boolean expired = startedAtMs > 0L
+                    && (nowMs - startedAtMs) >= INITIALIZATION_TIMEOUT_MS;
+            boolean lockHeld = lockProbe.isLockHeld(parent);
+            Boolean pidAlive = savedPid > 0
+                    ? processLookup.isInitializerProcessAlive(savedPid) : null;
+            boolean alive = lockHeld && !expired && !Boolean.FALSE.equals(pidAlive);
+            if (alive) {
+                return new EngineStatus(EngineState.INITIALIZING,
+                        parseProgress(initialization.getProperty(PROP_PROGRESS)),
+                        initialization.getProperty(PROP_PHASE));
+            }
+            String recoveryError = expired
+                    ? "QNN initialization timed out"
+                    : "QNN initialization stopped unexpectedly";
+            Log.w(TAG, "Recovering stale QNN initialization status: lockHeld=" + lockHeld
+                    + " savedPid=" + savedPid + " pidAlive=" + pidAlive + " expired=" + expired);
+            try {
+                writeInitializationStatus(parent, "failed", 0, null, recoveryError,
+                        -1, 0L, MssModelEngine::atomicReplaceFile);
+            } catch (IOException recoveryFailure) {
+                Log.w(TAG, "Unable to persist recovered QNN failure status", recoveryFailure);
+            }
+            return new EngineStatus(EngineState.FAILED, 0, recoveryError);
+        }
+        if ("failed".equals(state)) {
+            return new EngineStatus(EngineState.FAILED, 0,
+                    initialization.getProperty(PROP_ERROR, "QNN initialization failed"));
+        }
+        return new EngineStatus(EngineState.NOT_INITIALIZED, 0, null);
+    }
+
+    @Nullable
+    public static InitializationLock tryAcquireInitializationLock(Context context)
+            throws IOException {
+        return tryAcquireInitializationLock(resolveContextRoot(context.getApplicationContext()));
+    }
+
+    @Nullable
+    static InitializationLock tryAcquireInitializationLock(File parent) throws IOException {
+        if (!parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Unable to create QNN status directory");
+        }
+        File lockFile = new File(parent, INITIALIZATION_LOCK_FILE);
+        RandomAccessFile raf = new RandomAccessFile(lockFile, "rw");
+        try {
+            FileLock lock = raf.getChannel().tryLock();
+            if (lock == null) {
+                raf.close();
+                return null;
+            }
+            return new InitializationLock(raf, lock);
+        } catch (OverlappingFileLockException heldInProcess) {
+            raf.close();
+            return null;
+        } catch (IOException | RuntimeException failure) {
+            try {
+                raf.close();
+            } catch (IOException closeFailure) {
+                failure.addSuppressed(closeFailure);
+            }
+            throw failure;
+        }
+    }
+
+    static boolean isInitializationLockHeld(File parent) {
+        synchronized (INIT_LOCK_PROBE_MUTEX) {
+            File lockFile = new File(parent, INITIALIZATION_LOCK_FILE);
+            if (!lockFile.isFile()) {
+                return false;
+            }
+            try (RandomAccessFile raf = new RandomAccessFile(lockFile, "rw")) {
+                FileLock lock = raf.getChannel().tryLock();
+                if (lock == null) {
+                    return true;
+                }
+                try {
+                    lock.release();
+                } catch (IOException ignored) {
+                }
+                return false;
+            } catch (OverlappingFileLockException heldInProcess) {
+                return true;
+            } catch (IOException failure) {
+                Log.w(TAG, "Unable to probe QNN initialization lock", failure);
+                return false;
+            }
+        }
+    }
+
+    @Nullable
+    private static Boolean isInitializerProcessRunning(Context context, int savedPid) {
+        if (savedPid <= 0) {
+            return null;
+        }
+        try {
+            ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) {
+                return null;
+            }
+            List<ActivityManager.RunningAppProcessInfo> processes = am.getRunningAppProcesses();
+            if (processes == null || processes.isEmpty()) {
+                return null;
+            }
+            for (ActivityManager.RunningAppProcessInfo info : processes) {
+                if (info != null && info.pid == savedPid
+                        && MssProcessGuard.isIsolatedHelperProcessName(info.processName)) {
+                    return Boolean.TRUE;
+                }
+            }
+            return Boolean.FALSE;
+        } catch (RuntimeException failure) {
+            Log.w(TAG, "Unable to inspect running app processes", failure);
+            return null;
+        }
+    }
+
     public static void recordInitializationProgress(Context context, int progress, String phase)
             throws IOException {
-        writeInitializationStatus(context.getApplicationContext(), "initializing",
-                Math.max(0, Math.min(100, progress)), phase, null);
+        Context appContext = context.getApplicationContext();
+        int pid = Process.myPid();
+        long startedAtMs = resolveStartedAtMsForPid(resolveContextRoot(appContext), pid);
+        recordInitializationProgress(appContext, progress, phase, pid, startedAtMs);
+    }
+
+    public static void recordInitializationProgress(Context context, int progress, String phase,
+                                                    int pid, long startedAtMs) throws IOException {
+        File parent = resolveContextRoot(context.getApplicationContext());
+        long effectiveStart = startedAtMs > 0L ? startedAtMs : System.currentTimeMillis();
+        writeInitializationStatus(parent, "initializing",
+                Math.max(0, Math.min(100, progress)), phase, null,
+                pid, effectiveStart, MssModelEngine::atomicReplaceFile);
     }
 
     public static void recordInitializationFailure(Context context, String error) throws IOException {
-        writeInitializationStatus(context.getApplicationContext(), "failed", 0, null, error);
+        File parent = resolveContextRoot(context.getApplicationContext());
+        writeInitializationStatus(parent, "failed", 0, null, error,
+                -1, 0L, MssModelEngine::atomicReplaceFile);
     }
 
     public static void clearInitializationStatus(Context context) throws IOException {
@@ -169,6 +458,21 @@ public final class MssModelEngine implements AutoCloseable {
         if (status.exists() && !status.delete()) {
             throw new IOException("Unable to clear QNN initialization status");
         }
+    }
+
+    private static long resolveStartedAtMsForPid(File parent, int pid) {
+        try {
+            Properties existing = readInitializationStatus(parent);
+            if ("initializing".equals(existing.getProperty(PROP_STATE))
+                    && parseInt(existing.getProperty(PROP_PID), -1) == pid) {
+                long startedAt = parseLong(existing.getProperty(PROP_STARTED_AT_MS), -1L);
+                if (startedAt > 0L) {
+                    return startedAt;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return System.currentTimeMillis();
     }
 
     private static boolean modelAssetExists(Context context) {
@@ -211,10 +515,28 @@ public final class MssModelEngine implements AutoCloseable {
     }
 
     private static int parseProgress(String value) {
+        return Math.max(0, Math.min(100, parseInt(value, 0)));
+    }
+
+    private static int parseInt(@Nullable String value, int fallback) {
+        if (value == null) {
+            return fallback;
+        }
         try {
-            return Math.max(0, Math.min(100, Integer.parseInt(value)));
+            return Integer.parseInt(value.trim());
         } catch (NumberFormatException ignored) {
-            return 0;
+            return fallback;
+        }
+    }
+
+    private static long parseLong(@Nullable String value, long fallback) {
+        if (value == null) {
+            return fallback;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ignored) {
+            return fallback;
         }
     }
 
@@ -236,11 +558,11 @@ public final class MssModelEngine implements AutoCloseable {
         }
 
         String qnnVersion = qnnVersion();
-        File parent = new File(appContext.getCacheDir(), CACHE_ROOT);
+        File parent = resolveContextRoot(appContext);
         if (!parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("Unable to create QNN context directory");
         }
-        File destination = contextDirectory(appContext, qnnVersion);
+        File destination = contextDirectory(parent, qnnVersion);
         if (isContextUsable(destination, qnnVersion)) {
             clearInitializationStatus(appContext);
             progressListener.onProgress(100, phaseString(appContext, R.string.mss_phase_context_already_ready, "QNN context already ready"));
@@ -385,7 +707,7 @@ public final class MssModelEngine implements AutoCloseable {
         }
     }
 
-    private static Properties readInitializationStatus(File parent) throws IOException {
+    static Properties readInitializationStatus(File parent) throws IOException {
         File file = new File(parent, INITIALIZATION_STATUS);
         if (!file.isFile()) {
             return new Properties();
@@ -398,46 +720,77 @@ public final class MssModelEngine implements AutoCloseable {
     }
 
     private static File initializationStatusFile(Context context) {
-        return new File(new File(context.getCacheDir(), CACHE_ROOT), INITIALIZATION_STATUS);
+        return new File(resolveContextRoot(context), INITIALIZATION_STATUS);
     }
 
-    private static void writeInitializationStatus(Context context, String state, int progress,
-                                                  String phase, String error) throws IOException {
-        File parent = new File(context.getCacheDir(), CACHE_ROOT);
+    static void writeInitializationStatus(File parent, String state, int progress,
+                                          @Nullable String phase, @Nullable String error,
+                                          int pid, long startedAtMs,
+                                          AtomicFileMover mover) throws IOException {
         if (!parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException("Unable to create QNN status directory");
         }
         Properties properties = new Properties();
-        properties.setProperty("state", state);
-        properties.setProperty("progress", Integer.toString(progress));
+        properties.setProperty(PROP_STATE, state);
+        properties.setProperty(PROP_PROGRESS, Integer.toString(progress));
+        if (pid > 0) {
+            properties.setProperty(PROP_PID, Integer.toString(pid));
+        }
+        if (startedAtMs > 0L) {
+            properties.setProperty(PROP_STARTED_AT_MS, Long.toString(startedAtMs));
+        }
         if (phase != null) {
-            properties.setProperty("phase", phase);
+            properties.setProperty(PROP_PHASE, phase);
         }
         if (error != null) {
-            properties.setProperty("error", error);
+            properties.setProperty(PROP_ERROR, error);
         }
-        File target = initializationStatusFile(context);
-        File temporary = new File(parent, INITIALIZATION_STATUS + ".tmp");
-        try (FileOutputStream output = new FileOutputStream(temporary)) {
-            properties.store(output, "MSS QNN initialization status");
-            output.getFD().sync();
+        File target = new File(parent, INITIALIZATION_STATUS);
+        File temporary = new File(parent, INITIALIZATION_STATUS_TMP_PREFIX + UUID.randomUUID() + ".tmp");
+        try {
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                properties.store(output, "MSS QNN initialization status");
+                output.getFD().sync();
+            }
+            if (!mover.move(temporary, target)) {
+                throw new IOException("Unable to publish QNN initialization status");
+            }
+        } finally {
+            if (temporary.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                temporary.delete();
+            }
         }
-        if (target.exists() && !target.delete()) {
-            temporary.delete();
-            throw new IOException("Unable to replace QNN initialization status");
+    }
+
+    static boolean atomicReplaceFile(File source, File target) throws IOException {
+        if (source.renameTo(target)) {
+            return true;
         }
-        if (!temporary.renameTo(target)) {
-            throw new IOException("Unable to publish QNN initialization status");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O || Build.VERSION.SDK_INT == 0) {
+            return moveWithNioReplace(source, target);
+        }
+        return false;
+    }
+
+    @SuppressLint("NewApi")
+    private static boolean moveWithNioReplace(File source, File target) throws IOException {
+        try {
+            Files.move(source.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            return true;
+        } catch (AtomicMoveNotSupportedException fallback) {
+            Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            return true;
         }
     }
 
     public boolean isPrepared() {
-        inferenceLock.lock();
-        try {
-            return interpreter != null;
-        } finally {
-            inferenceLock.unlock();
-        }
+        return prepared;
+    }
+
+    public boolean hasActiveSessions() {
+        return activeSessions > 0;
     }
 
     public void prepare(Context context) throws Exception {
@@ -457,7 +810,21 @@ public final class MssModelEngine implements AutoCloseable {
         inferenceLock.lock();
         try {
             prepareLocked(context);
-            return new Session(inputs.get(0).capacity(), inputs.get(2).capacity());
+            Session session = new Session(this, inputs.get(0).capacity(), inputs.get(2).capacity());
+            activeSessions++;
+            return session;
+        } finally {
+            inferenceLock.unlock();
+        }
+    }
+
+    private void releaseSession(Session session) {
+        inferenceLock.lock();
+        try {
+            if (!session.closed) {
+                session.closed = true;
+                activeSessions = Math.max(0, activeSessions - 1);
+            }
         } finally {
             inferenceLock.unlock();
         }
@@ -488,6 +855,7 @@ public final class MssModelEngine implements AutoCloseable {
             validateModel(interpreter);
             inputs = allocateInputs(interpreter);
             outputs = allocateOutputs(interpreter);
+            prepared = true;
             Log.i(TAG, "engine_ready backend=HTP qnnVersion=" + qnnVersion
                     + " elapsedMs=" + (SystemClock.elapsedRealtime() - prepareStartMs));
         } catch (Exception | LinkageError failure) {
@@ -496,72 +864,115 @@ public final class MssModelEngine implements AutoCloseable {
         }
     }
 
-    public float[] removeMusic(float[] analysisBlock, int streamGeneration) {
-        inferenceLock.lock();
-        try {
-            if (interpreter == null || inputs == null || outputs == null) {
-                throw new IllegalStateException("MSS model engine is not prepared");
-            }
-            if (generation != streamGeneration) {
-                clearState(inputs.get(0));
-                clearState(inputs.get(2));
-                Arrays.fill(overlap, 0f);
-                Arrays.fill(overlapNorm, 0f);
-                generation = streamGeneration;
-            }
-            MssDsp.writeInputSpectrum(analysisBlock, inputs.get(1));
-            clearOutputs(outputs);
-            long inferenceStartMs = SystemClock.elapsedRealtime();
-            interpreter.runForMultipleInputsOutputs(inputs.toArray(), outputs);
-            Log.i(TAG, "inference backend=HTP generation=" + streamGeneration
-                    + " elapsedMs=" + (SystemClock.elapsedRealtime() - inferenceStartMs));
-            carryState(inputs, outputs);
-            return MssDsp.reconstructMusic((ByteBuffer) outputs.get(0), overlap, overlapNorm);
-        } finally {
-            inferenceLock.unlock();
-        }
-    }
-
     public float[] removeMusic(Session session, float[] analysisBlock) {
-        inferenceLock.lock();
         try {
-            if (interpreter == null || inputs == null || outputs == null) {
-                throw new IllegalStateException("MSS model engine is not prepared");
-            }
-            if (session == null
-                    || session.state0.capacity() != inputs.get(0).capacity()
-                    || session.state2.capacity() != inputs.get(2).capacity()) {
-                throw new IllegalArgumentException("Invalid MSS session state");
-            }
-            MssDsp.writeInputSpectrum(analysisBlock, inputs.get(1));
-            clearOutputs(outputs);
-            Object[] sessionInputs = new Object[] {session.state0, inputs.get(1), session.state2};
-            long inferenceStartMs = SystemClock.elapsedRealtime();
-            interpreter.runForMultipleInputsOutputs(sessionInputs, outputs);
-            Log.i(TAG, "inference backend=HTP session=offline elapsedMs="
-                    + (SystemClock.elapsedRealtime() - inferenceStartMs));
-            copyState(session.state0, (ByteBuffer) outputs.get(1));
-            copyState(session.state2, (ByteBuffer) outputs.get(2));
-            return MssDsp.reconstructMusic((ByteBuffer) outputs.get(0),
-                    session.overlap, session.overlapNorm);
-        } finally {
-            inferenceLock.unlock();
+            return removeMusicInternal(null, session, analysisBlock);
+        } catch (RuntimeException unchecked) {
+            throw unchecked;
+        } catch (Exception impossible) {
+            throw new IllegalStateException(
+                    "Unexpected checked exception in prepared MSS inference", impossible);
         }
     }
 
-    public void resetState(int streamGeneration) {
-        inferenceLock.lock();
-        try {
-            if (inputs != null && inputs.size() == EXPECTED_INPUTS) {
-                clearState(inputs.get(0));
-                clearState(inputs.get(2));
-            }
-            Arrays.fill(overlap, 0f);
-            Arrays.fill(overlapNorm, 0f);
-            generation = streamGeneration;
-        } finally {
-            inferenceLock.unlock();
+    /**
+     * Runs inference using an isolated {@link Session}, transparently re-preparing the warm engine
+     * if it was released while idle. STFT (forward) and ISTFT (WOLA reconstruction) run OUTSIDE
+     * {@code inferenceLock} under per-session mutual exclusion so concurrent playback and offline
+     * inference never serialize on CPU DSP around NPU inference.
+     */
+    public float[] removeMusic(Context context, Session session, float[] analysisBlock)
+            throws Exception {
+        return removeMusicInternal(context, session, analysisBlock);
+    }
+
+    private float[] removeMusicInternal(@Nullable Context context, Session session,
+                                        float[] analysisBlock) throws Exception {
+        if (analysisBlock == null
+                || analysisBlock.length != MssDsp.ANALYSIS_SAMPLES * MssDsp.CHANNELS) {
+            throw new IllegalArgumentException("Expected one MSS analysis block");
         }
+        if (session == null) {
+            throw new IllegalArgumentException("MSS session is null");
+        }
+        if (session.owner != null && session.owner != this) {
+            throw new IllegalArgumentException("MSS session belongs to a different engine");
+        }
+
+        // Outer per-session monitor: lock ordering is always session -> inferenceLock,
+        // allowing STFT and ISTFT to execute on CPU without holding inferenceLock.
+        synchronized (session) {
+            if (session.closed) {
+                throw new IllegalStateException("MSS session is closed");
+            }
+            // Phase 1 (OUTSIDE inferenceLock): forward STFT + packed spectrum write into session buffer.
+            MssDsp.writeInputSpectrum(analysisBlock, session.inputSpectrum, session.dspScratch);
+            if (onAfterStft != null) {
+                onAfterStft.run();
+            }
+
+            // Phase 2 (INSIDE inferenceLock): NPU inference + state copy + compact stem-2 copy ONLY.
+            inferenceLock.lock();
+            try {
+                if (context != null && (interpreter == null && testRunner == null)) {
+                    prepareLocked(context);
+                }
+                if ((interpreter == null && testRunner == null) || inputs == null || outputs == null) {
+                    throw new IllegalStateException("MSS model engine is not prepared");
+                }
+                if (session.closed) {
+                    throw new IllegalStateException("MSS session is closed");
+                }
+                if (session.state0.capacity() != inputs.get(0).capacity()
+                        || session.state2.capacity() != inputs.get(2).capacity()) {
+                    throw new IllegalArgumentException("Invalid MSS session state");
+                }
+                clearOutputs(outputs);
+                session.state0.rewind();
+                session.inputSpectrum.rewind();
+                session.state2.rewind();
+                Object[] sessionInputs = new Object[] {
+                        session.state0, session.inputSpectrum, session.state2
+                };
+                long inferenceStartMs = SystemClock.elapsedRealtime();
+                if (testRunner != null) {
+                    testRunner.run(sessionInputs, outputs);
+                } else {
+                    interpreter.runForMultipleInputsOutputs(sessionInputs, outputs);
+                }
+                Log.i(TAG, "inference backend=HTP session=isolated elapsedMs="
+                        + (SystemClock.elapsedRealtime() - inferenceStartMs));
+                copyState(session.state0, (ByteBuffer) outputs.get(1));
+                copyState(session.state2, (ByteBuffer) outputs.get(2));
+                copyMusicStemTo((ByteBuffer) outputs.get(0), session.musicSpectrum);
+            } finally {
+                inferenceLock.unlock();
+            }
+            if (onAfterInference != null) {
+                onAfterInference.run();
+            }
+
+            // Phase 3 (OUTSIDE inferenceLock): inverse real-FFT + WOLA reconstruction.
+            float[] result = MssDsp.reconstructMusicFromStem(
+                    session.musicSpectrum, session.overlap, session.overlapNorm,
+                    session.dspScratch);
+            if (onAfterIstft != null) {
+                onAfterIstft.run();
+            }
+            return result;
+        }
+    }
+
+    private static void copyMusicStemTo(ByteBuffer separated, ByteBuffer musicStem) {
+        ByteBuffer src = separated.duplicate().order(ByteOrder.nativeOrder());
+        int offset = 2 * MssDsp.SIGNAL_BYTES;
+        src.position(offset);
+        src.limit(offset + MssDsp.SIGNAL_BYTES);
+        ByteBuffer dst = musicStem.duplicate().order(ByteOrder.nativeOrder());
+        dst.clear();
+        dst.put(src);
+        dst.rewind();
+        musicStem.rewind();
     }
 
     public static String qnnVersion() {
@@ -592,7 +1003,20 @@ public final class MssModelEngine implements AutoCloseable {
         }
     }
 
+    /** Releases native QNN/LiteRT resources when no offline cleaning session is active. */
+    public void closeIfIdle() {
+        inferenceLock.lock();
+        try {
+            if (activeSessions == 0) {
+                closeLocked();
+            }
+        } finally {
+            inferenceLock.unlock();
+        }
+    }
+
     private void closeLocked() {
+        prepared = false;
         if (interpreter != null) {
             interpreter.close();
             interpreter = null;
@@ -604,7 +1028,6 @@ public final class MssModelEngine implements AutoCloseable {
         inputs = null;
         outputs = null;
         modelBuffer = null;
-        generation = -1;
     }
 
     private static String phaseString(Context context, int resId, String fallback) {
@@ -710,48 +1133,45 @@ public final class MssModelEngine implements AutoCloseable {
             if (!targetDir.isDirectory() && !targetDir.mkdirs()) {
                 throw new IOException("Unable to create QNN skeleton directory: " + targetDir);
             }
-            for (Map.Entry<String, Long> entry : expectedFiles.entrySet()) {
-                String name = entry.getKey();
-                if (!isSafeSkelFileName(name)) {
-                    continue;
-                }
-                long expectedSize = entry.getValue() != null ? entry.getValue() : -1L;
-                File destination = new File(targetDir, name);
-                if (isExtractedSkelValid(destination, expectedSize)) {
-                    continue;
-                }
-                File temporary = new File(targetDir, name + "." + UUID.randomUUID() + ".tmp");
-                boolean published = false;
-                try {
-                    long copiedBytes = 0L;
-                    try (InputStream input = opener.open(name);
-                         FileOutputStream output = new FileOutputStream(temporary)) {
-                        byte[] buffer = new byte[64 * 1024];
-                        int count;
-                        while ((count = input.read(buffer)) != -1) {
-                            output.write(buffer, 0, count);
-                            copiedBytes += count;
+            File lockFile = new File(targetDir, SKEL_EXTRACT_LOCK_FILE);
+            try (RandomAccessFile lockRaf = new RandomAccessFile(lockFile, "rw");
+                 FileLock ignored = lockRaf.getChannel().lock()) {
+                for (Map.Entry<String, Long> entry : expectedFiles.entrySet()) {
+                    String name = entry.getKey();
+                    if (!isSafeSkelFileName(name)) {
+                        continue;
+                    }
+                    long expectedSize = entry.getValue() != null ? entry.getValue() : -1L;
+                    File destination = new File(targetDir, name);
+                    if (isExtractedSkelValid(destination, expectedSize)) {
+                        continue;
+                    }
+                    File temporary = new File(targetDir, name + "." + UUID.randomUUID() + ".tmp");
+                    try {
+                        long copiedBytes = 0L;
+                        try (InputStream input = opener.open(name);
+                             FileOutputStream output = new FileOutputStream(temporary)) {
+                            byte[] buffer = new byte[64 * 1024];
+                            int count;
+                            while ((count = input.read(buffer)) != -1) {
+                                output.write(buffer, 0, count);
+                                copiedBytes += count;
+                            }
+                            output.getFD().sync();
                         }
-                        output.getFD().sync();
-                    }
-                    if (copiedBytes <= 0 || (expectedSize > 0 && copiedBytes != expectedSize)) {
-                        throw new IOException("Unexpected extracted size for " + name
-                                + ": actual=" + copiedBytes + " expected=" + expectedSize);
-                    }
-                    if (temporary.renameTo(destination)) {
-                        published = true;
-                    } else if (isExtractedSkelValid(destination, expectedSize)) {
-                        published = true;
-                    } else if (destination.exists() && destination.delete()
-                            && temporary.renameTo(destination)) {
-                        published = true;
-                    } else {
-                        throw new IOException("Unable to publish QNN skeleton library: " + name);
-                    }
-                } finally {
-                    if (temporary.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        temporary.delete();
+                        if (copiedBytes <= 0 || (expectedSize > 0 && copiedBytes != expectedSize)) {
+                            throw new IOException("Unexpected extracted size for " + name
+                                    + ": actual=" + copiedBytes + " expected=" + expectedSize);
+                        }
+                        if (!atomicReplaceFile(temporary, destination)
+                                && !isExtractedSkelValid(destination, expectedSize)) {
+                            throw new IOException("Unable to publish QNN skeleton library: " + name);
+                        }
+                    } finally {
+                        if (temporary.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            temporary.delete();
+                        }
                     }
                 }
             }
@@ -792,7 +1212,7 @@ public final class MssModelEngine implements AutoCloseable {
             return;
         }
         for (File sibling : siblings) {
-            if (!keepName.equals(sibling.getName())) {
+            if (sibling.isDirectory() && !keepName.equals(sibling.getName())) {
                 deleteTree(sibling);
             }
         }
@@ -858,15 +1278,29 @@ public final class MssModelEngine implements AutoCloseable {
         copyState(inputs.get(2), (ByteBuffer) outputs.get(2));
     }
 
-    private static void copyState(ByteBuffer input, ByteBuffer output) {
+    static void copyState(ByteBuffer input, ByteBuffer output) {
+        input.order(ByteOrder.nativeOrder());
+        output.order(ByteOrder.nativeOrder());
         input.clear();
         output.rewind();
-        input.put(output);
+        FloatBuffer src = output.asFloatBuffer();
+        FloatBuffer dst = input.asFloatBuffer();
+        int count = Math.min(src.remaining(), dst.remaining());
+        float[] chunk = new float[Math.min(count, 4096)];
+        int remaining = count;
+        while (remaining > 0) {
+            int n = Math.min(remaining, chunk.length);
+            src.get(chunk, 0, n);
+            for (int i = 0; i < n; i++) {
+                if (!Float.isFinite(chunk[i])) {
+                    chunk[i] = 0f;
+                }
+            }
+            dst.put(chunk, 0, n);
+            remaining -= n;
+        }
         input.rewind();
-    }
-
-    private static void clearState(ByteBuffer state) {
-        zeroBuffer(state);
+        output.rewind();
     }
 
     private static void zeroBuffer(ByteBuffer buffer) {
@@ -906,10 +1340,151 @@ public final class MssModelEngine implements AutoCloseable {
     }
 
     @NonNull
+    static File resolveContextRoot(Context context) {
+        Context appContext = context.getApplicationContext() != null
+                ? context.getApplicationContext() : context;
+        File baseDir = appContext.getNoBackupFilesDir();
+        if (baseDir == null) {
+            baseDir = appContext.getFilesDir();
+        }
+        if (baseDir == null) {
+            baseDir = appContext.getCacheDir();
+        }
+        File targetRoot = new File(baseDir, CACHE_ROOT);
+        File cacheDir = appContext.getCacheDir();
+        File legacyRoot = cacheDir != null ? new File(cacheDir, CACHE_ROOT) : null;
+        if (legacyRoot != null && !legacyRoot.equals(targetRoot) && legacyRoot.exists()) {
+            try {
+                migrateLegacyContextRoot(legacyRoot, targetRoot, File::renameTo);
+            } catch (IOException failure) {
+                Log.w(TAG, "Unable to migrate legacy QNN context cache", failure);
+            }
+        }
+        return targetRoot;
+    }
+
+    static void migrateLegacyContextRoot(File legacyRoot, File targetRoot,
+                                         DirectoryMover mover) throws IOException {
+        if (legacyRoot == null || targetRoot == null || legacyRoot.equals(targetRoot)
+                || !legacyRoot.exists()) {
+            return;
+        }
+        File targetParent = targetRoot.getParentFile();
+        if (targetParent == null) {
+            throw new IOException("Target QNN context directory has no parent");
+        }
+        synchronized (CONTEXT_MIGRATION_LOCK) {
+            if (!legacyRoot.exists()) {
+                return;
+            }
+            if (!targetParent.isDirectory() && !targetParent.mkdirs()) {
+                throw new IOException("Unable to create QNN no-backup parent directory");
+            }
+            File lockFile = new File(targetParent, CONTEXT_MIGRATE_LOCK_FILE);
+            try (RandomAccessFile lockRaf = new RandomAccessFile(lockFile, "rw");
+                 FileLock ignored = lockRaf.getChannel().lock()) {
+                if (!legacyRoot.exists()) {
+                    return;
+                }
+                if (!targetRoot.exists()) {
+                    if (mover.moveDirectory(legacyRoot, targetRoot)) {
+                        Log.i(TAG, "Migrated legacy QNN context cache via direct rename");
+                        return;
+                    }
+                    File staging = new File(targetParent,
+                            CACHE_ROOT + ".migrating-" + UUID.randomUUID());
+                    try {
+                        copyTree(legacyRoot, staging);
+                        if (!staging.renameTo(targetRoot)) {
+                            throw new IOException("Unable to publish migrated QNN context directory");
+                        }
+                    } catch (IOException | RuntimeException failure) {
+                        if (staging.exists()) {
+                            deleteTree(staging);
+                        }
+                        throw failure;
+                    }
+                    if (!deleteTree(legacyRoot)) {
+                        Log.w(TAG, "Unable to delete legacy QNN context cache after copy migration");
+                    }
+                    Log.i(TAG, "Migrated legacy QNN context cache via staging copy");
+                    return;
+                }
+
+                File[] children = legacyRoot.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        String name = child.getName();
+                        if (INITIALIZATION_LOCK_FILE.equals(name) || name.endsWith(".tmp")) {
+                            continue;
+                        }
+                        File dest = new File(targetRoot, name);
+                        if (dest.exists()) {
+                            continue;
+                        }
+                        if (mover.moveDirectory(child, dest)) {
+                            continue;
+                        }
+                        File staging = new File(targetRoot,
+                                name + ".migrating-" + UUID.randomUUID());
+                        try {
+                            copyTree(child, staging);
+                            if (!staging.renameTo(dest)) {
+                                throw new IOException("Unable to publish migrated QNN entry: " + name);
+                            }
+                        } catch (IOException | RuntimeException failure) {
+                            if (staging.exists()) {
+                                deleteTree(staging);
+                            }
+                            throw failure;
+                        }
+                    }
+                }
+                if (!deleteTree(legacyRoot)) {
+                    Log.w(TAG, "Unable to delete legacy QNN context cache after merge migration");
+                }
+            }
+        }
+    }
+
+    private static void copyTree(File source, File destination) throws IOException {
+        if (source.isDirectory()) {
+            if (!destination.isDirectory() && !destination.mkdirs()) {
+                throw new IOException("Unable to create migrated directory: " + destination);
+            }
+            File[] children = source.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    copyTree(child, new File(destination, child.getName()));
+                }
+            }
+            return;
+        }
+        File parent = destination.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Unable to create parent for migrated file: " + destination);
+        }
+        try (FileInputStream input = new FileInputStream(source);
+             FileOutputStream output = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[64 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+            output.getFD().sync();
+        }
+    }
+
+    @NonNull
     private static File contextDirectory(Context context, String qnnVersion) {
+        return contextDirectory(resolveContextRoot(context), qnnVersion);
+    }
+
+    @NonNull
+    private static File contextDirectory(File parent, String qnnVersion) {
         String key = (Build.DEVICE + "-" + Build.VERSION.SDK_INT + "-" + qnnVersion + "-" + MODEL_SHA256)
                 .replaceAll("[^A-Za-z0-9._-]", "_");
-        return new File(new File(context.getCacheDir(), CACHE_ROOT), key);
+        return new File(parent, key);
     }
 
     private static Properties readMetadata(File directory) throws IOException {
@@ -930,14 +1505,21 @@ public final class MssModelEngine implements AutoCloseable {
         properties.setProperty(META_SDK, Integer.toString(Build.VERSION.SDK_INT));
         properties.setProperty(META_QNN, qnnVersion);
         properties.setProperty(META_MODEL, MODEL_SHA256);
-        File temporary = new File(directory, METADATA + ".tmp");
-        try (FileOutputStream output = new FileOutputStream(temporary)) {
-            properties.store(output, "MSS QNN context metadata");
-            output.getFD().sync();
-        }
-        File destination = new File(directory, METADATA);
-        if (!temporary.renameTo(destination)) {
-            throw new IOException("Unable to atomically write QNN context metadata");
+        File temporary = new File(directory, METADATA + "." + UUID.randomUUID() + ".tmp");
+        try {
+            try (FileOutputStream output = new FileOutputStream(temporary)) {
+                properties.store(output, "MSS QNN context metadata");
+                output.getFD().sync();
+            }
+            File destination = new File(directory, METADATA);
+            if (!atomicReplaceFile(temporary, destination)) {
+                throw new IOException("Unable to atomically write QNN context metadata");
+            }
+        } finally {
+            if (temporary.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                temporary.delete();
+            }
         }
     }
 

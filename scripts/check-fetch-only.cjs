@@ -27,6 +27,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { parseRepairComponents } = require('./lib/rust-const.cjs');
 
 const EXIT = { PASS: 0, FAIL: 1, MISUSE: 2 };
 const argv = process.argv.slice(2);
@@ -60,12 +61,30 @@ if (!fs.existsSync(script)) {
   process.exit(EXIT.MISUSE);
 }
 
-const REQUIRED = [
-  ['models/UVR-MDX-NET-Voc_FT.onnx', 'model', 'النموذج'],
-  ['bin/ffmpeg.exe', 'ffmpeg', 'ffmpeg'],
-  ['bin/ffprobe.exe', 'ffprobe', 'ffprobe'],
-  ['bin/yt-dlp.exe', 'yt-dlp', 'yt-dlp'],
-];
+function readRequired(rootDir) {
+  const repairRs = path.join(rootDir, 'src-tauri', 'src', 'repair.rs');
+  if (!fs.existsSync(repairRs)) {
+    console.error(`✗ بنية غير صالحة: ${repairRs} غير موجود — لا أستطيع اشتقاق الموارد المطلوبة`);
+    process.exit(EXIT.MISUSE);
+  }
+  const src = fs.readFileSync(repairRs, 'utf8');
+  const parsed = parseRepairComponents(src);
+  if (!parsed.found) {
+    console.error(`✗ بنية غير صالحة: لم أقرأ COMPONENTS من ${repairRs}`);
+    process.exit(EXIT.MISUSE);
+  }
+  if (parsed.missingField) {
+    console.error(`✗ بنية غير صالحة: مدخل COMPONENTS ناقص الحقول في ${repairRs}`);
+    process.exit(EXIT.MISUSE);
+  }
+  if (parsed.components.length === 0) {
+    console.error(`✗ بنية غير صالحة: COMPONENTS فارغ في ${repairRs}`);
+    process.exit(EXIT.MISUSE);
+  }
+  return parsed.components.map((c) => [`${c.subdir}/${c.local}`, c.key, c.key]);
+}
+
+const REQUIRED = readRequired(root);
 const missingFiles = REQUIRED.filter(([rel]) => !fs.existsSync(path.join(root, rel)));
 if (missingFiles.length && !scriptArg) {
   console.error('✗ بنية غير صالحة: ملفات الحارس غير موجودة على القرص — لا يُقاس الترابط:');
@@ -77,7 +96,7 @@ if (missingFiles.length && !scriptArg) {
 /** يُشغّل السكربت ويُعيد المخرَج ورمزه. `cwd` = مجلد السكربت، لأن السكربت يُحلّ مساراته
  *  من `__dirname` (فنسخةٌ في مجلد مؤقّت تعمل ما دامت هي المُشغَّلة). */
 function run(scriptPath, args) {
-  const r = spawnSync(process.execPath, [scriptPath, ...args], {
+  const r = spawnSync(process.execPath, [scriptPath, '--root', root, ...args], {
     cwd: path.dirname(path.resolve(scriptPath)),
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
@@ -102,7 +121,9 @@ const record = (label, ok, detail) => cases.push({ label, ok, detail: detail || 
 {
   const r = run(script, ['--verify-only', '--only=model', '--only=ffmpeg', '--only=ffprobe']);
   const got = reported(r.out);
-  const want = ['models/uvr-mdx-net-voc_ft.onnx', 'bin/ffmpeg.exe', 'bin/ffprobe.exe'];
+  const want = REQUIRED
+    .filter(([, key]) => ['model', 'ffmpeg', 'ffprobe'].includes(key))
+    .map(([rel]) => rel.toLowerCase());
   const problems = [];
   if (r.code !== 0) problems.push(`رمز الخروج ${r.code} بدل 0`);
   for (const w of want) if (!got.includes(w)) problems.push(`«${w}» لم يُطلب/يُقرأ (المقروء: ${got.join(', ') || 'لا شيء'})`);
@@ -126,8 +147,8 @@ const record = (label, ok, detail) => cases.push({ label, ok, detail: detail || 
   const got = reported(r.out);
   const problems = [];
   if (r.code !== 0) problems.push(`رمز الخروج ${r.code} بدل 0`);
-  if (got.length !== 4) problems.push(`بلا تقييد يجب أن تُقرأ الأربعة، قُرئ ${got.length}`);
-  record('Ⓒ ضابط: بلا `--only` ⇒ الأربعة (لا تقييد)', problems.length === 0, problems.join(' · '));
+  if (got.length !== REQUIRED.length) problems.push(`بلا تقييد يجب أن تُقرأ ${REQUIRED.length}، قُرئ ${got.length}`);
+  record('Ⓒ ضابط: بلا `--only` ⇒ الكل (لا تقييد)', problems.length === 0, problems.join(' · '));
 }
 
 /* Ⓓ مُفسَد المسار: اسم مجهول ⇒ **خروج غير صفر** (المسار الذي يسمّي المجهول بدل صمته). */
@@ -149,7 +170,11 @@ const record = (label, ok, detail) => cases.push({ label, ok, detail: detail || 
    يُمرَّر (فحاول الحارس محوَ الملف الذي طُلب قياسه!) — أي أن الحارس كان **يهدم ما يقيسه**.
    الآن يُبنى المُفسَد من **السكربت المُقاس** ويُكتب على **اسم مؤقّت لا يمسّ المُدخَل**. */
 {
-  const mutantScript = path.join(path.dirname(script), '.mutant-fetch-only.cjs');
+  const mutantDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-fetch-only-mutant-'));
+  const mutantScript = path.join(mutantDir, 'fetch-resources.cjs');
+  const mutantLibDir = path.join(mutantDir, 'lib');
+  fs.mkdirSync(mutantLibDir, { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'lib', 'rust-const.cjs'), path.join(mutantLibDir, 'rust-const.cjs'));
   let src = fs.readFileSync(script, 'utf8');
   const ACC = 'opts.only = [...(opts.only || []), ...parts];';
   const MUT = 'opts.only = parts;';
@@ -157,9 +182,6 @@ const record = (label, ok, detail) => cases.push({ label, ok, detail: detail || 
   const problems = [];
   try {
     if (occurrences !== 1) {
-      /* حين يُقاس **مُدخَل مُفسَد جاهز** (`--script` من حارس الحرّاس) لا يوجد نصّ التجميع
-         أصلاً ⇒ فذلك **ليس عطلاً في الحارس** بل دليل أن المُدخَل مُفسَد فعلاً. ويُقال صراحةً
-         بدل أن يُسجَّل فشلاً كاذباً. وحين يُقاس السكربت الحقيقي يبقى الشرط عطلاً حقيقياً. */
       problems.push(scriptArg
         ? `السكربت المُقاس لا يتراكم: نصّ التجميع غائب (${occurrences} مرة) ⇒ الطلب يُسقَط صامتاً`
         : `نصّ التجميع يظهر ${occurrences} مرة — لا أستطيع طمسه (المُفسَد باطل)`);
@@ -172,17 +194,16 @@ const record = (label, ok, detail) => cases.push({ label, ok, detail: detail || 
       } else {
         const r = run(mutantScript, ['--verify-only', '--only=model', '--only=ffmpeg', '--only=ffprobe']);
         const got = reported(r.out);
-        /* المُفسَد يجب أن يُسقط الحارس: عدد المجموع **أقل من ٣**، والقياس أعطى **١**
-           (‏`ffprobe` وحده — الراية الأخيرة)، وهو العطل المقيس بعينه. */
-        if (got.length === 3) {
-          problems.push('النسخة المُفسَدة جمعت الثلاثة — فالحارس لا يرى العطل');
+        const wantCount = REQUIRED.filter(([, key]) => ['model', 'ffmpeg', 'ffprobe'].includes(key)).length;
+        if (got.length === wantCount) {
+          problems.push(`النسخة المُفسَدة جمعت الـ${wantCount} — فالحارس لا يرى العطل`);
         } else if (got.length !== 1) {
           problems.push(`المُفسَد أعطى ${got.length} بدل ١ (رمز الخروج ${r.code}) — راجع المُفسَد`);
         }
       }
     }
   } finally {
-    try { fs.rmSync(mutantScript, { force: true }); } catch (e) {}
+    try { fs.rmSync(mutantDir, { recursive: true, force: true }); } catch (e) {}
     if (fs.existsSync(mutantScript)) problems.push('النسخة المؤقّتة لم تُحذف — تُركت في الشجرة');
   }
   record('Ⓜ مُفسَد: إعادة الإسناد (`opts.only = parts`) ⇒ الحارس يرى الفرق (١ بدل ٣)', problems.length === 0, problems.join(' · '));

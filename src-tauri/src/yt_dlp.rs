@@ -100,16 +100,30 @@ fn host_is_allowed(host: &str) -> bool {
 }
 
 /// **حلّ الاسم الإنتاجي**: `to_socket_addrs` كما هي (لا خدمة أسماء خاصة بنا،
-/// ولا كاش يخالف ما سيراه yt-dlp).
-fn system_resolver(host: &str, port: u16) -> Vec<std::net::IpAddr> {
+/// ولا كاش يخالف ما سيراه yt-dlp) — **رافض عند الفشل (Fail-Closed)**: أي خطأ DNS
+/// أو قائمة عناوين فارغة يُرجع `Err` حتى لا يفلت مضيف عبر DNS rebinding أو تعثّر عابر.
+fn system_resolver(host: &str, port: u16) -> Result<Vec<std::net::IpAddr>, String> {
     use std::net::ToSocketAddrs;
-    match (host, port).to_socket_addrs() {
-        Ok(it) => it.map(|s| s.ip()).collect(),
-        // **فشل الحلّ لا يُحوَّل رفضاً**: قد يكون الاسم أو الشبكة متعثّراً لحظياً،
-        // وyt-dlp سيقول السبب الحقيقي. (وحدّ معلن: نافذة TOCTOU بين حلّنا وحلّ
-        // yt-dlp — انظر قسم «ما لم يُقَس».)
-        Err(_) => Vec::new(),
+    let ips: Vec<std::net::IpAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("تعذّر التحقق من عنوان المضيف (فشل DNS): {e}"))?
+        .map(|s| s.ip())
+        .collect();
+    if ips.is_empty() {
+        return Err("تعذّر التحقق من عنوان المضيف (فشل DNS: لا عناوين)".to_string());
     }
+    Ok(ips)
+}
+
+/// هل يحتوي الجزء الخامّ للـauthority (بين `://` وأول `/`, `?`, `#`, `\`) على `@`؟
+/// يفحص النص الخام قبل `url::Url::parse` لإغلاق userinfo الفارغة (`http://@host/`)
+/// أو التهريب بالشرطة العكسية (`http://127.0.0.1:8081\@youtube.com`).
+fn raw_authority_has_at(url: &str) -> bool {
+    let rest = strip_scheme(url, "https://")
+        .or_else(|| strip_scheme(url, "http://"))
+        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+    authority.contains('@')
 }
 
 /// فحص الرابط قبل أي اتصال — **بسياسة مصدره** ([`Source`]). `Ok` = يُمرَّر إلى
@@ -118,99 +132,149 @@ pub fn validate_download_url(url: &str, source: Source) -> Result<(), String> {
     validate_download_url_with(url, source, &system_resolver)
 }
 
+type HostResolver<'a> = &'a dyn Fn(&str, u16) -> Result<Vec<std::net::IpAddr>, String>;
+
 /// نفس الفحص بمحلِّل أسماء **مُمرَّر**: يقيسه الاختبار بلا شبكة وبلا حالة عامّة
 /// (فالحكم على القيمة المحلولة يُقاس بلا DNS حقيقي).
 fn validate_download_url_with(
     url: &str,
     source: Source,
-    resolve: &dyn Fn(&str, u16) -> Vec<std::net::IpAddr>,
+    resolve: HostResolver<'_>,
 ) -> Result<(), String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("الرابط فارغ — الصق رابط فيديو أو صوت".to_string());
     }
 
-    // 1) المخطّط: http/https فقط. `file:` يقرأ القرص المحلي، و`data:`/`javascript:`
-    //    لا شبكة لهما أصلاً — وكلها لا تعني «تنزيل وسائط».
-    let https = strip_scheme(url, "https://").is_some();
-    let rest = if let Some(r) = strip_scheme(url, "https://") {
-        r
-    } else if let Some(r) = strip_scheme(url, "http://") {
-        r
-    } else {
-        let shown = url.split(':').next().unwrap_or(url);
-        return Err(format!(
-            "الرابط يجب أن يبدأ بـ http:// أو https:// — المخطّط «{shown}:» غير مدعوم"
-        ));
-    };
-
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("الرابط بلا اسم مضيف — تأكد من نسخه كاملاً".to_string());
+    // 0) رفض فوري قبل التحليل لأي شرطة عكسية أو محرف تحكم أو فراغ داخلي (F-P0-01).
+    if url.contains('\\') {
+        return Err("الرابط يحتوي على شرطة عكسية (\\) غير مسموحة — رُفض أمنياً".to_string());
     }
-    // إزرار المستخدم: النص قبل @ ليس جزءاً من المضيف.
-    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    if url
+        .bytes()
+        .any(|b| b < 0x20 || b == 0x7f || b.is_ascii_whitespace())
+    {
+        return Err("الرابط يحتوي على محارف تحكم أو فراغات داخلية غير صالحة".to_string());
+    }
 
-    let host = if let Some(close) = hostport.find(']') {
-        // IPv6 في صيغة [..]: الرمز ] يغلق العنوان، وما بعده منفذ.
-        if !hostport.starts_with('[') {
-            return Err("عنوان IPv6 غير صالح في الرابط".to_string());
+    // 1) التحليل عبر محلّل WHATWG الموحَّد (`url::Url`) واشتراط http/https فقط.
+    let parsed = url::Url::parse(url).map_err(|_| {
+        if strip_scheme(url, "https://").is_none() && strip_scheme(url, "http://").is_none() {
+            let shown = url.split(':').next().unwrap_or(url);
+            format!("الرابط يجب أن يبدأ بـ http:// أو https:// — المخطّط «{shown}:» غير مدعوم")
+        } else {
+            "صيغة الرابط غير صالحة — تأكد من نسخه كاملاً".to_string()
         }
-        &hostport[1..close]
-    } else {
-        match hostport.find(':') {
-            Some(i) => &hostport[..i], // مضيف:منفذ
-            None => hostport,
+    })?;
+
+    let https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        other => {
+            return Err(format!(
+                "الرابط يجب أن يبدأ بـ http:// أو https:// — المخطّط «{other}:» غير مدعوم"
+            ));
         }
     };
 
-    let host = host.trim_end_matches('.');
-    if host.is_empty() {
+    // رفض صريح لأي بيانات اعتماد/userinfo (`user:pass@host` أو `@host`) لمنع تضارب المحلّلات.
+    if !parsed.username().is_empty() || parsed.password().is_some() || raw_authority_has_at(url) {
+        return Err("الرابط يحتوي على بيانات اعتماد (@) في المضيف — غير مسموح".to_string());
+    }
+
+    let Some(host_parsed) = parsed.host() else {
         return Err("الرابط بلا اسم مضيف — تأكد من نسخه كاملاً".to_string());
-    }
+    };
 
-    // 2) رفض المحلي والخاص (loopback · link-local · شبكات داخلية · IPv6 مقابل).
-    if let Some(scope) = private_scope(host) {
-        return Err(format!(
-            "رابط إلى «{host}» مرفوض: عنوان {scope} — \
-             HaramLite ينزّل من مواقع الإنترنت العامة فقط"
-        ));
-    }
-
-    // 3) المضيف نفسه: اسم صالح أو IPv6 صالح. خانة تالفة مثل `[ ::1 ]`
-    //    أو `..` تُرفض هنا لا في yt-dlp.
-    if !is_ipv6_literal(host) && !is_valid_hostname(host) && !is_ipv4(host) {
-        return Err(format!("اسم المضيف «{host}» غير صالح في هذا الرابط"));
-    }
-
-    // 4) **قائمة السماح — لمسار تلغرام وحده** ([`Source::Telegram`]): الرابط قد
-    //    يأتي من أي عضو، وهذا هو ما يُخرج «رابط عامّ يحوّل إلى الداخل» من النطاق
-    //    (لا عَلَم في yt-dlp يمنع التحويلات؛ انظر رأس القسم). والرسالة تسمّي
-    //    المسموح والسبب صراحةً.
-    //    **وفي المصدر المحلي لا تُفرض**: الوعد المعلن («أي رابط من أي موقع يدعمه
-    //    yt-dlp») يبقى قائماً، ويبقى معه رفض العنوان المحلي (البند ٥).
-    if source == Source::Telegram && !host_is_allowed(host) {
-        return Err(format!(
-            "المضيف «{host}» غير مسموح لرابط من تلغرام: روابط المحادثات \
-             تُقبل من يوتيوب وحده (youtube.com · youtu.be) — لأن القائمة \
-             الصارمة هي ما يمنع تحويلاً من موقع عامّ إلى خدمة داخلية، \
-             والرابط قد يأتي من أي عضو. أرسل الرابط من الواجهة إن كان من موقع آخر"
-        ));
-    }
-
-    // 5) **بعد حلّ الاسم لا بالنصّ وحده**: اسمٌ عامّ الشكل قد يحلّ إلى عنوان
-    //    محلي (ملف hosts مُعدَّل أو تسميم DNS: `www.youtube.com` ⇒ 127.0.0.1
-    //    يجعلنا نُكلّم خدمة على الجهاز نفسه). والمقارنة **قيمةً**: العنوان
-    //    المحلول يُمرَّر إلى نفس دالة التصنيف النصّية بعد صياغته بـ`Display`
-    //    (وهي صياغة قياسية لا يتحكّم بها المهاجم) — فقاعدة واحدة لا قاعدتان.
-    if !is_ipv4(host) && !is_ipv6_literal(host) {
-        let port = authority_port(hostport, https);
-        for ip in resolve(host, port) {
-            if let Some(scope) = ip_is_local(ip) {
+    match host_parsed {
+        url::Host::Ipv4(v4) => {
+            if let Some(scope) = ip_is_local(std::net::IpAddr::V4(v4)) {
                 return Err(format!(
-                    "رابط إلى «{host}» مرفوض: الاسم يحلّ إلى العنوان {ip} ({scope}) — \
+                    "رابط إلى «{v4}» مرفوض: عنوان {scope} — \
                      HaramLite ينزّل من مواقع الإنترنت العامة فقط"
                 ));
+            }
+            // رفض صيغ IPv4 غير القياسية الخام (مثل 0x08080808 أو 134744072) إن كانت في النص.
+            let raw_host = strip_scheme(url, "https://")
+                .or_else(|| strip_scheme(url, "http://"))
+                .unwrap_or("")
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("");
+            if raw_host != v4.to_string() {
+                return Err(format!(
+                    "رابط إلى «{raw_host}» مرفوض: صيغة عنوان IPv4 غير قياسية (تهريب محتمل إلى عنوان محلي)"
+                ));
+            }
+            if source == Source::Telegram {
+                return Err(format!(
+                    "المضيف «{v4}» غير مسموح لرابط من تلغرام: روابط المحادثات \
+                     تُقبل من يوتيوب وحده (youtube.com · youtu.be) — لأن القائمة \
+                     الصارمة هي ما يمنع تحويلاً من موقع عامّ إلى خدمة داخلية، \
+                     والرابط قد يأتي من أي عضو. أرسل الرابط من الواجهة إن كان من موقع آخر"
+                ));
+            }
+        }
+        url::Host::Ipv6(v6) => {
+            if let Some(scope) = ip_is_local(std::net::IpAddr::V6(v6)) {
+                return Err(format!(
+                    "رابط إلى «{v6}» مرفوض: عنوان {scope} — \
+                     HaramLite ينزّل من مواقع الإنترنت العامة فقط"
+                ));
+            }
+            if source == Source::Telegram {
+                return Err(format!(
+                    "المضيف «{v6}» غير مسموح لرابط من تلغرام: روابط المحادثات \
+                     تُقبل من يوتيوب وحده (youtube.com · youtu.be) — لأن القائمة \
+                     الصارمة هي ما يمنع تحويلاً من موقع عامّ إلى خدمة داخلية، \
+                     والرابط قد يأتي من أي عضو. أرسل الرابط من الواجهة إن كان من موقع آخر"
+                ));
+            }
+        }
+        url::Host::Domain(dom) => {
+            let host = dom.trim_end_matches('.');
+            if host.is_empty() {
+                return Err("الرابط بلا اسم مضيف — تأكد من نسخه كاملاً".to_string());
+            }
+            if let Some(scope) = private_scope(host) {
+                return Err(format!(
+                    "رابط إلى «{host}» مرفوض: عنوان {scope} — \
+                     HaramLite ينزّل من مواقع الإنترنت العامة فقط"
+                ));
+            }
+            if !is_valid_hostname(host) {
+                return Err(format!("اسم المضيف «{host}» غير صالح في هذا الرابط"));
+            }
+            if source == Source::Telegram && !host_is_allowed(host) {
+                return Err(format!(
+                    "المضيف «{host}» غير مسموح لرابط من تلغرام: روابط المحادثات \
+                     تُقبل من يوتيوب وحده (youtube.com · youtu.be) — لأن القائمة \
+                     الصارمة هي ما يمنع تحويلاً من موقع عامّ إلى خدمة داخلية، \
+                     والرابط قد يأتي من أي عضو. أرسل الرابط من الواجهة إن كان من موقع آخر"
+                ));
+            }
+            // 5) بعد حلّ الاسم (Fail-Closed): خطأ DNS أو قائمة فارغة ⇒ رفض فوري.
+            let port = parsed
+                .port_or_known_default()
+                .unwrap_or(if https { 443 } else { 80 });
+            let ips = resolve(host, port).map_err(|e| {
+                format!("رابط إلى «{host}» مرفوض: تعذّر التحقق من عنوان المضيف (فشل DNS): {e}")
+            })?;
+            if ips.is_empty() {
+                return Err(format!(
+                    "رابط إلى «{host}» مرفوض: تعذّر التحقق من عنوان المضيف (فشل DNS)"
+                ));
+            }
+            for ip in ips {
+                if let Some(scope) = ip_is_local(ip) {
+                    return Err(format!(
+                        "رابط إلى «{host}» مرفوض: الاسم يحلّ إلى العنوان {ip} ({scope}) — \
+                         HaramLite ينزّل من مواقع الإنترنت العامة فقط"
+                    ));
+                }
             }
         }
     }
@@ -218,8 +282,8 @@ fn validate_download_url_with(
     Ok(())
 }
 
-/// المنفذ من خانة المضيف (`host:8443`) أو الافتراضي للمخطّط. **للحلّ وحده**،
-/// فلا يغيّر ما يُمرَّر إلى yt-dlp.
+/// المنفذ من خانة المضيف (`host:8443`) أو الافتراضي للمخطّط (للاختبارات).
+#[cfg(test)]
 fn authority_port(hostport: &str, https: bool) -> u16 {
     hostport
         .rsplit(':')
@@ -312,9 +376,7 @@ pub fn private_scope(host: &str) -> Option<&'static str> {
 fn ip_is_local(ip: std::net::IpAddr) -> Option<&'static str> {
     match ip {
         std::net::IpAddr::V4(v4) => ipv4_octets_scope(v4.octets()),
-        // الصياغة من `Display` القياسي لـ`Ipv6Addr` (لا يتحكّم بها المهاجم)،
-        // و`ipv6_scope` تُحلّل ثم تُصنّف **بالقيمة** — فهي آمنة هنا.
-        std::net::IpAddr::V6(v6) => ipv6_scope(&v6.to_string()),
+        std::net::IpAddr::V6(v6) => ipv6_segments_scope(v6.segments()),
     }
 }
 
@@ -327,22 +389,25 @@ fn is_ipv4(host: &str) -> bool {
             .all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// كل الخانات أرقام عشرية صرفة (`127` · `127.1` · `2130706433`).
-fn all_labels_decimal(parts: &[&str]) -> bool {
-    parts
-        .iter()
-        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+/// هل الخانة رقم عشري صرف أو ست عشري `0x...`؟
+fn is_ipv4_numeric_part(p: &str) -> bool {
+    if p.is_empty() {
+        return false;
+    }
+    if let Some(hex) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    p.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// شكل عنوان IPv4 غير قياسي: رقم واحد، أو خانة أولى رقمية، أو أربع خانات
-/// إحداها غير عشرية (`0x7f`) — كلها صيغ يقرؤها `inet_addr` عنواناً.
-/// الأسماء الحقيقية لا تبدأ بخانة رقمية صرفة في هذا الاستعمال.
+/// شكل عنوان IPv4 غير قياسي: رقم واحد، أو اختصار بـ1..=4 خانات رقمية/ست عشرية
+/// (`127.1` · `0x7f.1` · `0x7f.0.1` · `0x7f.0.0.1` · `0177.0.0.1` · `2130706433`).
 fn is_ipv4_shorthand(parts: &[&str]) -> bool {
     if parts.is_empty() {
         return false;
     }
-    if all_labels_decimal(parts) {
-        return true; // 127 · 127.1 · 2130706433 · 1.2.3.4
+    if parts.len() <= 4 && parts.iter().all(|p| is_ipv4_numeric_part(p)) {
+        return true;
     }
     let labels_are_alnum = parts
         .iter()
@@ -350,7 +415,7 @@ fn is_ipv4_shorthand(parts: &[&str]) -> bool {
     if !labels_are_alnum {
         return false;
     }
-    // `0x7f.0.0.1` · `0177.0.0.1` · `1a.b.c.1`: آخر خانة عشرية صرفة وإحداها لا.
+    // `1a.b.c.1`: آخر خانة عشرية صرفة وإحداها لا.
     if parts.len() == 4
         && parts[3].bytes().all(|b| b.is_ascii_digit())
         && parts.iter().any(|p| !p.bytes().all(|b| b.is_ascii_digit()))
@@ -376,31 +441,27 @@ fn ipv4_scope(parts: &[&str]) -> Option<&'static str> {
 }
 
 /// التصنيف من **القيمة** لا من النصّ — نقطة واحدة تخدم IPv4 نصّياً وIPv4
-/// المُضمَّن في IPv6 (`::ffff:127.0.0.1`) والـ6to4/NAT64.
+/// المُضمَّن في IPv6 (`::ffff:127.0.0.1` · `::7f00:1` · SIIT · NAT64 · 6to4).
 fn ipv4_octets_scope(octet: [u8; 4]) -> Option<&'static str> {
-    let [a, b, _, _] = octet;
-    match (a, b) {
-        (127, _) => Some("حلقة محلية (127.0.0.0/8)"),
-        (10, _) => Some("شبكة خاصة (10.0.0.0/8)"),
-        (172, 16..=31) => Some("شبكة خاصة (172.16.0.0/12)"),
-        (192, 168) => Some("شبكة خاصة (192.168.0.0/16)"),
-        (169, 254) => Some("عنوان link-local (169.254.0.0/16) — ومنه بيانات الميتا"),
-        (0, _) => Some("عنوان غير محدَّد (0.0.0.0)"),
+    let [a, b, c, _] = octet;
+    match (a, b, c) {
+        (127, _, _) => Some("حلقة محلية (127.0.0.0/8)"),
+        (10, _, _) => Some("شبكة خاصة (10.0.0.0/8)"),
+        (172, 16..=31, _) => Some("شبكة خاصة (172.16.0.0/12)"),
+        (192, 168, _) => Some("شبكة خاصة (192.168.0.0/16)"),
+        (169, 254, _) => Some("عنوان link-local (169.254.0.0/16) — ومنه بيانات الميتا"),
+        (100, 64..=127, _) => Some("شبكة مشتركة خاصة (CGNAT 100.64.0.0/10)"),
+        (0, _, _) => Some("عنوان غير محدَّد (0.0.0.0/8)"),
+        (192, 0, 0) => Some("عنوان محجوز (192.0.0.0/24)"),
+        (198, 18..=19, _) => Some("عنوان اختبار محجوز (198.18.0.0/15)"),
+        (224..=239, _, _) => Some("عنوان multicast (224.0.0.0/4)"),
+        (240..=255, _, _) => Some("عنوان محجوز/بث (240.0.0.0/4)"),
         _ => None,
     }
 }
 
 /// نطاقات IPv6 المحلية — **من القيمة المحلَّلة لا من بادئة النصّ**.
-///
-/// كان الفحص السابق يقارن النصّ (`host == "::1"` وبادئات `fc`/`fd`/`fe8`)،
-/// فمرّت منه **ثلاث صور متكافئة للحلقة المحلية** كشفها هجوم المشرف بعد الدمج:
-/// `[0:0:0:0:0:0:0:1]` (الصيغة الكاملة) · `[::]` (غير محدَّد) ·
-/// `[::ffff:7f00:1]` (‏IPv4 مُضمَّن بالست عشرية — والصيغة المنقوطة وحدها كانت
-/// مغطّاة). الآن يُحلَّل العنوان إلى ثماني مجموعات ثم يُصنَّف، فالصور المتكافئة
-/// تُصنَّف تصنيفاً واحداً.
-fn ipv6_scope(host: &str) -> Option<&'static str> {
-    let g = parse_ipv6(host)?;
-
+fn ipv6_segments_scope(g: [u16; 8]) -> Option<&'static str> {
     // `::` غير محدَّد (يقابل 0.0.0.0 في IPv4).
     if g.iter().all(|x| *x == 0) {
         return Some("عنوان غير محدَّد (::)");
@@ -409,25 +470,43 @@ fn ipv6_scope(host: &str) -> Option<&'static str> {
     if g[..7].iter().all(|x| *x == 0) && g[7] == 1 {
         return Some("حلقة محلية (::1)");
     }
-    // IPv4 مُضمَّن: `::ffff:a.b.c.d` أو `::ffff:hhhh:hhhh` (الصيغتان متكافئتان).
+    // IPv4-mapped (`::ffff:0:0/96`): `::ffff:a.b.c.d` أو `::ffff:hhhh:hhhh`.
     if g[..5].iter().all(|x| *x == 0) && g[5] == 0xffff {
         let v4 = [(g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8];
         if let Some(scope) = ipv4_octets_scope(v4) {
             return Some(scope);
         }
     }
-    // 6to4 (`2002:V4V4::/16`) و NAT64 (`64:ff9b::V4V4/96`): كلاهما يحمل IPv4
-    // داخله، فتُستخرج القيمة وتُصنَّف بدل أن تمرّ باسم «شبكة عامة».
+    // IPv4-compatible (`::/96` مثل `::7f00:1`): فحص الـIPv4 المضمَّن.
+    if g[..6].iter().all(|x| *x == 0) {
+        let v4 = [(g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8];
+        if let Some(scope) = ipv4_octets_scope(v4) {
+            return Some(scope);
+        }
+    }
+    // IPv4-translated SIIT (`::ffff:0:0:0/96` مثل `::ffff:0:7f00:1`).
+    if g[..4].iter().all(|x| *x == 0) && g[4] == 0xffff && g[5] == 0 {
+        let v4 = [(g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8];
+        if let Some(scope) = ipv4_octets_scope(v4) {
+            return Some(scope);
+        }
+    }
+    // 6to4 (`2002:V4V4::/16`) و NAT64 (`64:ff9b::V4V4/96` و`64:ff9b:1::/48`).
     if g[0] == 0x2002 {
         let v4 = [(g[1] >> 8) as u8, g[1] as u8, (g[2] >> 8) as u8, g[2] as u8];
         if let Some(scope) = ipv4_octets_scope(v4) {
             return Some(scope);
         }
     }
-    if g[0] == 0x0064 && g[1] == 0xff9b && g[2..6].iter().all(|x| *x == 0) {
-        let v4 = [(g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8];
-        if let Some(scope) = ipv4_octets_scope(v4) {
-            return Some(scope);
+    if g[0] == 0x0064 && g[1] == 0xff9b {
+        if g[2] == 0x0001 {
+            return Some("عنوان NAT64 خاص (64:ff9b:1::/48)");
+        }
+        if g[2..6].iter().all(|x| *x == 0) {
+            let v4 = [(g[6] >> 8) as u8, g[6] as u8, (g[7] >> 8) as u8, g[7] as u8];
+            if let Some(scope) = ipv4_octets_scope(v4) {
+                return Some(scope);
+            }
         }
     }
     let first = g[0];
@@ -441,6 +520,11 @@ fn ipv6_scope(host: &str) -> Option<&'static str> {
         return Some("عنوان multicast (ff00::/8)");
     }
     None
+}
+
+fn ipv6_scope(host: &str) -> Option<&'static str> {
+    let g = parse_ipv6(host)?;
+    ipv6_segments_scope(g)
 }
 
 /// يحلّل عنوان IPv6 نصّياً إلى ثماني مجموعات: يدعم `::` مرة واحدة، ويقبل
@@ -520,12 +604,6 @@ fn push_ipv6_part(part: &str, groups: &mut Vec<u16>) -> Option<()> {
     }
     groups.push(u16::from_str_radix(part, 16).ok()?);
     Some(())
-}
-
-/// عنوان IPv6 صالح؟ الحكم **بالمحلّل** لا بشكل المحارف، فالصيغة الكاملة
-/// (`0:0:0:0:0:0:0:1`) صالحة كـ`::1` تماماً — وهو ما كان يسقط سابقاً.
-fn is_ipv6_literal(host: &str) -> bool {
-    parse_ipv6(host).is_some()
 }
 
 /// اسم مضيف صالح (RFC 1123 مبسّط): كل لاحقة من [A-Za-z0-9-] ولا تبدأ/تنتهي
@@ -1000,6 +1078,11 @@ fn write_state(st: &UpdateState) -> Result<(), YtError> {
 /// للمعلّق: ‏٢٠ ث.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 
+/// وسائط فحص إصدار `yt-dlp` مع عزل ملفات الإعدادات المحلية (`F-P1-05`).
+pub(crate) fn build_version_args() -> &'static [&'static str] {
+    &["--ignore-config", "--version"]
+}
+
 pub fn local_version() -> Option<String> {
     let exe = resolve_ytdlp()?;
     // أ4: النداء بمهلة عبر `run_cancellable_with_cap_timeout` — المعلّق يُقتل
@@ -1008,7 +1091,7 @@ pub fn local_version() -> Option<String> {
     let out = crate::proc::run_cancellable_with_cap_timeout(
         &exe,
         &[],
-        &["--version"],
+        build_version_args(),
         None,
         64 * 1024,
         VERSION_TIMEOUT,
@@ -1044,12 +1127,28 @@ struct Release {
 }
 
 fn fetch_release() -> Result<Release, YtError> {
+    use std::io::Read;
     let resp = ureq::get(RELEASE_API)
-        .timeout(std::time::Duration::from_secs(30))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| YtError::Net(e.to_string()))?;
-    let v: serde_json::Value = resp.into_json().map_err(|e| YtError::Net(e.to_string()))?;
+    const MAX_RELEASE_JSON_BYTES: u64 = 8 * 1024 * 1024;
+    let mut body = Vec::new();
+    resp.into_body()
+        .into_reader()
+        .take(MAX_RELEASE_JSON_BYTES + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| YtError::Net(e.to_string()))?;
+    if body.len() as u64 > MAX_RELEASE_JSON_BYTES {
+        return Err(YtError::Net(
+            "رد إصدار yt-dlp تجاوز الحد الأقصى المسموح به".into(),
+        ));
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| YtError::Net(e.to_string()))?;
 
     let tag = v["tag_name"]
         .as_str()
@@ -1075,15 +1174,34 @@ fn fetch_release() -> Result<Release, YtError> {
     })
 }
 
+/// سقف قراءة النصوص (مثل `SHA2-256SUMS`) لمنع استنزاف الذاكرة (`F-P2-14`).
+const FETCH_TEXT_CAP: u64 = 2 * 1024 * 1024;
+/// سقف تنزيل حزمة تحديث `yt-dlp` (`256 MiB` — `F-P2-14`).
+const MAX_YTDLP_ZIP_BYTES: u64 = 256 * 1024 * 1024;
+/// سقف إجمالي لقراءة stdout في `download_media_inner` (`8 MiB` — `F-P2-14`).
+const DOWNLOAD_STDOUT_CAP: usize = 8 * 1024 * 1024;
+/// سقف سطر واحد على stdout في `download_media_inner` (`64 KiB`).
+const DOWNLOAD_LINE_CAP: usize = 64 * 1024;
+
 fn fetch_text(url: &str) -> Result<String, YtError> {
     let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(60))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| YtError::Net(e.to_string()))?;
     let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf)
-        .map_err(|e| YtError::Net(e.to_string()))?;
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(resp.into_body().into_reader(), FETCH_TEXT_CAP + 1),
+        &mut buf,
+    )
+    .map_err(|e| YtError::Net(e.to_string()))?;
+    if buf.len() as u64 > FETCH_TEXT_CAP {
+        return Err(YtError::Net(format!(
+            "تجاوز حجم الاستجابة النصية الحد الأقصى ({FETCH_TEXT_CAP} بايت)"
+        )));
+    }
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
@@ -1106,17 +1224,21 @@ fn download_verified(
     progress: &dyn Fn(f32),
 ) -> Result<(), YtError> {
     let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(30))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| YtError::Net(e.to_string()))?;
 
     let total = resp
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|h| h.to_str().ok())
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
 
-    let reader = resp.into_reader();
+    let reader = resp.into_body().into_reader();
     write_verify_stream(reader, dest, total, expected, progress)
 }
 
@@ -1136,6 +1258,11 @@ fn write_verify_stream(
     use sha2::{Digest, Sha256};
     use std::io::Write;
 
+    if total > MAX_YTDLP_ZIP_BYTES {
+        return Err(YtError::Net(format!(
+            "حجم أرشيف التحديث المعلَن ({total} بايت) يتجاوز الحد الأقصى ({MAX_YTDLP_ZIP_BYTES} بايت)"
+        )));
+    }
     let tmp = dest.with_extension("download");
     let _scratch = crate::scratch::ScratchGuard::new(&tmp);
     let mut file =
@@ -1149,10 +1276,15 @@ fn write_verify_stream(
         if read == 0 {
             break;
         }
+        gotten = gotten.saturating_add(read as u64);
+        if gotten > MAX_YTDLP_ZIP_BYTES {
+            return Err(YtError::Net(format!(
+                "تجاوز حجم تنزيل التحديث الحد الأقصى ({MAX_YTDLP_ZIP_BYTES} بايت)"
+            )));
+        }
         hasher.update(&chunk[..read]);
         file.write_all(&chunk[..read])
             .map_err(|e| YtError::Io(e.to_string()))?;
-        gotten += read as u64;
         if total > 0 {
             progress(gotten as f32 / total as f32);
         }
@@ -1475,7 +1607,7 @@ pub fn ensure_updated(force: bool, progress: &dyn Fn(f32)) -> UpdateOutcome {
     let probe = crate::proc::run_cancellable_with_cap_timeout(
         &staged_exe,
         &[],
-        &["--version"],
+        build_version_args(),
         None,
         64 * 1024,
         VERSION_TIMEOUT,
@@ -1626,6 +1758,25 @@ pub(crate) fn parse_flat_playlist(stdout: &str) -> Vec<PlaylistEntry> {
     out
 }
 
+/// المهلة الإجمالية لسرد قائمة التشغيل (`60s` — `F-P2-14`).
+const PLAYLIST_LISTING_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// بناء وسائط سرد قائمة التشغيل (نقية قابلة للاختبار — `F-P1-05`, `F-P2-14`).
+pub(crate) fn build_playlist_listing_args(url: &str) -> Vec<String> {
+    vec![
+        "--ignore-config".to_string(),
+        "--flat-playlist".to_string(),
+        "--playlist-end".to_string(),
+        "500".to_string(),
+        "--print".to_string(),
+        "%(id)s\t%(title)s".to_string(),
+        "--socket-timeout".to_string(),
+        "20".to_string(),
+        "--".to_string(),
+        url.trim().to_string(),
+    ]
+}
+
 /// سردُ إدخالات قائمة التشغيل **بلا تنزيل أي بايت وسائط** (طلب المالك
 /// 2026-11-24/٩): `--flat-playlist --print "id\ttitle"` — استطلاع سريع
 /// (~ثوانٍ) يُغذّي نافذة التأكيد بالعدّ، وقابل للقتل مثل بقية الاستطلاعات.
@@ -1638,19 +1789,15 @@ pub fn playlist_listing(
     validate_download_url(url, source).map_err(YtError::Rejected)?;
     let exe = resolve_ytdlp().ok_or(YtError::NotFound)?;
     let token = crate::proc::CancelToken::from_flag(cancel.clone());
-    let out = crate::proc::run_cancellable_with_cap(
+    let args = build_playlist_listing_args(url);
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let out = crate::proc::run_cancellable_with_cap_timeout(
         &exe,
         &[("PYTHONUTF8", "1"), ("PYTHONIOENCODING", "utf-8")],
-        &[
-            "--flat-playlist",
-            "--print",
-            "%(id)s\t%(title)s",
-            "--socket-timeout",
-            "20",
-            url,
-        ],
+        &arg_refs,
         Some(&token),
         META_CAP,
+        PLAYLIST_LISTING_TIMEOUT,
     )
     .map_err(|e| {
         if e == crate::proc::CANCELLED {
@@ -1721,8 +1868,8 @@ const OFFICIAL_YOUTUBE_ID_HOSTS: &[&str] = &[
     "youtu.be",
 ];
 
-/// سقف قراءة بيانات الفيديو الوصفية لقوائم التشغيل (`playlist_listing`).
-const META_CAP: usize = 16 * 1024 * 1024;
+/// سقف قراءة بيانات الفيديو الوصفية لقوائم التشغيل (`playlist_listing` — `8 MiB`).
+const META_CAP: usize = 8 * 1024 * 1024;
 
 fn is_valid_meta_id(id: &str) -> bool {
     !id.is_empty()
@@ -1739,29 +1886,25 @@ fn is_youtube_video_id_11(id: &str) -> bool {
 /// يوتيوب الرسمية الخمسة فقط (`/watch?v=`, `/shorts/`, `/live/`, `/embed/`, `youtu.be/<id>`).
 pub(crate) fn extract_youtube_video_id(url: &str) -> Option<String> {
     let u = url.trim();
-    let rest = strip_scheme(u, "https://").or_else(|| strip_scheme(u, "http://"))?;
-
-    let (authority, path_and_query) = match rest.find(['/', '?', '#']) {
-        Some(i) => (&rest[..i], &rest[i..]),
-        None => return None,
+    if u.contains('\\') || raw_authority_has_at(u) {
+        return None;
+    }
+    let parsed = url::Url::parse(u).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host_lc = match parsed.host()? {
+        url::Host::Domain(d) => d.trim_end_matches('.').to_ascii_lowercase(),
+        _ => return None,
     };
-    let hostport = authority.rsplit('@').next().unwrap_or(authority);
-    let host = if hostport.starts_with('[') {
-        let close = hostport.find(']')?;
-        &hostport[1..close]
-    } else {
-        hostport.split(':').next().unwrap_or(hostport)
-    };
-    let host_lc = host.trim_end_matches('.').to_ascii_lowercase();
     if !OFFICIAL_YOUTUBE_ID_HOSTS.iter().any(|&h| h == host_lc) {
         return None;
     }
 
-    let without_frag = path_and_query.split('#').next().unwrap_or(path_and_query);
-    let (path, query) = match without_frag.split_once('?') {
-        Some((p, q)) => (p, Some(q)),
-        None => (without_frag, None),
-    };
+    let path = parsed.path();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
     if host_lc == "youtu.be" {
@@ -1772,13 +1915,9 @@ pub(crate) fn extract_youtube_video_id(url: &str) -> Option<String> {
     }
 
     if path == "/watch" {
-        if let Some(q) = query {
-            for pair in q.split('&') {
-                if let Some((k, v)) = pair.split_once('=') {
-                    if k == "v" && is_youtube_video_id_11(v) {
-                        return Some(v.to_string());
-                    }
-                }
+        for (k, v) in parsed.query_pairs() {
+            if k == "v" && is_youtube_video_id_11(&v) {
+                return Some(v.into_owned());
             }
         }
         return None;
@@ -1834,6 +1973,7 @@ pub(crate) fn build_download_args(
     cache_dir: &Path,
 ) -> Vec<String> {
     let mut a: Vec<String> = vec![
+        "--ignore-config".into(),
         "--newline".into(),
         "--no-quiet".into(),
         "--no-simulate".into(),
@@ -1859,7 +1999,8 @@ pub(crate) fn build_download_args(
         // the failure tail, never trusted for identification).
         "--print".to_string(),
         "after_move:HARAMLITE_OUT:%(filepath)s".to_string(),
-        url.to_string(),
+        "--".to_string(),
+        url.trim().to_string(),
     ]);
     a
 }
@@ -1920,6 +2061,42 @@ fn run_slot_key() -> String {
 #[cfg(test)]
 fn slot_stem(video_id: &str) -> String {
     slot_stem_for(video_id, false)
+}
+
+fn name_matches_slot_stem(name: &str, stem: &str) -> bool {
+    name == stem
+        || name
+            .strip_prefix(stem)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn find_slots_by_stem(out_dir: &Path, stem: &str) -> Vec<PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(out_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name_matches_slot_stem(name, stem) || !p.is_file() {
+                continue;
+            }
+            if name.ends_with(".part") || name.ends_with(".ytdl") || name.ends_with(".tmp") {
+                continue;
+            }
+            let m = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            found.push((m, p));
+        }
+    }
+    found.sort_by_key(|b| std::cmp::Reverse(b.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+fn usable_slot_by_stem(out_dir: &Path, stem: &str) -> Option<PathBuf> {
+    find_slots_by_stem(out_dir, stem)
+        .into_iter()
+        .find(|p| slot_usable(p))
 }
 
 fn find_slots_for(out_dir: &Path, video_id: &str, audio_only: bool) -> Vec<PathBuf> {
@@ -2174,8 +2351,61 @@ fn ebml_vint(buf: &[u8], pos: &mut usize, keep_marker: bool) -> Option<(u64, boo
     Some((value, value == all_ones))
 }
 
+/// كنس ملفات خانة **محاولة واحدة بعينها** (`hl_<id>_<pid>_<attempt>.*`) — لا يمسّ
+/// تنزيلاً متزامناً آخر لنفس الفيديو ولا ملفات المستخدم (`F-P2-14`).
+fn clear_slot_stem(out_dir: &Path, stem: &str) {
+    if let Ok(rd) = std::fs::read_dir(out_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name_matches_slot_stem(name, stem) {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// قراءة سطر واحد بحدّ أقصى للسطر ولإجمالي التدفق (منع استنزاف الذاكرة — `F-P2-14`).
+fn read_line_capped<R: std::io::BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    line_cap: usize,
+    remaining_total: &mut usize,
+) -> std::io::Result<usize> {
+    out.clear();
+    let mut read_this_line = 0usize;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(read_this_line);
+        }
+        let (consume, found_nl) = match buf.iter().position(|&b| b == b'\n') {
+            Some(i) => (i + 1, true),
+            None => (buf.len(), false),
+        };
+        if consume > *remaining_total {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "تجاوزت مخرجات yt-dlp الحد الأقصى (8 MiB)",
+            ));
+        }
+        let room = line_cap.saturating_sub(out.len());
+        if room > 0 {
+            let take = consume.min(room);
+            out.extend_from_slice(&buf[..take]);
+        }
+        reader.consume(consume);
+        *remaining_total -= consume;
+        read_this_line += consume;
+        if found_nl {
+            return Ok(read_this_line);
+        }
+    }
+}
+
 /// Delete our stale slot files and transient junk (crash leftovers).
 /// Only `hl_<id>_*` (or `hl_a_<id>_*` for audio) matches — user files are never touched.
+#[cfg_attr(not(test), allow(dead_code))]
 fn clear_slots_for(out_dir: &Path, video_id: &str, audio_only: bool) {
     let prefix = slot_prefix(video_id, audio_only);
     if let Ok(rd) = std::fs::read_dir(out_dir) {
@@ -2216,7 +2446,9 @@ fn try_move_no_clobber(src: &Path, dest: &Path) -> Result<bool, std::io::Error> 
 }
 
 /// Promote a slot file to its pretty user-facing name atomically without overwriting
-/// unrelated user files, dropping redundant twins when an identical usable file exists.
+/// or reusing pre-existing user files (`F-P1-14`): if `{stem}.{ext}` already exists,
+/// promote straight to `{stem} [{id}].{ext}` (or `{stem} [{id}-{n}].{ext}`) so
+/// downstream source cleanup (`bridge.rs`) can never delete an existing user file.
 fn promote_slot(slot: &Path, out_dir: &Path, meta: &VideoMeta) -> Result<PathBuf, YtError> {
     let ext = slot.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
     let stem = sanitize_title(&meta.title, &meta.id);
@@ -2227,20 +2459,12 @@ fn promote_slot(slot: &Path, out_dir: &Path, meta: &VideoMeta) -> Result<PathBuf
     if try_move_no_clobber(slot, &primary).unwrap_or(false) {
         return Ok(primary);
     }
-    if primary.is_file() && slot_usable(&primary) {
-        let _ = std::fs::remove_file(slot);
-        return Ok(primary);
-    }
 
     let id_dest = out_dir.join(format!("{stem} [{}].{ext}", meta.id));
     if id_dest == slot {
         return Ok(id_dest);
     }
     if try_move_no_clobber(slot, &id_dest).unwrap_or(false) {
-        return Ok(id_dest);
-    }
-    if id_dest.is_file() && slot_usable(&id_dest) {
-        let _ = std::fs::remove_file(slot);
         return Ok(id_dest);
     }
 
@@ -2354,9 +2578,9 @@ fn download_media_inner(
     let mut attempt: u32 = 0;
     loop {
         attempt += 1;
-        // fresh unique slot; stale crash leftovers of ours go first.
-        clear_slots_for(out_dir, &slot_key, audio_only);
+        // fresh unique slot scoped strictly to this attempt (`F-P2-14`).
         let stem = slot_stem_for(&slot_key, audio_only);
+        clear_slot_stem(out_dir, &stem);
         let tmpl = out_dir.join(format!("{stem}.%(ext)s"));
         let mut cmd = make_cmd(&exe);
         // Single-Spawn: metadata arrives via `--print before_dl:HARAMLITE_META:...`
@@ -2504,7 +2728,6 @@ fn download_media_inner(
             None => drop(stderr_done_tx),
         }
 
-        use std::io::BufRead;
         // Audit 2026-09-15 (٢.أ): كان `.expect("stdout piped")` في مسار الإنتاج —
         // أي تغيير لاحق في `spawn` (إسقاط `.stdout(Stdio::piped())` مثلاً) يحوّل
         // خطأً معالَجاً إلى panic في واجهة المستخدم. صار خطأً نظيفاً، ومع قتل
@@ -2524,8 +2747,9 @@ fn download_media_inner(
         let mut reader = std::io::BufReader::new(stdout);
 
         // Raw byte lines + lossy decode: YouTube titles / console codepages break
-        // strict UTF-8 readers.
+        // strict UTF-8 readers. Bounded per-line and total stdout bytes (`F-P2-14`).
         let mut raw: Vec<u8> = Vec::with_capacity(256);
+        let mut stdout_remaining: usize = DOWNLOAD_STDOUT_CAP;
         // Retain a tail of stdout so failures carry evidence.
         let mut tail: VecDeque<String> = VecDeque::with_capacity(41);
         let mut captured_meta: Option<VideoMeta> = None;
@@ -2545,8 +2769,12 @@ fn download_media_inner(
                 })
         };
         loop {
-            raw.clear();
-            match reader.read_until(b'\n', &mut raw) {
+            match read_line_capped(
+                &mut reader,
+                &mut raw,
+                DOWNLOAD_LINE_CAP,
+                &mut stdout_remaining,
+            ) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) => {
@@ -2558,13 +2786,14 @@ fn download_media_inner(
                     }
                     // **وقبل إعلان الفشل: الخانة تُستشار** — انكسار الأنبوب ليس
                     // حكماً على ما نُزِّل فعلاً. (والإلغاء وحده لا يُنقَض بنجاح.)
-                    if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
+                    if let Some(slot) = usable_slot_by_stem(out_dir, &stem) {
                         tracing::warn!(
                             target: "ytdlp",
                             "انقطع أنبوب مخرجات yt-dlp ({url}) — لكن الخانة تحمل ملفاً صالحاً: يُسلَّم نجاحاً"
                         );
                         return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
                     }
+                    clear_slot_stem(out_dir, &stem);
                     // القناة الثانية تُرفَق هنا أيضاً: انكسار أنبوب stdout ليس سبباً
                     // في ذاته، وسببُ yt-dlp يكون مكتوباً على stderr.
                     return Err(YtError::Process(format!(
@@ -2614,7 +2843,7 @@ fn download_media_inner(
                         // **ج3 (0.3.0)**: الإلغاءُ/الفشلُ لا يترك جزئيّ الخانة في
                         // مجلد النتائج — الكنس كان عند رأس كل محاولة لا على أبواب
                         // الخطأ، فالجزئيّ من **هذه** المحاولة كان يبقى.
-                        clear_slots_for(out_dir, &slot_key, audio_only);
+                        clear_slot_stem(out_dir, &stem);
                         return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
                     }
                 }
@@ -2624,12 +2853,12 @@ fn download_media_inner(
         let status = child
             .lock()
             .map_err(|e| {
-                clear_slots_for(out_dir, &slot_key, audio_only);
+                clear_slot_stem(out_dir, &stem);
                 YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
             })?
             .wait()
             .map_err(|e| {
-                clear_slots_for(out_dir, &slot_key, audio_only);
+                clear_slot_stem(out_dir, &stem);
                 YtError::Process(format!("فشل انتظار yt-dlp: {e}"))
             })?;
 
@@ -2640,11 +2869,11 @@ fn download_media_inner(
                 "انتهت عمليّة yt-dlp ({status}) **بعد إلغاء المستخدم** ({url}) — لا يُسلَّم ما في الخانة ولا يُعاد"
             );
             // ج3: و«لا يُسلَّم» تشمل عدم بقاءه بقايا — تُكنَس الخانة.
-            clear_slots_for(out_dir, &slot_key, audio_only);
+            clear_slot_stem(out_dir, &stem);
             return Err(YtError::Process(DOWNLOAD_CANCELLED.into()));
         }
         if stalled.load(Ordering::SeqCst) {
-            if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
+            if let Some(slot) = usable_slot_by_stem(out_dir, &stem) {
                 tracing::warn!(
                     target: "ytdlp",
                     "توقف التنزيل لانقطاع التقدم ({url}) — لكن الخانة تحمل ملفاً صالحاً: يُسلَّم نجاحاً"
@@ -2653,7 +2882,7 @@ fn download_media_inner(
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "توقف التنزيل لانقطاع التقدم ({url}) — ذيل المخرجات:\n{tail_txt}");
-            clear_slots_for(out_dir, &slot_key, audio_only);
+            clear_slot_stem(out_dir, &stem);
             return Err(YtError::Process(format!(
                 "توقف التنزيل: لا تقدم منذ {} دقيقة — قد يكون الاتصال متجمداً\n{}",
                 STALL_SECS / 60,
@@ -2661,7 +2890,7 @@ fn download_media_inner(
             )));
         }
         if !status.success() {
-            if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
+            if let Some(slot) = usable_slot_by_stem(out_dir, &stem) {
                 tracing::warn!(
                     target: "ytdlp",
                     "خرج yt-dlp بـ{status} لكن الخانة تحمل ملفاً صالحاً ({url}) — يُسلَّم بلا إعادة"
@@ -2674,11 +2903,12 @@ fn download_media_inner(
                     target: "ytdlp",
                     "المحاولة {attempt} فشلت بخطأ **عابر** ({url}) — أُعيدت مرّة واحدة بعد تنظيف الخانة. نصّ السبب:\n{reason}"
                 );
+                clear_slot_stem(out_dir, &stem);
                 continue;
             }
             let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
             tracing::warn!(target: "ytdlp", "yt-dlp خرج بـ{status} لـ {url} — ذيل المخرجات:\n{tail_txt}");
-            clear_slots_for(out_dir, &slot_key, audio_only);
+            clear_slot_stem(out_dir, &stem);
             return Err(YtError::Process(format!(
                 "yt-dlp خرج بـ{status}\n{}",
                 failure_tail(&tail, &mut stderr_tail, 12)
@@ -2686,7 +2916,7 @@ fn download_media_inner(
         }
 
         // The slot file is the ONLY proof of success — it must exist and be a real media file.
-        if let Some(slot) = usable_slot_for(out_dir, &slot_key, audio_only) {
+        if let Some(slot) = usable_slot_by_stem(out_dir, &stem) {
             return promote_slot(&slot, out_dir, &resolve_final_meta(&captured_meta));
         }
         if live_filtered
@@ -2696,14 +2926,14 @@ fn download_media_inner(
                 .any(is_live_filter_rejection_line)
         {
             tracing::info!(target: "ytdlp", "رُفض الرابط لأنه بث مباشر (!is_live): {url}");
-            clear_slots_for(out_dir, &slot_key, audio_only);
+            clear_slot_stem(out_dir, &stem);
             return Err(YtError::Rejected(
                 "البث المباشر غير مدعوم — يُرجى استخدام رابط فيديو مسجّل".into(),
             ));
         }
         let tail_txt = failure_tail(&tail, &mut stderr_tail, 30);
         tracing::warn!(target: "ytdlp", "نجح yt-dlp دون ملف صالح في الخانة ({url}) — ذيل المخرجات:\n{tail_txt}");
-        clear_slots_for(out_dir, &slot_key, audio_only);
+        clear_slot_stem(out_dir, &stem);
         return Err(YtError::Process(format!(
             "yt-dlp نجح دون ملف ناتج صالح — أعد المحاولة\n{}",
             failure_tail(&tail, &mut stderr_tail, 12)
@@ -3224,7 +3454,7 @@ pub(crate) mod tests {
     /// عناوين **عامة** (فلا يحتاج الفحص شبكةً ولا يعتمد على DNS هذه اللحظة).
     #[test]
     fn the_youtube_family_is_accepted_from_both_sources() {
-        let public = |_h: &str, _p: u16| vec!["142.251.156.4".parse().unwrap()];
+        let public = |_h: &str, _p: u16| Ok(vec!["142.251.156.4".parse().unwrap()]);
         for url in [
             "https://www.youtube.com/watch?v=x",
             "https://youtube.com/watch?v=x",
@@ -3233,7 +3463,6 @@ pub(crate) mod tests {
             "https://youtu.be/dQw4w9WgXcQ",
             "https://www.youtube-nocookie.com/embed/x",
             "HTTPS://WWW.YouTube.COM/watch?v=x",
-            "https://user:pw@www.youtube.com/watch?v=x",
             "https://www.youtube.com:443/watch?v=x",
             " https://www.youtube.com/watch?v=x ",
             "https://www.youtube.com./watch?v=x",
@@ -3246,6 +3475,163 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validate_url_rejects_backslash_at_ssrf_in_both_sources() {
+        let public = |_h: &str, _p: u16| Ok(vec!["142.251.156.4".parse().unwrap()]);
+        for url in [
+            "http://127.0.0.1:8081\\@www.youtube.com/watch?v=x",
+            "http://169.254.169.254\\@youtube.com/",
+            "https://127.0.0.1\\@youtu.be/dQw4w9WgXcQ",
+            "http://www.youtube.com\\path",
+            "https://www.youtube.com/watch?v=x\r\nInjected: 1",
+            "https://www.youtube.com/watch?v=a b",
+        ] {
+            for source in [Source::Local, Source::Telegram] {
+                let got = validate_download_url_with(url, source, &public);
+                assert!(
+                    got.is_err(),
+                    "ثغرة SSRF بالشرطة العكسية/التحكم يجب أن تُرفض ({source:?}): {url} ⇒ {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_url_rejects_cgnat_reserved_hex_ipv4_and_ipv6_compat_siit() {
+        let public = |_h: &str, _p: u16| Ok(vec!["142.251.156.4".parse().unwrap()]);
+        for url in [
+            "http://100.64.0.1/",
+            "http://100.127.255.254/x",
+            "http://224.0.0.1/x",
+            "http://240.0.0.1/x",
+            "http://255.255.255.255/x",
+            "http://192.0.0.1/x",
+            "http://198.18.0.1/x",
+            "http://0x7f.1/",
+            "http://0x7f.0.1/",
+            "http://0177.0.0.1/",
+            "http://[::7f00:1]/",
+            "http://[::ffff:0:7f00:1]/",
+            "http://[64:ff9b::127.0.0.1]/",
+            "http://[2002:6440:1::]/",
+            "http://user:pass@youtube.com/",
+            "https://user:pw@www.youtube.com/watch?v=x",
+            "https://@www.youtube.com/watch?v=x",
+        ] {
+            for source in [Source::Local, Source::Telegram] {
+                let got = validate_download_url_with(url, source, &public);
+                assert!(
+                    got.is_err(),
+                    "العنوان المحجوز/المختصر/userinfo يجب أن يُرفض ({source:?}): {url} ⇒ {got:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_url_fails_closed_on_dns_error_or_empty() {
+        let err_resolver = |_h: &str, _p: u16| Err("simulated DNS outage".to_string());
+        let empty_resolver = |_h: &str, _p: u16| Ok(Vec::new());
+        for source in [Source::Local, Source::Telegram] {
+            let e1 = validate_download_url_with(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                source,
+                &err_resolver,
+            );
+            assert!(
+                e1.is_err(),
+                "فشل DNS يجب أن يرفض الرابط ({source:?}): {e1:?}"
+            );
+            let e2 = validate_download_url_with(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                source,
+                &empty_resolver,
+            );
+            assert!(
+                e2.is_err(),
+                "قائمة DNS الفارغة يجب أن ترفض الرابط ({source:?}): {e2:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ytdlp_command_builders_always_pass_ignore_config_and_separator() {
+        // 1 & 2) version probe (local_version & staged probe)
+        let ver = build_version_args();
+        assert!(ver.contains(&"--ignore-config"), "{ver:?}");
+        assert!(ver.contains(&"--version"), "{ver:?}");
+
+        // 3) playlist_listing
+        let pl = build_playlist_listing_args("  https://www.youtube.com/playlist?list=PL123  ");
+        assert!(pl.iter().any(|a| a == "--ignore-config"), "{pl:?}");
+        assert!(
+            pl.windows(2).any(|w| w == ["--playlist-end", "500"]),
+            "{pl:?}"
+        );
+        assert_eq!(
+            &pl[pl.len() - 2..],
+            ["--", "https://www.youtube.com/playlist?list=PL123"],
+            "يجب تمرير -- قبل الرابط المقلَّم في playlist_listing"
+        );
+
+        // 4) download_media / download_audio / download_playlist_item
+        let dl = build_download_args(
+            "  https://www.youtube.com/watch?v=dQw4w9WgXcQ  ",
+            Path::new("C:\\out\\slot.%(ext)s"),
+            false,
+            None,
+            Path::new("C:\\cache"),
+        );
+        assert!(dl.iter().any(|a| a == "--ignore-config"), "{dl:?}");
+        assert_eq!(
+            &dl[dl.len() - 2..],
+            ["--", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"],
+            "يجب تمرير -- قبل الرابط المقلَّم في build_download_args"
+        );
+    }
+
+    #[test]
+    fn clear_slot_stem_and_read_caps_isolate_attempts_and_bound_memory() {
+        let dir = std::env::temp_dir().join(format!("hl_stem_iso_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stem_a = "hl_vid123_100_0";
+        let stem_b = "hl_vid123_100_1";
+        std::fs::write(dir.join(format!("{stem_a}.mp4.part")), b"a").unwrap();
+        std::fs::write(dir.join(format!("{stem_b}.mp4")), b"b").unwrap();
+
+        clear_slot_stem(&dir, stem_a);
+        assert!(!dir.join(format!("{stem_a}.mp4.part")).exists());
+        assert!(
+            dir.join(format!("{stem_b}.mp4")).is_file(),
+            "كنس محاولة فردية لا يجوز أن يمسّ محاولة أخرى لنفس الفيديو"
+        );
+        let found = find_slots_by_stem(&dir, stem_b);
+        assert_eq!(found.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // write_verify_stream rejects declared size over 256 MiB
+        let tmp = std::env::temp_dir().join(format!("hl_cap_{}.zip", std::process::id()));
+        let err = write_verify_stream(
+            std::io::empty(),
+            &tmp,
+            MAX_YTDLP_ZIP_BYTES + 1,
+            "00",
+            &|_| {},
+        )
+        .expect_err("تجاوز حد 256 MiB يجب أن يُرفض");
+        assert!(err.to_string().contains("الحد الأقصى"), "{err}");
+
+        // read_line_capped bounds total bytes
+        let big = vec![b'x'; 128];
+        let mut cur = std::io::Cursor::new(big);
+        let mut buf = Vec::new();
+        let mut rem = 64usize;
+        let err = read_line_capped(&mut cur, &mut buf, 32, &mut rem)
+            .expect_err("تجاوز حد stdout يجب أن يفشل");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 
     /// **السياسة مشروطة بالمصدر — وهي قلب هذا البند.**
@@ -3261,7 +3647,7 @@ pub(crate) mod tests {
     /// عن تلغرام ⇒ يسقط — مُنفَّذان، انظر التقرير.)**
     #[test]
     fn a_local_link_keeps_any_site_while_a_telegram_link_is_limited_to_the_allowlist() {
-        let public = |_h: &str, _p: u16| vec!["142.251.156.4".parse().unwrap()];
+        let public = |_h: &str, _p: u16| Ok(vec!["142.251.156.4".parse().unwrap()]);
         for url in [
             // واجهة التحويل نفسها: مضيف عامّ يتحكّم به المهاجم.
             "http://public-redirector.example/x",
@@ -3313,7 +3699,7 @@ pub(crate) mod tests {
             ("::ffff:7f00:1", "حلقة محلية"),
         ] {
             let parsed = ip.parse().expect("عنوان صالح في الجدول");
-            let r = move |_h: &str, _p: u16| vec![parsed];
+            let r = move |_h: &str, _p: u16| Ok(vec![parsed]);
             let url = "https://www.youtube.com/watch?v=x";
             let got = validate_download_url_with(url, Source::Local, &r);
             assert!(
@@ -3330,7 +3716,7 @@ pub(crate) mod tests {
             );
         }
         // وضابط: نفس الاسم بعنوان عامّ يمرّ في المصدرين (فالرفض ليس «رفض الأسماء»).
-        let ok = |_h: &str, _p: u16| vec!["142.251.156.4".parse().unwrap()];
+        let ok = |_h: &str, _p: u16| Ok(vec!["142.251.156.4".parse().unwrap()]);
         for source in [Source::Local, Source::Telegram] {
             assert!(
                 validate_download_url_with("https://www.youtube.com/watch?v=x", source, &ok)
@@ -3430,7 +3816,7 @@ pub(crate) mod tests {
         let rec = seen.clone();
         let r = move |h: &str, p: u16| {
             rec.lock().unwrap().push((h.to_string(), p));
-            vec!["142.251.156.4".parse().unwrap()]
+            Ok(vec!["142.251.156.4".parse().unwrap()])
         };
         let _ = validate_download_url_with(
             "https://www.youtube.com:8443/watch?v=x",
@@ -3453,10 +3839,30 @@ pub(crate) mod tests {
     /// **(مُفسَد محروس: تمرير `Source::Local` في `telegram.rs` ⇒ يسقط.)**
     #[test]
     fn every_call_site_declares_its_source() {
-        const TELEGRAM: &str = include_str!("telegram.rs");
+        const TELEGRAM: &str = concat!(
+            include_str!("telegram/mod.rs"),
+            "\n",
+            include_str!("telegram/api.rs"),
+            "\n",
+            include_str!("telegram/security.rs"),
+            "\n",
+            include_str!("telegram/queue.rs"),
+            "\n",
+            include_str!("telegram/state.rs"),
+            "\n",
+            include_str!("telegram/i18n.rs"),
+            "\n",
+            include_str!("telegram/identity.rs"),
+            "\n",
+            include_str!("telegram/jobs.rs"),
+        );
         const BRIDGE: &str = include_str!("bridge.rs");
         const CLI: &str = include_str!("cli.rs");
-        const LIB: &str = include_str!("lib.rs");
+        const LIB: &str = concat!(
+            include_str!("lib.rs"),
+            "\n",
+            include_str!("commands/media.rs")
+        );
         let calls = |src: &str| {
             src.matches("yt_dlp::download_media(").count()
                 + src.matches("yt_dlp::download_audio(").count()
@@ -5747,27 +6153,36 @@ fn main() {
             "clearing video slots must preserve audio slots"
         );
 
-        // Promote when target already exists and IS usable media -> drops twin and returns existing
+        // `F-P1-14`: Promote when target already exists AND IS usable media ->
+        // MUST NOT reuse or return existing user file; promotes straight to `[id]`
+        // and leaves the user's pre-existing file untouched.
         let meta = VideoMeta {
             id: "vid12345678".into(),
             title: "My Track".into(),
         };
         let existing_valid = dir.join("My Track.wav");
-        std::fs::write(&existing_valid, &wav).unwrap();
+        let mut user_wav = wav.clone();
+        user_wav.extend_from_slice(&[0u8; 32]);
+        std::fs::write(&existing_valid, &user_wav).unwrap();
         let slot1 = dir.join(format!("{}.wav", slot_stem_for("vid12345678", true)));
         std::fs::write(&slot1, &wav).unwrap();
         let res1 = promote_slot(&slot1, &dir, &meta).unwrap();
-        assert_eq!(res1, existing_valid);
-        assert!(!slot1.exists(), "redundant twin slot must be removed");
+        assert_eq!(res1, dir.join("My Track [vid12345678].wav"));
+        assert!(res1.is_file(), "promoted [id] file must exist");
+        assert!(!slot1.exists(), "slot must be moved, not left behind");
+        assert_eq!(
+            std::fs::read(&existing_valid).unwrap(),
+            user_wav,
+            "pre-existing user file must remain completely untouched"
+        );
 
-        // Promote when target exists and is corrupt/unusable user file -> falls back to [id]
-        let _ = std::fs::remove_file(&existing_valid);
-        std::fs::write(&existing_valid, b"not media").unwrap();
+        // Promote again when BOTH primary and [id] already exist -> falls back to [id-1]
         let slot2 = dir.join(format!("{}.wav", slot_stem_for("vid12345678", true)));
         std::fs::write(&slot2, &wav).unwrap();
         let res2 = promote_slot(&slot2, &dir, &meta).unwrap();
-        assert_eq!(res2, dir.join("My Track [vid12345678].wav"));
+        assert_eq!(res2, dir.join("My Track [vid12345678-1].wav"));
         assert!(res2.is_file());
+        assert_eq!(std::fs::read(&existing_valid).unwrap(), user_wav);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -71,8 +71,8 @@
 </div>
 <!-- بطاقتا الوضع — حالة الاختيار تُرسم من `.selected` في styles.css (يبدّلها wireModes) -->
 <div class="grid grid-cols-2 gap-3.5">
-<button class="mode-card selected bg-coal-bg border border-border-muted rounded-xl p-3.5 flex flex-col items-start gap-1.5 text-right transition-all hover:bg-surface-container active:scale-[0.99] relative overflow-hidden group" data-mode="song" id="mode-song" type="button">
-<div class="mode-dot absolute top-2.5 left-2.5 w-2 h-2 rounded-full bg-clay-accent"></div>
+<button class="mode-card selected bg-coal-bg border border-border-muted rounded-xl p-3.5 flex flex-col items-start gap-1.5 text-start transition-all hover:bg-surface-container active:scale-[0.99] relative overflow-hidden group" data-mode="song" id="mode-song" type="button">
+<div class="mode-dot absolute top-2.5 end-2.5 w-2 h-2 rounded-full bg-clay-accent"></div>
 <div class="flex items-center gap-2 text-clay-accent">
 <span class="material-symbols-outlined text-2xl" data-icon="music_note">music_note</span>
 <span class="font-bold text-sm" data-i18n="mode_song">أغنية</span>
@@ -81,8 +81,8 @@
             إذا كنت تعزل الموسيقى عن أغنية، اختر هذا الخيار؛ سضيف قطع الصمت ويزيل كتمة الصوت.
           </p>
 </button>
-<button class="mode-card bg-coal-bg border border-border-muted rounded-xl p-3.5 flex flex-col items-start gap-1.5 text-right transition-all hover:border-on-surface-variant/40 hover:bg-surface-container active:scale-[0.99] relative overflow-hidden group" data-mode="clip" id="mode-clip" type="button">
-<div class="mode-dot absolute top-2.5 left-2.5 w-2 h-2 rounded-full bg-clay-accent"></div>
+<button class="mode-card bg-coal-bg border border-border-muted rounded-xl p-3.5 flex flex-col items-start gap-1.5 text-start transition-all hover:border-on-surface-variant/40 hover:bg-surface-container active:scale-[0.99] relative overflow-hidden group" data-mode="clip" id="mode-clip" type="button">
+<div class="mode-dot absolute top-2.5 end-2.5 w-2 h-2 rounded-full bg-clay-accent"></div>
 <div class="flex items-center gap-2 text-on-surface-variant group-hover:text-cream-text">
 <span class="material-symbols-outlined text-2xl" data-icon="movie">movie</span>
 <span class="font-bold text-sm" data-i18n="mode_clip">مقطع عادي</span>
@@ -106,7 +106,7 @@
 <span class="text-cream-text text-xs" data-i18n="keep_inst">الاحتفاظ بالموسيقى (Keep Instrumental)</span>
 </label>
 <div class="flex items-center gap-2">
-<span class="text-on-surface-variant text-xs" data-i18n="audio_format">صيغة الصوت:</span>
+<label class="text-on-surface-variant text-xs" data-i18n="audio_format" for="fmt-select">صيغة الصوت:</label>
 <select class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1 text-cream-text text-xs focus:outline-none focus:border-clay-accent cursor-pointer" id="fmt-select">
 <option value="mp3">MP3</option>
 <option value="wav">WAV</option>
@@ -122,7 +122,7 @@
 <div class="border-2 border-dashed border-border-muted hover:border-clay-accent/80 rounded-xl p-6 flex flex-col items-center justify-center gap-2 cursor-pointer bg-coal-surface/40 hover:bg-surface-container/30 transition-all group" data-i18n-aria="dropzone_label" id="dropzone" role="button" tabindex="0">
 <span class="material-symbols-outlined text-3xl text-on-surface-variant group-hover:text-clay-accent transition-colors" data-icon="upload_file">upload_file</span>
 <p class="text-xs font-medium text-on-surface-variant group-hover:text-cream-text text-center" data-i18n="drop_hint_plain">اسحب وأفلت الملفات هنا أو</p>
-<button class="bg-surface-container-high hover:bg-surface-container-highest text-cream-text border border-border-muted px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all" data-i18n="btn_browse_plain" type="button">تصفح الملفات</button>
+<span class="bg-surface-container-high group-hover:bg-surface-container-highest text-cream-text border border-border-muted px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all" data-i18n="btn_browse_plain">تصفح الملفات</span>
 </div>
 <!-- نوع الإخراج الهدف (بطاقات kind — حالة الاختيار من `.selected`) -->
 <div class="flex items-center justify-between bg-coal-surface px-3 py-2 rounded-lg border border-border-muted text-xs">
@@ -185,7 +185,7 @@
 <input class="w-full accent-clay-accent cursor-pointer h-1" data-i18n-aria="pl_seek" id="pl-seek" max="100" min="0" step="0.1" type="range" value="0"/>
 <div class="relative h-1 rounded bg-coal-surface border border-border-muted overflow-hidden mt-0.5" id="pl-ticks"></div>
 </div>
-<span class="text-[11px] font-mono text-on-surface-variant w-14 text-left" dir="ltr" id="pl-pos">0:00</span>
+<span class="text-[11px] font-mono text-on-surface-variant w-14 text-start" dir="ltr" id="pl-pos">0:00</span>
 </div>
 <div class="flex items-center justify-between text-[11px]">
 <span class="font-mono text-clay-accent" dir="ltr" id="pl-cur"></span>
@@ -200,7 +200,7 @@
 <div class="flex-1 h-1.5 bg-coal-surface border border-border-muted rounded-full overflow-hidden">
 <div class="h-full bg-clay-accent w-0 transition-all duration-300" id="stage-bar"></div>
 </div>
-<span class="text-xs font-mono text-cream-text w-12 text-left" dir="ltr" id="stage-pct"></span>
+<span class="text-xs font-mono text-cream-text w-12 text-start" dir="ltr" id="stage-pct"></span>
 </div>
 <!-- زرّ الفصل — التسمية حيّة (`#sep-label` يُستعلم داخل المعالج) وزرّ إيقاف الدفعة في الشريط -->
 <button class="mt-auto w-full bg-clay-accent hover:bg-clay-accent/90 text-coal-bg font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 text-sm active:scale-[0.99] transition-all group" id="btn-separate" type="button">
@@ -210,7 +210,7 @@
 <p class="hidden text-clay-accent text-xs text-center" id="sep-result"></p>
 </div>
 <!-- شريط الطابور الجانبي -->
-<aside class="w-80 border-r border-border-muted bg-coal-surface flex flex-col shrink-0">
+<aside class="w-80 border-s border-border-muted bg-coal-surface flex flex-col shrink-0">
 <div class="h-11 px-3.5 border-b border-border-muted flex items-center justify-between bg-coal-bg/40">
 <div class="flex items-center gap-2 text-xs font-bold text-cream-text">
 <span class="material-symbols-outlined text-sm text-clay-accent" data-icon="format_list_bulleted">format_list_bulleted</span>
@@ -292,36 +292,36 @@
 </div>
 </div>
 <button class="flex items-center gap-2 bg-surface-container hover:bg-surface-container-high text-cream-text border border-border-muted hover:border-clay-accent/50 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all active:scale-95 cursor-pointer group" id="settings-close" type="button">
-<span class="material-symbols-outlined text-clay-accent text-sm transition-transform duration-200 group-hover:translate-x-1" data-icon="arrow_forward">arrow_forward</span>
+<span class="material-symbols-outlined text-clay-accent text-sm transition-transform duration-200 ltr:group-hover:translate-x-1 rtl:group-hover:-translate-x-1" data-icon="arrow_forward">arrow_forward</span>
 <span data-i18n="settings_back">رجوع</span>
 </button>
 </div>
 <!-- التبويبات: الحالة المختارة تُرسم من `aria-selected` (يضبطها showTab) -->
-<nav aria-label="settings" class="w-64 border-l border-border-muted bg-coal-surface/60 p-3 flex flex-col gap-1 shrink-0 overflow-y-auto" id="settings-tabs" role="tablist">
+<nav aria-label="settings" class="w-64 border-e border-border-muted bg-coal-surface/60 p-3 flex flex-col gap-1 shrink-0 overflow-y-auto" id="settings-tabs" role="tablist">
 <div class="text-[10px] font-bold uppercase tracking-wider text-on-surface-variant/50 px-2 py-1 mb-1" data-i18n="settings_categories">فئات الإعدادات</div>
-<button aria-selected="true" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-right transition-all" data-i18n="set_group_perf" data-tab-btn="performance" role="tab" type="button">الأداء والمعالجة<span class="material-symbols-outlined text-base" data-icon="speed">speed</span>
-<span class="flex-1">الأداء والمعالجة</span>
+<button aria-controls="settings-panel-performance" aria-selected="true" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-semibold text-start transition-all" data-tab-btn="performance" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="speed">speed</span>
+<span class="flex-1" data-i18n="set_group_perf">الأداء والمعالجة</span>
 </button>
-<button aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-right text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-i18n="set_group_watch" data-tab-btn="watch" role="tab" type="button">المراقبة التلقائية<span class="material-symbols-outlined text-base" data-icon="folder_managed">folder_managed</span>
-<span class="flex-1">المراقبة التلقائية</span>
+<button aria-controls="settings-panel-watch" aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-start text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-tab-btn="watch" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="folder_managed">folder_managed</span>
+<span class="flex-1" data-i18n="set_group_watch">المراقبة التلقائية</span>
 </button>
-<button aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-right text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-i18n="set_group_integration" data-tab-btn="bridge" role="tab" type="button">التكامل<span class="material-symbols-outlined text-base" data-icon="extension">extension</span>
-<span class="flex-1">التكامل</span>
+<button aria-controls="settings-panel-bridge" aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-start text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-tab-btn="bridge" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="extension">extension</span>
+<span class="flex-1" data-i18n="set_group_integration">التكامل</span>
 </button>
-<button aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-right text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-i18n="tg_title" data-tab-btn="telegram" role="tab" type="button">بوت تيليجرام<span class="material-symbols-outlined text-base" data-icon="smart_toy">smart_toy</span>
-<span class="flex-1">بوت تيليجرام</span>
+<button aria-controls="settings-panel-telegram" aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-start text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-tab-btn="telegram" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="smart_toy">smart_toy</span>
+<span class="flex-1" data-i18n="tg_title">بوت تيليجرام</span>
 </button>
-<button aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-right text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-i18n="set_tab_update" data-tab-btn="update" role="tab" type="button">التحديث والصيانة<span class="material-symbols-outlined text-base" data-icon="build">build</span>
-<span class="flex-1">التحديث والصيانة</span>
+<button aria-controls="settings-panel-update" aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-start text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-tab-btn="update" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="build">build</span>
+<span class="flex-1" data-i18n="set_tab_update">التحديث والصيانة</span>
 </button>
-<button aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-right text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-i18n="btn_about" data-tab-btn="about" role="tab" type="button">حول البرنامج<span class="material-symbols-outlined text-base" data-icon="info">info</span>
-<span class="flex-1">حول البرنامج</span>
+<button aria-controls="settings-panel-about" aria-selected="false" class="settings-tab w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium text-start text-on-surface-variant hover:text-cream-text hover:bg-surface-container border border-transparent transition-all" data-tab-btn="about" role="tab" type="button"><span class="material-symbols-outlined text-base" data-icon="info">info</span>
+<span class="flex-1" data-i18n="btn_about">حول البرنامج</span>
 </button>
 </nav>
 <!-- ‏`hidden` **خاصية** على اللوحات الست (تقيسها settingsScreen/settingsTabs) —
      وبلا صنف `flex`: صنف العرض يتغلّب على `[hidden]` فتُعرض اللوحات كلها معاً. -->
 <!-- ⚙️ الأداء والمعالجة -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="performance">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="performance" id="settings-panel-performance" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="bolt">bolt</span>
@@ -351,7 +351,7 @@
 </div>
 <div class="flex items-center justify-between py-1 border-t border-border-muted/60 pt-3">
 <div class="flex flex-col gap-0.5 max-w-lg">
-<span class="text-xs font-bold text-cream-text" data-i18n="max_jobs_label">أقصى فصول متزامنة:</span>
+<label class="text-xs font-bold text-cream-text" data-i18n="max_jobs_label" for="max-jobs">أقصى فصول متزامنة:</label>
 <span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="max_jobs_hint">1 هو الافتراضيّ: فصلان معاً بلغا ذروة 7947 من 8192 م.ب (هامش 245 م.ب فقط) على بطاقة 8 جيجا · 2 أسرع لملفّين لكنه يُنفق هذا الهامش.</span>
 </div>
 <select class="bg-coal-surface border border-border-muted rounded-lg px-3 py-1.5 text-xs text-cream-text font-medium focus:outline-none focus:border-clay-accent cursor-pointer" id="max-jobs">
@@ -372,7 +372,7 @@
 </div>
 </div>
 <!-- 📁 المراقبة التلقائية -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="watch" hidden="">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="watch" hidden="" id="settings-panel-watch" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="folder_managed">folder_managed</span>
@@ -399,14 +399,14 @@
 </div>
 <div class="grid grid-cols-2 gap-3 pt-2 border-t border-border-muted/50">
 <div class="flex items-center justify-between">
-<span class="text-xs text-on-surface-variant" data-i18n="watch_mode_label">وضع المعالجة:</span>
+<label class="text-xs text-on-surface-variant" data-i18n="watch_mode_label" for="watch-mode">وضع المعالجة:</label>
 <select class="bg-surface-container-lowest border border-border-muted rounded-lg px-2.5 py-1 text-cream-text text-xs focus:outline-none focus:border-clay-accent" id="watch-mode">
 <option data-i18n="watch_mode_song" value="song">أغنية</option>
 <option data-i18n="watch_mode_clip" value="clip">مقطع عادي</option>
 </select>
 </div>
 <div class="flex items-center justify-between">
-<span class="text-xs text-on-surface-variant" data-i18n="watch_out_kind_label">نوع الإخراج:</span>
+<label class="text-xs text-on-surface-variant" data-i18n="watch_out_kind_label" for="watch-out-kind">نوع الإخراج:</label>
 <select class="bg-surface-container-lowest border border-border-muted rounded-lg px-2.5 py-1 text-cream-text text-xs focus:outline-none focus:border-clay-accent" id="watch-out-kind">
 <option data-i18n="watch_out_kind_auto" value="auto">تلقائي</option>
 <option data-i18n="watch_out_kind_video" value="video">فيديو</option>
@@ -424,18 +424,18 @@
 </div>
 <div class="grid grid-cols-2 gap-4 pt-3 border-t border-border-muted">
 <div class="flex items-center justify-between">
-<span class="text-xs text-cream-text" data-i18n="watch_size_label">حجم أقصى للمراقبة (MB):</span>
+<label class="text-xs text-cream-text" data-i18n="watch_size_label" for="watch-max-size">حجم أقصى للمراقبة (MB):</label>
 <input class="w-24 bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" id="watch-max-size" min="100" step="100" type="number" value="2048"/>
 </div>
 <div class="flex items-center justify-between">
-<span class="text-xs text-cream-text" data-i18n="watch_rescan_label">فاصل المسح الدوري (ثانية):</span>
+<label class="text-xs text-cream-text" data-i18n="watch_rescan_label" for="watch-rescan">فاصل المسح الدوري (ثانية):</label>
 <input class="w-20 bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" id="watch-rescan" min="10" step="10" type="number" value="60"/>
 </div>
 </div>
 </div>
 </div>
 <!-- 🔗 التكامل -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="bridge" hidden="">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="bridge" hidden="" id="settings-panel-bridge" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="extension">extension</span>
@@ -463,7 +463,7 @@
 </div>
 </div>
 <!-- 🤖 بوت تيليجرام -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="telegram" hidden="">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="telegram" hidden="" id="settings-panel-telegram" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="smart_toy">smart_toy</span>
@@ -483,7 +483,7 @@
 </div>
 <div class="flex items-start justify-between gap-4 py-1 border-t border-border-muted pt-3">
 <div class="flex flex-col gap-1 max-w-lg">
-<span class="text-xs font-bold text-cream-text" data-i18n="settings_group_mode">وضوح رسائل المجموعة:</span>
+<label class="text-xs font-bold text-cream-text" data-i18n="settings_group_mode" for="tg-group-mode">وضوح رسائل المجموعة:</label>
 <span class="text-[11px] text-on-surface-variant leading-relaxed" data-i18n="settings_group_mode_short">يتحكّم بما يراه البوت داخل المجموعات (الافتراضي: عند الإشارة إليه فقط).</span>
 <details class="mt-1">
 <summary class="text-[11px] text-clay-accent/90 hover:text-clay-accent cursor-pointer select-none" data-i18n="settings_details_more">عرض التفاصيل…</summary>
@@ -528,7 +528,7 @@
 </div>
 </div>
 <!-- 🖥️ التحديث والصيانة -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="update" hidden="">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="update" hidden="" id="settings-panel-update" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="desktop_windows">desktop_windows</span>
@@ -599,7 +599,7 @@
 </div>
 </div>
 <!-- ℹ️ حول البرنامج -->
-<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="about" hidden="">
+<div class="settings-tab-panel flex-col gap-5 p-6 max-w-4xl w-full overflow-y-auto" data-tab="about" hidden="" id="settings-panel-about" role="tabpanel">
 <div class="bg-coal-bg border border-border-muted rounded-xl p-5 flex flex-col gap-4">
 <h3 class="flex items-center gap-2 text-xs font-bold text-cream-text pb-3 border-b border-border-muted">
 <span class="material-symbols-outlined text-clay-accent text-lg" data-icon="info">info</span>
@@ -672,7 +672,10 @@
 <details class="border-t border-border-muted pt-3">
 <summary class="text-xs text-on-surface-variant cursor-pointer hover:text-cream-text" data-i18n="tg_advanced">إعدادات متقدمة: خادم Bot API محلي (حتى 2GB وبالجودة الأصلية)</summary>
 <div class="flex flex-col gap-2.5 mt-2.5 p-3 bg-surface-container-lowest rounded-xl border border-border-muted">
-<input autocomplete="off" class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1.5 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" dir="ltr" id="tg-local-url" placeholder="http://127.0.0.1:8081" spellcheck="false" type="text"/>
+<div class="flex items-center gap-2">
+<input autocomplete="off" class="flex-1 bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1.5 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" dir="ltr" id="tg-local-url" placeholder="http://127.0.0.1:8081" spellcheck="false" type="text"/>
+<button class="px-3 py-1.5 rounded-lg border border-border-muted text-cream-text hover:border-clay-accent hover:text-clay-accent transition-colors text-xs cursor-pointer" data-i18n="tg_local_save" id="tg-local-save" type="button">حفظ</button>
+</div>
 <input autocomplete="off" class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1.5 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" dir="ltr" id="tg-api-id" placeholder="api_id" spellcheck="false" type="text"/>
 <input autocomplete="off" class="bg-coal-surface border border-border-muted rounded-lg px-2.5 py-1.5 text-cream-text font-mono text-xs focus:outline-none focus:border-clay-accent" dir="ltr" id="tg-api-hash" placeholder="api_hash" spellcheck="false" type="password"/>
 <span class="text-[11px] text-on-surface-variant/70 leading-relaxed" data-i18n="tg_local_note">يُشغَّل الخادم من حسابك في my.telegram.org؛ اتركه فارغاً لاستخدام السحابة (حد 50MB إرسال / 20MB استلام).</span>
@@ -719,7 +722,7 @@
 </div>
 </div>
 <div class="hidden fixed bottom-12 left-1/2 -translate-x-1/2 z-[150] bg-surface-container border border-clay-accent/40 rounded-lg px-4 py-2 text-cream-text text-xs" id="toast"></div>
-<div class="hidden fixed bottom-12 right-6 z-[140] bg-coal-surface border border-border-muted rounded-xl p-3.5 flex flex-col gap-2 max-w-xs" id="bridge-card">
+<div class="hidden fixed bottom-12 end-6 z-[140] bg-coal-surface border border-border-muted rounded-xl p-3.5 flex flex-col gap-2 max-w-xs" id="bridge-card">
 <div class="flex justify-between items-center">
 <span class="text-xs font-bold text-clay-accent" data-i18n="bridge_card_title">🎵 اكتمل طلب المتصفح</span>
 <button class="text-on-surface-variant hover:text-cream-text cursor-pointer p-0.5" data-i18n-aria="dlg_close" id="bridge-card-close" type="button">✕</button>

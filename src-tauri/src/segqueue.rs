@@ -39,8 +39,8 @@ impl SegmentQueue {
     /// مدة تقديرية تغيّرت. آخر طلب يفوز (الدوران على التسلسل الأصلي).
     pub fn prioritize_from(&mut self, seg: usize) {
         let n = self.order.len();
-        if seg == 0 || seg > n || seg == 1 {
-            return; // بلا معنى: البداية هي الترتيب الافتراضي نفسه
+        if seg == 0 || seg > n {
+            return;
         }
         let mut out = Vec::with_capacity(n);
         out.extend(seg..=n);
@@ -107,6 +107,8 @@ mod tests {
         assert_eq!(q.order(), &[4, 5, 6, 1, 2, 3]);
         q.prioritize_from(2);
         assert_eq!(q.order(), &[2, 3, 4, 5, 6, 1]);
+        q.prioritize_from(1);
+        assert_eq!(q.order(), &[1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

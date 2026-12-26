@@ -163,7 +163,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::pipeline::{self, Mode, OutKind, PipelineOutput};
+use crate::pipeline::{self, PipelineOutput};
 use crate::proc::{self, CancelToken, JobCtx};
 
 // ───────────────────────────── الاسم والسقف ─────────────────────────────
@@ -763,11 +763,14 @@ type SlotGuard = WinSem;
 #[cfg(not(windows))]
 type SlotGuard = LocalSem;
 
-/// فشل الاكتساب: `(هل يصحّ السقوط إلى نطاق الجلسة؟, الرسالة العربية)`.
-///
-/// زوج لا `enum`: الفروع لا تُنشأ كلها على كل منصّة، و`enum` بفرع لا يُنشأ
-/// يُنتج تحذير `dead_code` — ولا نُضيف `#[allow(dead_code)]` (ممنوع في العقد).
-type AcquireFailure = (bool, String);
+/// فشل الاكتساب مع تصنيف صريح: هل يصحّ السقوط إلى نطاق الجلسة، وهل السبب
+/// مهلة (`is_timeout`) أم خطأ حقيقي كالتراكب أو فشل Win32 (`F-P2-13`).
+#[derive(Debug)]
+struct AcquireFailure {
+    retry_local: bool,
+    is_timeout: bool,
+    message: String,
+}
 
 /// **سجلّ ما يحمله هذا الخيط** من أسماء الرموز — عدّ مرجعي لكل اسم.
 ///
@@ -815,8 +818,8 @@ fn holds_token(name: &str) -> bool {
     held_counts().with(|h| h.borrow().get(name).copied().unwrap_or(0) > 0)
 }
 
-/// كم مرّة يحمل **هذا الخيط** الرمز بهذا الاسم؟ (عدّان = رمزا الزوج معاً.)
-#[cfg(windows)]
+/// كم مرّة يحمل **هذا الخيط** الرمز بهذا الاسم؟ (للاختبارات على ويندوز.)
+#[cfg(all(windows, test))]
 fn held_count(name: &str) -> usize {
     held_counts().with(|h| h.borrow().get(name).copied().unwrap_or(0))
 }
@@ -916,10 +919,11 @@ mod kernel {
         }
         if handle.is_null() {
             let code = unsafe { GetLastError() };
-            return Err((
-                true,
-                format!("تعذر إنشاء/فتح mutex الفصل «{name}» (رمز Win32 {code})"),
-            ));
+            return Err(AcquireFailure {
+                retry_local: true,
+                is_timeout: false,
+                message: format!("تعذر إنشاء/فتح mutex الفصل «{name}» (رمز Win32 {code})"),
+            });
         }
         if created {
             // `GetLastError` فوراً بعد `CreateMutexW` (لا نداء Win32 بينهما).
@@ -949,21 +953,17 @@ mod kernel {
             token_handle(&token_name(base, 0))?,
             token_handle(&token_name(base, 1))?,
         ];
-        // **رفض الاكتساب التراكبي على الخيط نفسه** قبل أي نداء نواة: لو طلب
-        // الخيط اسماً يحمله لمنحه ويندوز ملكيّة تراكبية فوراً (بلا حجب) —
-        // فتحرير واحد لا يكفي، ويعبر منتظر آخر بينما الحاصر يعمل. والفرعان
-        // كلاهما مرفوض: (١) رمز يملكه هذا الخيط من الزوج (طلب سقف 2)،
-        // (٢) الزوج كامل بيده (طلب حصرية ثانية).
-        let blocked = if tokens >= TOKENS {
-            let (a, b) = (token_name(base, 0), token_name(base, 1));
-            (super::holds_token(&a) && super::holds_token(&b))
-                || super::held_count(&a) >= 2
-                || super::held_count(&b) >= 2
-        } else {
-            super::holds_token(&token_name(base, 0)) || super::holds_token(&token_name(base, 1))
-        };
+        // **رفض الاكتساب التراكبي على الخيط نفسه** قبل أي نداء نواة (`F-P2-13`):
+        // أي رمز يحمله هذا الخيط من الزوج يمنع طلباً جديداً على نفس الاسم الأساس
+        // (سواء كان الطلب 1 أو 2) لأن ملكيّة mutex في ويندوز تراكبية بالخيط.
+        let blocked =
+            super::holds_token(&token_name(base, 0)) || super::holds_token(&token_name(base, 1));
         if blocked {
-            return Err((false, reentry_message(base)));
+            return Err(AcquireFailure {
+                retry_local: false,
+                is_timeout: false,
+                message: reentry_message(base),
+            });
         }
         // الرمزان معاً = حصرية (سقف 1). وحسّاس التصريف يضمن ألّا يكون الطلب
         // إلا 1 أو الرمزين، فلا حاجة إلى «k من n» غير قابل للتنفيذ.
@@ -986,9 +986,17 @@ mod kernel {
         } else if rc == WAIT_TIMEOUT {
             // **لا شيء أُخذ**: `TRUE` لا يجزّئ الاكتساب، و`FALSE` لا يكتسب عند
             // المهلة ⇒ الزوج كما كان، ومهمّة تالية تجد ما كانت تجده.
-            return Err((false, timeout_message(timeout)));
+            return Err(AcquireFailure {
+                retry_local: false,
+                is_timeout: true,
+                message: timeout_message(timeout),
+            });
         } else {
-            return Err((false, format!("فشل انتظار فتحة الفصل (رمز Win32 {rc})")));
+            return Err(AcquireFailure {
+                retry_local: false,
+                is_timeout: false,
+                message: format!("فشل انتظار فتحة الفصل (رمز Win32 {rc})"),
+            });
         };
         let held_now = took.expect("كل كود نجاح صار رمزاً مأخوذاً");
         for (i, taken) in held_now.iter().enumerate() {
@@ -1152,7 +1160,11 @@ mod local {
             }
             let now = Instant::now();
             if now >= deadline {
-                return Err((false, timeout_message(timeout)));
+                return Err(AcquireFailure {
+                    retry_local: false,
+                    is_timeout: true,
+                    message: timeout_message(timeout),
+                });
             }
             // الاستيقاظ الكاذب والمهلة يُعاد فحصهما في رأس الحلقة، فلا مسار
             // يُعلن فشلاً ورمزٌ حرّ.
@@ -1225,30 +1237,39 @@ fn session_local(name: &str) -> Option<String> {
 ///
 /// **ولا يُنادى `platform_acquire` من موضع آخر**: لو أُضيف مسار يكتسب مباشرةً
 /// لَما حُسب إشغاله — ولذلك العدّ في هذه الدالّة **وحدها** (نقطة الاختناق).
-fn acquire_named(name: &str, limit: u32, timeout: Duration) -> Result<SlotLease, String> {
+fn acquire_named_detailed(
+    name: &str,
+    limit: u32,
+    timeout: Duration,
+) -> Result<SlotLease, AcquireFailure> {
     let tokens = tokens_required(limit);
     match platform_acquire(name, tokens, timeout) {
         Ok(guard) => Ok(SlotLease::take_lease(name, guard)),
-        Err((retry_local, why)) => {
-            if !retry_local {
-                return Err(why);
+        Err(err) => {
+            if !err.retry_local {
+                return Err(err);
             }
             match session_local(name) {
                 Some(local) => {
                     tracing::warn!(
                         target: "slots",
-                        "{why} — السقوط إلى نطاق الجلسة «{local}»"
+                        "{} — السقوط إلى نطاق الجلسة «{local}»",
+                        err.message
                     );
                     // **الاسم المطلوب هو المحسوب** لا اسم النطاق المحلي: القياس
                     // على الفتحة التي طلبها المنتج (وانظر حدّ العدّاد).
                     platform_acquire(&local, tokens, timeout)
                         .map(|g| SlotLease::take_lease(name, g))
-                        .map_err(|(_, e)| e)
                 }
-                None => Err(why),
+                None => Err(err),
             }
         }
     }
+}
+
+#[cfg(test)]
+fn acquire_named(name: &str, limit: u32, timeout: Duration) -> Result<SlotLease, String> {
+    acquire_named_detailed(name, limit, timeout).map_err(|e| e.message)
 }
 
 #[cfg(windows)]
@@ -1286,38 +1307,69 @@ struct Acquired {
     waited_for: Duration,
 }
 
-/// محاولة **فورية** أولاً (`Duration::ZERO`)، ثم المهلة الكاملة عند الفشل.
-///
-/// والمحاولة الفورية مدعومة على المنصّتين: ويندوز `WaitForMultipleObjects`
-/// بمهلة 0 (استطلاع لا انتظار)، وغير ويندوز `deadline = now` في `local`.
-/// فمهلة الصفر تعني «لا تنتظر» لا «انتهت المهلة خطأً».
+/// نافذة الانتظار الواحدة عند انتظار فتحة محجوزة (`F-P1-13b`): تُفحص حالة
+/// الإلغاء بين كل نافذتين فيستجيب إلغاء المهمّة المنتظرة خلال `< 1s`.
+const WAIT_SLICE: Duration = Duration::from_millis(250);
+
+/// محاولة **فورية** أولاً (`Duration::ZERO`)، ثم انتظار مُقطَّع إلى نوافذ
+/// `250ms` تفحص `cancel` عند المهلة وحدها (`F-P1-13b`, `F-P2-13`).
+fn acquire_now_or_wait_cancellable(
+    slot_name: &str,
+    limit: u32,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+    on_wait: impl FnOnce(),
+) -> Result<Acquired, String> {
+    let cancelled = || cancel.is_some_and(|c| c.is_cancelled() || c.generation() != 0);
+    if cancelled() {
+        return Err(crate::pipeline::CANCELLED_BY_USER.to_string());
+    }
+    match acquire_named_detailed(slot_name, limit, Duration::ZERO) {
+        Ok(guard) => Ok(Acquired {
+            _guard: guard,
+            waited: false,
+            waited_for: Duration::ZERO,
+        }),
+        Err(err) if !err.is_timeout => Err(err.message),
+        Err(_) => {
+            // **الإعلان قبل الحجب لا بعده**: المستخدم يجب أن يعرف أن المهمّة
+            // تنتظر **وهي تنتظر** (قاس المدقّق ٣٤٢ ثانية صمت تامّ)، وزمن
+            // الانتظار المقيس يُسجَّل بعد الاكتساب.
+            on_wait();
+            let started = std::time::Instant::now();
+            loop {
+                if cancelled() {
+                    return Err(crate::pipeline::CANCELLED_BY_USER.to_string());
+                }
+                let elapsed = started.elapsed();
+                if elapsed >= timeout {
+                    return Err(timeout_message(timeout));
+                }
+                let slice = (timeout - elapsed).min(WAIT_SLICE);
+                match acquire_named_detailed(slot_name, limit, slice) {
+                    Ok(guard) => {
+                        return Ok(Acquired {
+                            _guard: guard,
+                            waited: true,
+                            waited_for: started.elapsed(),
+                        });
+                    }
+                    Err(err) if err.is_timeout => continue,
+                    Err(err) => return Err(err.message),
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn acquire_now_or_wait(
     slot_name: &str,
     limit: u32,
     timeout: Duration,
     on_wait: impl FnOnce(),
 ) -> Result<Acquired, String> {
-    match acquire_named(slot_name, limit, Duration::ZERO) {
-        Ok(guard) => Ok(Acquired {
-            _guard: guard,
-            waited: false,
-            waited_for: Duration::ZERO,
-        }),
-        Err(_) => {
-            // **الإعلان قبل الحجب لا بعده**: المستخدم يجب أن يعرف أن المهمّة
-            // تنتظر **وهي تنتظر** (قاس المدقّق ٣٤٢ ثانية صمت تامّ)، وزمن
-            // الانتظار المقيس يُسجَّل بعد الاكتساب. ولذلك `on_wait` نداءٌ صريح
-            // يُستدعى هنا، فيُختبر بإغلاق يسجّل **لحظته** لا بالتقاط السجلّ.
-            on_wait();
-            let started = std::time::Instant::now();
-            let guard = acquire_named(slot_name, limit, timeout)?;
-            Ok(Acquired {
-                _guard: guard,
-                waited: true,
-                waited_for: started.elapsed(),
-            })
-        }
-    }
+    acquire_now_or_wait_cancellable(slot_name, limit, timeout, None, on_wait)
 }
 
 /// **النواة الوحيدة**: سِجلّ المهمّة + فتحة الفصل + الجسم، في نقطة واحدة
@@ -1379,7 +1431,7 @@ fn run_body_in<T>(
     // صامتاً في السجلّ: قاس المدقّق ٣٤٢ ثانية بلا أثر)، ثم يُسجَّل **زمنه
     // المقيس** بعد الاكتساب — لا تخميناً. (سطران لا سطر: «بانتظار» أثناء
     // الانتظار، و«انتظرت ٥١.٠ ث» بعده — وكلاهما صادق في لحظته.)
-    let got = acquire_now_or_wait(slot_name, limit, DEFAULT_WAIT, || {
+    let got = acquire_now_or_wait_cancellable(slot_name, limit, DEFAULT_WAIT, Some(&token), || {
         // **والسطر يقول الآن ما الذي يشغل الفتحة** (‏`held_slots_of` ·
         // `held_slots`): كان الانتظار يُعلَن بلا سبب ظاهر — «بانتظار…» ثم صمت
         // (قاس المدقّق ٣٤٢ ثانية)، ومن يسأل «ما الذي يحجز؟» لا يجد في السجلّ
@@ -1425,45 +1477,25 @@ fn run_body_in<T>(
     body(&token)
 }
 
+pub use crate::pipeline::{SeparateHooks, SeparateOptions};
+
 /// **الموضع الواحد** الذي يذكر `pipeline::process_file` في هذا الملف — يُبنى
 /// مرّة ويُمرَّر إلى التسجيلين (اللحظي والمبكر)، فلا يتفرّع مدخل الفصل.
 fn separation_body<'a>(
     input: &'a Path,
     out_dir: &'a Path,
-    mode: Mode,
-    kind: OutKind,
-    keep_instrumental: bool,
-    keep_vocals: bool,
-    use_cuda: bool,
-    progress: &'a dyn Fn(f32) -> bool,
-    stage: &'a dyn Fn(&str, f32),
-    sink: Option<&'a dyn crate::separator::SegmentSink>,
-    priority: Option<&'a dyn Fn() -> usize>,
+    opts: SeparateOptions,
+    hooks: SeparateHooks<'a>,
 ) -> impl FnOnce(&CancelToken) -> Result<PipelineOutput, String> + 'a {
     move |token| {
-        pipeline::process_file(
-            input,
-            out_dir,
-            mode,
-            kind,
-            keep_instrumental,
-            keep_vocals,
-            use_cuda,
-            token,
-            progress,
-            stage,
-            sink,
-            priority,
-        )
-        .map_err(|e| e.to_string())
+        pipeline::process_file(input, out_dir, opts, token, hooks).map_err(|e| e.to_string())
     }
 }
 
 /// فصل ملف عبر `pipeline::process_file` تحت فتحة جهاز — **المدخل الواحد**.
 ///
 /// `label` هو وسم المصدر (`"gui"` · `"cli"` · `"bridge"` · `"watch"` ·
-/// `"telegram"`) ويظهر في سِجلّ المهامّ. والوسائط بعدها بنفس ترتيب
-/// `pipeline::process_file` حرفياً، فلا يتغيّر شيء في `progress`/`stage`.
+/// `"telegram"`) ويظهر في سِجلّ المهامّ.
 ///
 /// **م٢**: يُسجَّل مسار الإدخال مع المهمّة (`active_jobs()[i].path`)، ويُبنى
 /// **رمز إلغاء لكل مهمّة** يُمرَّر إلى `process_file` — فـ`cancel_job(id)`
@@ -1475,31 +1507,10 @@ pub fn run_separation(
     label: &str,
     input: &Path,
     out_dir: &Path,
-    mode: Mode,
-    kind: OutKind,
-    keep_instrumental: bool,
-    keep_vocals: bool,
-    use_cuda: bool,
-    progress: &dyn Fn(f32) -> bool,
-    stage: &dyn Fn(&str, f32),
-    sink: Option<&dyn crate::separator::SegmentSink>,
-    priority: Option<&dyn Fn() -> usize>,
+    opts: SeparateOptions,
+    hooks: SeparateHooks<'_>,
 ) -> Result<PipelineOutput, String> {
-    run_separation_as(
-        &slot_name(),
-        label,
-        input,
-        out_dir,
-        mode,
-        kind,
-        keep_instrumental,
-        keep_vocals,
-        use_cuda,
-        progress,
-        stage,
-        sink,
-        priority,
-    )
+    run_separation_as(&slot_name(), label, input, out_dir, opts, hooks)
 }
 
 /// فصل **داخل تسجيل مبكر قائم** (م٣): يأخذ فتحة الجهاز الآن (لا عند التسجيل)،
@@ -1512,33 +1523,14 @@ pub fn run_separation_registered(
     job: EarlyJob,
     input: &Path,
     out_dir: &Path,
-    mode: Mode,
-    kind: OutKind,
-    keep_instrumental: bool,
-    keep_vocals: bool,
-    use_cuda: bool,
-    progress: &dyn Fn(f32) -> bool,
-    stage: &dyn Fn(&str, f32),
-    sink: Option<&dyn crate::separator::SegmentSink>,
-    priority: Option<&dyn Fn() -> usize>,
+    opts: SeparateOptions,
+    hooks: SeparateHooks<'_>,
 ) -> Result<PipelineOutput, String> {
     run_body_in(
         job,
         &slot_name(),
         current_limit(),
-        separation_body(
-            input,
-            out_dir,
-            mode,
-            kind,
-            keep_instrumental,
-            keep_vocals,
-            use_cuda,
-            progress,
-            stage,
-            sink,
-            priority,
-        ),
+        separation_body(input, out_dir, opts, hooks),
     )
 }
 
@@ -1549,40 +1541,22 @@ fn run_separation_as(
     label: &str,
     input: &Path,
     out_dir: &Path,
-    mode: Mode,
-    kind: OutKind,
-    keep_instrumental: bool,
-    keep_vocals: bool,
-    use_cuda: bool,
-    progress: &dyn Fn(f32) -> bool,
-    stage: &dyn Fn(&str, f32),
-    sink: Option<&dyn crate::separator::SegmentSink>,
-    priority: Option<&dyn Fn() -> usize>,
+    opts: SeparateOptions,
+    hooks: SeparateHooks<'_>,
 ) -> Result<PipelineOutput, String> {
     run_registered_with(
         slot_name,
         label,
         Some(&input.to_string_lossy()),
         current_limit(),
-        separation_body(
-            input,
-            out_dir,
-            mode,
-            kind,
-            keep_instrumental,
-            keep_vocals,
-            use_cuda,
-            progress,
-            stage,
-            sink,
-            priority,
-        ),
+        separation_body(input, out_dir, opts, hooks),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::{Mode, OutKind};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::atomic::AtomicBool;
@@ -3802,17 +3776,21 @@ mod tests {
             "test",
             &missing,
             &dir,
-            Mode::Song,
-            OutKind::Audio {
-                fmt: pipeline::OutFormat::Mp3,
+            SeparateOptions {
+                mode: Mode::Song,
+                kind: OutKind::Audio {
+                    fmt: pipeline::OutFormat::Mp3,
+                },
+                keep_instrumental: false,
+                keep_vocals: true,
+                use_cuda: false,
             },
-            false,
-            true,
-            false,
-            &|_| true,
-            &|_, _| {},
-            None,
-            None,
+            SeparateHooks {
+                progress: &|_| true,
+                stage: &|_, _| {},
+                sink: None,
+                priority: None,
+            },
         );
         assert!(result.is_err(), "ملف غير موجود لا ينجح");
         let err = result.err().unwrap_or_default();
@@ -4136,8 +4114,8 @@ mod tests {
             let name = kernel::token_name(slot, i);
             let h = match kernel::token_handle(&name) {
                 Ok(h) => h,
-                Err((_, e)) => {
-                    append_line(log, &format!("HOLDING FAIL {e}\n"));
+                Err(e) => {
+                    append_line(log, &format!("HOLDING FAIL {}\n", e.message));
                     return;
                 }
             };
@@ -4479,6 +4457,74 @@ mod tests {
             started.elapsed() < Duration::from_secs(2),
             "بلا انتظار: الفتحة كانت حرّة فعلاً ({:?})",
             started.elapsed()
+        );
+    }
+
+    /// `F-P1-13b`: إلغاء مهمّة منتظرة على فتحة محجوزة يُنهي الانتظار خلال `< 1s`
+    /// بدل الانتظار الأعمى 30 دقيقة.
+    #[test]
+    fn f_p1_13b_waiting_for_held_slot_cancels_within_one_second() {
+        let _lock = registry_lock();
+        let name = unique_name("cancel-wait");
+        let holder = acquire_held_on_thread(&name, 1, Duration::from_secs(10));
+        holder.wait_for(HeldEvent::Acquired, "أخذ الحاجز الفتحة");
+
+        let (tx, rx) = std::sync::mpsc::channel::<u64>();
+        let slot_for_waiter = name.clone();
+        let waiter = std::thread::spawn(move || {
+            let early = register_early("gui", Some("waiting.mp4"));
+            let _ = tx.send(early.id());
+            run_body_in(early, &slot_for_waiter, 1, |_| Ok(()))
+        });
+
+        let waiter_id = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("معرّف المهمّة المنتظرة");
+        // انتظر دخول حلقة الانتظار ثم ألغِ.
+        std::thread::sleep(Duration::from_millis(80));
+        let cancel_at = std::time::Instant::now();
+        assert!(cancel_job(waiter_id), "إلغاء المهمّة المنتظرة يجب أن ينجح");
+        let res = waiter.join().expect("خيط المنتظر لم يذعر");
+        let elapsed = cancel_at.elapsed();
+        assert_eq!(
+            res.err().as_deref(),
+            Some(crate::pipeline::CANCELLED_BY_USER),
+            "يجب أن يعيد سبب الإلغاء"
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "يجب أن يخرج الانتظار خلال < 1s بعد الإلغاء، استغرق {elapsed:?}"
+        );
+    }
+
+    /// `F-P2-13`: خطأ غير المهلة (كالاكتساب التراكبي) لا يدخل حلقة الانتظار
+    /// ولا يستدعي `on_wait`، وامتلاك رمز واحد يمنع طلب الحصرية (2) على الخيط نفسه.
+    #[cfg(windows)]
+    #[test]
+    fn f_p2_13_non_timeout_reentry_error_skips_wait_and_blocks_upgrade() {
+        let _lock = registry_lock();
+        let name = unique_name("reentry-upgrade");
+        let _one = acquire_named(&name, MAX_LIMIT, Duration::from_secs(5)).expect("رمز أول");
+        let wait_called = Arc::new(AtomicBool::new(false));
+        let wc = wait_called.clone();
+        let started = std::time::Instant::now();
+        let err = acquire_now_or_wait_cancellable(&name, 1, Duration::from_secs(5), None, || {
+            wc.store(true, Ordering::SeqCst);
+        })
+        .err()
+        .expect("طلب الحصرية أثناء حمل رمز واحد على الخيط نفسه يجب أن يُرفض تراكبياً");
+        assert!(
+            !wait_called.load(Ordering::SeqCst),
+            "خطأ غير المهلة يجب ألّا يعلن انتظاراً"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "الرفض فوري بلا انتظار: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("تراكبي"),
+            "رسالة خطأ التراكب المتوقعة، وصل: {err}"
         );
     }
 }

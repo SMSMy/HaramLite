@@ -13,10 +13,11 @@ impl Compressor {
     /// thresholds/ratios in musical defaults; makeup restores perceived level.
     pub fn new(sr: u32, threshold_db: f32, ratio: f32) -> Self {
         let release = 180e-3f32;
+        let sr_safe = (sr as f32).max(1.0);
         Self {
             threshold: 10f32.powf(threshold_db / 20.0),
             ratio,
-            release_coef: (-1.0 / (release * sr as f32)).exp(),
+            release_coef: (-1.0 / (release * sr_safe)).exp(),
             env: 0.0,
             makeup: 1.0, // level handled downstream by LUFS normalization
         }
@@ -52,6 +53,11 @@ impl Compressor {
 pub struct Limiter {
     /// (sample_index, max(|l|,|r|)) — values non-increasing front→back.
     win: std::collections::VecDeque<(usize, f32)>,
+    /// True look-ahead audio delay line (`look_len` samples) so gain ramps
+    /// down smoothly before a transient exits the limiter.
+    delay_l: Vec<f32>,
+    delay_r: Vec<f32>,
+    ring_pos: usize,
     look_len: usize,
     ceiling: f32,
     gain_smooth: f32,
@@ -61,26 +67,39 @@ pub struct Limiter {
 
 impl Limiter {
     pub fn new(sr: u32, lookahead_ms: f32, ceiling_db: f32) -> Self {
-        let look_len = ((sr as f32 * lookahead_ms / 1000.0) as usize).max(8);
+        let sr_safe = (sr as f32).max(1.0);
+        let la = if lookahead_ms.is_finite() && lookahead_ms > 0.0 {
+            lookahead_ms
+        } else {
+            5.0
+        };
+        let look_len = ((sr_safe * la / 1000.0) as usize).max(8);
         Self {
             win: std::collections::VecDeque::with_capacity(look_len + 1),
+            delay_l: vec![0.0; look_len],
+            delay_r: vec![0.0; look_len],
+            ring_pos: 0,
             look_len,
             ceiling: 10f32.powf(ceiling_db / 20.0),
             gain_smooth: 1.0,
-            sr: sr as f32,
+            sr: sr_safe,
             pos: 0,
         }
     }
 
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32]) {
-        // release time constant ~60ms
+        // smooth attack spanning the look-ahead window (~4 time constants) + ~60ms release
+        let att = (-4.0 / self.look_len as f32).exp();
         let rel = (-1.0 / (0.06 * self.sr)).exp();
         let n = l.len().min(r.len());
         for i in 0..n {
             let idx = self.pos + i;
-            // Window = last (look_len + 1) samples [idx-look_len, idx] — continuous across chunks.
+            let in_l = l[i];
+            let in_r = r[i];
+            // Window = last (look_len + 1) samples [idx-look_len, idx] — covers
+            // the delayed sample about to exit plus the next `look_len` samples.
             // NaN never affects the max (f32::max ignores NaN), so skip it.
-            let m = l[i].abs().max(r[i].abs());
+            let m = in_l.abs().max(in_r.abs());
             if !m.is_nan() {
                 while let Some(&(_, v)) = self.win.back() {
                     if v <= m {
@@ -101,20 +120,36 @@ impl Limiter {
             }
             let peak = self.win.front().map_or(0.0, |&(_, v)| v);
 
+            let out_l = self.delay_l[self.ring_pos];
+            let out_r = self.delay_r[self.ring_pos];
+            self.delay_l[self.ring_pos] = in_l;
+            self.delay_r[self.ring_pos] = in_r;
+            self.ring_pos += 1;
+            if self.ring_pos == self.look_len {
+                self.ring_pos = 0;
+            }
+
             let need = if peak > self.ceiling {
                 self.ceiling / peak
             } else {
                 1.0
             };
-            // fast attack, slow release on smoothed gain
+            // smooth attack across look-ahead, slow release
             self.gain_smooth = if need < self.gain_smooth {
-                need
+                need + (self.gain_smooth - need) * att
             } else {
                 need + (self.gain_smooth - need) * rel
             };
+            // brickwall safety clamp guarantees ceiling is never exceeded
+            let out_peak = out_l.abs().max(out_r.abs());
+            let g = if out_peak.is_finite() && out_peak * self.gain_smooth > self.ceiling {
+                self.ceiling / out_peak
+            } else {
+                self.gain_smooth
+            };
 
-            l[i] *= self.gain_smooth;
-            r[i] *= self.gain_smooth;
+            l[i] = out_l * g;
+            r[i] = out_r * g;
         }
         self.pos += n;
     }
@@ -156,13 +191,15 @@ mod tests {
         assert!(peak <= 0.891 + 1e-3, "ceiling violated: {peak}");
     }
 
-    /// Bit-exact reference of the PRE-R-1 implementation (circular buffer
-    /// scan with modulo), used to prove the deque rewrite is output-identical.
+    /// Bit-exact reference (O(N × look_len) circular buffer scan) matching
+    /// the true look-ahead delay line + smooth attack + brickwall clamp, used
+    /// to prove the O(N) deque implementation is bit-for-bit identical.
     fn limiter_naive_ref(l: &mut [f32], r: &mut [f32], look_len: usize, ceiling: f32, sr: u32) {
         let mut delay_l = vec![0.0f32; look_len];
         let mut delay_r = vec![0.0f32; look_len];
         let mut pos = 0usize;
         let mut gain_smooth = 1.0f32;
+        let att = (-4.0 / look_len as f32).exp();
         let rel = (-1.0 / (0.06 * sr as f32)).exp();
         for i in 0..l.len() {
             let mut peak = 0.0f32;
@@ -171,20 +208,58 @@ mod tests {
                 peak = peak.max(delay_l[j].abs()).max(delay_r[j].abs());
             }
             peak = peak.max(l[i].abs()).max(r[i].abs());
+            let out_l = delay_l[pos];
+            let out_r = delay_r[pos];
+            delay_l[pos] = l[i];
+            delay_r[pos] = r[i];
+            pos = (pos + 1) % look_len;
+
             let need = if peak > ceiling { ceiling / peak } else { 1.0 };
             gain_smooth = if need < gain_smooth {
-                need
+                need + (gain_smooth - need) * att
             } else {
                 need + (gain_smooth - need) * rel
             };
-            let wl = l[i];
-            let wr = r[i];
-            delay_l[pos] = wl;
-            delay_r[pos] = wr;
-            l[i] = delay_l[pos] * gain_smooth;
-            r[i] = delay_r[pos] * gain_smooth;
-            pos = (pos + 1) % look_len;
+            let out_peak = out_l.abs().max(out_r.abs());
+            let g = if out_peak.is_finite() && out_peak * gain_smooth > ceiling {
+                ceiling / out_peak
+            } else {
+                gain_smooth
+            };
+            l[i] = out_l * g;
+            r[i] = out_r * g;
         }
+    }
+
+    #[test]
+    fn limiter_lookahead_pre_attenuates_before_transient() {
+        let sr = 44100u32;
+        let lookahead_ms = 5.0f32;
+        let look_len = ((sr as f32 * lookahead_ms / 1000.0) as usize).max(8);
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        let spike_at = 1000usize;
+        let mut l = vec![0.5f32; 2000];
+        let mut r = vec![0.5f32; 2000];
+        l[spike_at] = 2.0;
+        r[spike_at] = 2.0;
+
+        Limiter::new(sr, lookahead_ms, -1.0).process(&mut l, &mut r);
+
+        // Well before the spike enters look-ahead, the delayed 0.5 signal is untouched.
+        assert!((l[spike_at - 10] - 0.5).abs() < 1e-5);
+        // Once the spike enters the look-ahead window (`spike_at .. spike_at + look_len`),
+        // gain ramps down smoothly BEFORE the spike exits at `spike_at + look_len`.
+        assert!(
+            l[spike_at + look_len / 2] < 0.45,
+            "look-ahead must pre-attenuate before spike exits: {}",
+            l[spike_at + look_len / 2]
+        );
+        // The delayed spike exits at `spike_at + look_len` cleanly within ceiling.
+        assert!(
+            l[spike_at + look_len] <= ceiling + 1e-6,
+            "spike must not exceed ceiling: {}",
+            l[spike_at + look_len]
+        );
     }
 
     #[test]

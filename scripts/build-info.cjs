@@ -316,7 +316,14 @@ function main() {
       generated: true,
       file: path.relative(root, sbomPath).split(path.sep).join('/'),
       sha256: crypto.createHash('sha256').update(raw).digest('hex'),
-      components: { cargo: counts.cargo, node: counts.node, total: counts.total },
+      components: {
+        cargo: counts.cargo,
+        node: counts.node,
+        worker_node: counts.workerNode,
+        node_unique: counts.nodeUnique,
+        bundled_binaries: counts.bundledBinaries,
+        total: counts.total,
+      },
       cross_checks: {
         cargo_metadata_vs_cargo_lock: `${counts.cargo} == ${counts.cargoLockBlocks}`,
         components_in_file_vs_measured: `${v.components} == ${counts.total}`,
@@ -419,7 +426,7 @@ function main() {
       tauri_cli_version: 'node_modules/@tauri-apps/cli/package.json',
       app_version_ext: 'browser-extension/manifest.json',
       assets: 'SHA-256 على ملفات bundle/',
-      sbom: 'scripts/sbom.cjs — cargo metadata + pnpm-lock.yaml',
+      sbom: 'scripts/sbom.cjs — cargo metadata + pnpm-lock.yaml + worker/pnpm-lock.yaml + repair.rs COMPONENTS',
     },
   };
 

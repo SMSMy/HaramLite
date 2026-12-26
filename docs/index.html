@@ -137,80 +137,7 @@
     setVersion: function (raw) {
       this.version = String(raw || '').replace(/^v/i, '');
     },
-    switchLang(lang) { this.applyLang(lang); },
-    async fetchLatestRelease() {
-      try {
-        var data = null;
-        /* التخزين المؤقت محدود بعشر دقائق: بلا حدّ زمني يبقى تبويب مفتوح
-           يعرض إصداراً قديماً بعد نشر إصدار جديد (وهو ما حدث فعلاً). */
-        var TTL_MS = 10 * 60 * 1000;
-        try {
-          var cached = sessionStorage.getItem('hl.release');
-          if (cached) {
-            var parsed = JSON.parse(cached);
-            if (parsed && parsed.savedAt && (Date.now() - parsed.savedAt) < TTL_MS) data = parsed.data;
-          }
-        } catch (e) {}
-        if (!data) {
-          var res = await fetch('https://api.github.com/repos/SMSMy/HaramLite/releases/latest');
-          if (!res.ok) return;
-          data = await res.json();
-          try { sessionStorage.setItem('hl.release', JSON.stringify({ savedAt: Date.now(), data: data })); } catch (e) {}
-        }
-        if (!data || !data.tag_name) return;
-        var exeAsset = (data.assets || []).find(function (a) { return a.name.endsWith('-setup.exe'); });
-        var msiAsset = (data.assets || []).find(function (a) { return a.name.endsWith('.msi'); });
-        /* الرقم من النشرة نفسها: شارة الهيرو وأسماء الملفات ونصوص الأزرار كلها
-           تُبنى منه، فلا يبقى «0.3.0» مكتوباً في مكان يخالف النشرة. */
-        var tag = data.tag_name;
-        /* حماية مقيسة (2026-09-17): نشرة أخرى في المستودع — قناة أصول الإصلاح
-           `assets-v1` — صارت «Latest» نحو دقيقة، فعُرض وسمها إصداراً للتطبيق
-           لأن الصفحة كانت تثق بـ`latest` بلا تحقّق من صيغة الوسم. لا نثق بوسم
-           لا يشبه رقماً دلالياً، ونُبقي قيم الصفحة كما كُتبت. */
-        if (!/^v?\d+\.\d+\.\d+$/.test(String(tag))) return;
-        var raw = String(tag).replace(/^v/i, '');
-        /* لا نستعمل المتغيّر S هنا: فهو محلي داخل DOMContentLoaded وليس في نطاق
-           هذه الدالة — استعماله كان يرمي ReferenceError يبتلعه catch بصمت. */
-        this.setVersion(tag);
-        this.releases.tag = tag;
-        document.title = document.title.replace(/\d+\.\d+\.\d+/, raw);
-        document.querySelectorAll('.js-release-tag').forEach(function (el) { el.textContent = tag; });
-        document.querySelectorAll('.js-version-text').forEach(function (el) { el.textContent = raw; });
-        /* رابط ملف البصمات يُبنى من الوسم نفسه لا من `latest`: مسار
-           `latest/download/SHA256SUMS.txt` أعاد **404** (مقاساً بلا مصادقة) بعد أن
-           تغيّر «Latest» دقيقةً واحدة، بينما `download/<tag>/SHA256SUMS.txt` يعمل. */
-        var sumsUrl = 'https://github.com/SMSMy/HaramLite/releases/download/' + tag + '/SHA256SUMS.txt';
-        document.querySelectorAll('.js-sums-link').forEach(function (el) { el.href = sumsUrl; });
-        document.querySelectorAll('[data-i18n-alt-v]').forEach(function (el) {
-          var alt = el.getAttribute('data-i18n-alt-v');
-          if (alt) el.setAttribute('data-i18n-alt-v', alt.replace(/\{v\}/g, raw));
-        });
-        if (exeAsset) {
-          this.releases.exeUrl = exeAsset.browser_download_url;
-          var exeMB = (exeAsset.size / (1024 * 1024)).toFixed(1) + ' MB';
-          document.querySelectorAll('.js-exe-link').forEach(function (el) { el.href = exeAsset.browser_download_url; });
-          document.querySelectorAll('.js-exe-name').forEach(function (el) { el.textContent = exeAsset.name; });
-          document.querySelectorAll('.js-exe-size').forEach(function (el) { el.textContent = exeMB; });
-          /* البصمة من واجهة GitHub بصيغة sha256:<hex>. إن غابت (واجهة أقدم أو
-             أصل بلا بصمة) نُبقي القيمة المكتوبة في الصفحة — لا نُفرغها. */
-          var exeSha = String(exeAsset.digest || '').replace(/^sha256:/i, '');
-          if (exeSha) document.querySelectorAll('.js-exe-sha').forEach(function (el) { el.textContent = exeSha; });
-          document.querySelectorAll('.js-exe-text').forEach(function (el) {
-            el.textContent = (el.textContent || '').replace(/\d+(\.\d+)*/, raw);
-          });
-        }
-        if (msiAsset) {
-          this.releases.msiUrl = msiAsset.browser_download_url;
-          document.querySelectorAll('.js-msi-link').forEach(function (el) { el.href = msiAsset.browser_download_url; });
-          document.querySelectorAll('.js-msi-name').forEach(function (el) { el.textContent = msiAsset.name; });
-          document.querySelectorAll('.js-msi-size').forEach(function (el) { el.textContent = (msiAsset.size / (1024 * 1024)).toFixed(1) + ' MB'; });
-          var msiSha = String(msiAsset.digest || '').replace(/^sha256:/i, '');
-          if (msiSha) document.querySelectorAll('.js-msi-sha').forEach(function (el) { el.textContent = msiSha; });
-        }
-      } catch (e) {
-        console.warn('GitHub API offline, keeping the values written in the page');
-      }
-    }
+    switchLang(lang) { this.applyLang(lang); }
   };
   document.addEventListener('DOMContentLoaded', function () {
     /* الأجهزة اللمسية لا تعرف «المرور بالفأرة»: النقرة الأولى تقلب البطاقة ليرى
@@ -249,7 +176,7 @@
     var prefersAr = ((navigator.language || 'ar') + '').toLowerCase().startsWith('ar');
     S.applyLang(saved === 'en' || saved === 'ar' ? saved : (prefersAr ? 'ar' : 'en'));
     /* #lang-btn تتولّاه assets/lang.js لتفادي المستمعين المزدوجين (نقر مزدوج يردّ اللغة) */
-    S.fetchLatestRelease();
+    /* تحديث الإصدار وروابط التنزيل تتولّاه assets/release-sync.js */
   });
   </script>
 <!-- Ambient Glow Background Decorators (Constrained) -->
@@ -959,6 +886,7 @@
 </nav>
 </div>
 <div class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mt-stack-md pt-stack-md border-t border-border-muted text-center font-label-sm text-label-sm text-on-surface-variant" data-i18n-ar="صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية." data-i18n-en="Made with care for anyone who wants their content clean — and everything here is open source, free to use and build on.">صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية.</div>
-</footer><script src="assets/lang.js"></script>
+</footer><script src="assets/release-sync.js" defer></script>
+<script src="assets/lang.js" defer></script>
 </body></html>
 

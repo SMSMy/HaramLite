@@ -1,43 +1,23 @@
 #!/usr/bin/env node
-/* حارس أوامر الوثائق (م٠ · خطة 0.3.0 — البند الأخير)
+/* حارس أوامر الوثائق (م٠ · خطة 0.3.0 + تشديد F-P3-07)
  *
  * **العلّة المقيسة**: أوامر كُتبت من الذاكرة لا من package.json وصلت إلى وثائق
- * معتمدة (‏`pnpm test` بدل `pnpm test:web`، و`pnpm i18n` الذي لا وجود له — سجل
- * المراجعة 2 في `docs/PLAN-0.3.0.md`). صنف خطأ يتكرر لأن كاتِب الوثيقة يذكر
- * أمراً سمعه ولا شيء يتحقق منه.
+ * معتمدة (`pnpm test` بدل `pnpm test:web`، و`pnpm i18n` الذي لا وجود له).
+ * **والتشديد (F-P3-07)**: كان `pnpm run <x>` يُقبل كأمر مدمج بلا فحص `<x>`!
+ * الآن يُستخرج اسم السكربت التالي لـ`pnpm run <script>` (في الكتل المسوّرة
+ * والـspan السطري) ويُشترط وجوده في `package.json` scripts. كما يُستثنى ما سبقته
+ * راية مثل `--dir worker run ...` وهو أمر مساحة عمل مستقلة بـ`worker/package.json`.
  *
- * **ما يقيسه**: كل رمز بصيغة `pnpm <token>` داخل **span شرطتين خلفيتين في سطر
- * واحد** أو **سطر داخل كتلة شيفرة مسوَّرة** — في كل ملف `*.md` **متتبَّع**،
- * وزيادة عليه **محلياً** في `docs/PLAN-*.md` (غير متتبَّعة فلا يراها CI).
- * الرمز سليم إن كان مفتاح سكربت في `package.json` أو من قائمة أوامر pnpm
- * المدمجة أدناه. ويُشترط **صفر لا يمر**: إن لم يُستخرج أي رمز فذلك خلل في
- * المستخرج لا نجاح (قاعدة «صفر مدخل ليس نجاحاً»).
- *
- * **كيف يميّز «أمراً سقط سهواً» من «أمراً مذكوراً كمثال سلبي» — بلا قراءة نية:**
- * الحارس يقيس **رمز الأمر** لا الحكاية حوله، ولا يوجد للإعفاء علامة داخلية
- * ولا قائمة استثناءات بالاسم — لأن أي علامة من هذه سيُطبَّق عليها يوماً خطأ
- * حقيقي فتُعاد فتح الصنف الذي أُغلق. فالتمييز قرارُ الوثيقة يُبيّنه **بصياغة
- * رمزه**: المثال السلبي يُكتب **مكسور الرمز** — «السكربت المسمى `i18n`» أو
- * «‏`pnpm` بسكربت اسمه `test`» — فيبقى نقدُ الخطأ سليماً في النثر ولا يشكّل
- * دعوى وجود أمر. والنص العادي (غير المسوَّر) خارج النطاق عمداً: قِيس أن
- * الوثائق المتتبعة تحوي نثراً مثل «كاش pnpm 20MB» و«pnpm 10 · node 20» في
- * `docs/AUDIT.md:1213` و`:1444` — فحص النثر كان سيُسقط الحارس على وثيقة سليمة.
- *
- * **حدود معلنة**: يقيس `pnpm` وحده (لا cargo ولا node) — صنف العلّة المقيسة
- * هو أوامر pnpm السكربتية. و`pnpm exec`/`pnpm dlx`/`pnpm run` تُقبل رمزاً
- * أولًا بأي وسيط (حدّ معلن أدناه)، والرمز الذي لا يشبه اسم أمر (مثل `pnpm <x>`
- * — مُفسِد بيد في وثيقة الخطة) **نثر لا رمز** بالنحو أدناه.
- *
- * **محلي فقط عمداً**: سكربت `package.json` (`pnpm doc:commands`)، لا خطوة في
- * `ci.yml` ولا صف في جدول البوّابات — كي يبقى العدّ ستة عشر (قيَس المالك).
+ * الاستعمال:
+ *   node scripts/check-doc-commands.cjs [--selfcheck] [ملفات...]
  */
-const { execSync } = require('node:child_process');
+'use strict';
+
+const { execSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
-/** أوامر pnpm المدمجة التي لا تحيل إلى سكربت المشروع. **لا** تشمل مختصرات
- *  `run` (`test` · `start` · `stop` · `restart`) عمداً: `pnpm test` ينفّذ
- *  سكربت `test` إن وُجد — وهو بالضبط صنف الخطأ المقيس، فيُقاس كسكربت. */
 const BUILTINS = new Set([
   'install', 'i', 'add', 'update', 'up', 'remove', 'rm', 'uninstall', 'unlink',
   'link', 'import', 'dlx', 'exec', 'run', 'create', 'init', 'env', 'setup',
@@ -47,17 +27,14 @@ const BUILTINS = new Set([
   'recursive', 'publish', 'pack', 'info', 'view', 'test-interactive',
 ]);
 
-/** الرمز يجب أن **يشبه اسم أمر**: حرف/رقم أولاً، ثم أحرف وأرقام و `: @ . _ / -`.
- *  هذا يُسقط `pnpm <x>` (مُفسِد النثر) و`pnpm 20MB` لو وصل حرفياً لا يمرّ
- *  لأن `20MB` يبدأ برقم… فيُقبَل نحوياً ويُقاس كسكربت — والسطران المقيسان في
- *  AUDIT.md نثر خارج النطاق أصلاً. */
 const TOKEN = /^[a-z0-9][a-z0-9:@._/-]*$/i;
 
-function collectFiles() {
-  const tracked = execSync('git ls-files -- "*.md"', { encoding: 'utf8' })
+function collectFiles(cwd = process.cwd()) {
+  const tracked = execSync('git ls-files -- "*.md"', { cwd, encoding: 'utf8' })
     .split(/\r?\n/)
     .filter(Boolean);
   const local = execSync('git ls-files --others --ignored --exclude-standard -- "docs/PLAN-*.md"', {
+    cwd,
     encoding: 'utf8',
   })
     .split(/\r?\n/)
@@ -65,7 +42,24 @@ function collectFiles() {
   return [...new Set([...tracked, ...local])];
 }
 
-/** يعيد [{file, line, token}] لكل `pnpm <token>` داخل span أو كتلة مسوَّرة. */
+function extractLineCommands(file, line, lineNo, where) {
+  const out = [];
+  for (const m of line.matchAll(/\bpnpm\s+([A-Za-z0-9][A-Za-z0-9:@._/-]*)/g)) {
+    const before = line.slice(0, m.index);
+    const token = m[1];
+    out.push({ file, line: lineNo, token, where, kind: 'cmd' });
+    if (token === 'run') {
+      // `--dir` starts with '-', so `pnpm --dir worker run <script>` never matches above.
+      const rest = line.slice(m.index + m[0].length);
+      const scriptMatch = rest.match(/^\s+([A-Za-z0-9][A-Za-z0-9:@._/-]*)/);
+      if (scriptMatch && TOKEN.test(scriptMatch[1])) {
+        out.push({ file, line: lineNo, token: scriptMatch[1], where: where + ':run', kind: 'run' });
+      }
+    }
+  }
+  return out;
+}
+
 function extractCommands(file, text) {
   const out = [];
   const lines = text.split(/\r?\n/);
@@ -77,72 +71,113 @@ function extractCommands(file, text) {
       continue;
     }
     if (inFence) {
-      // كتلة مسوَّرة: كل ذكر `pnpm <token>` في السطر دعوى أمر. الالتقاط أول
-      // رمز شبيه بأمر يلي `pnpm`، والحكم عليه بالنحو والقوائم أدناه.
-      for (const m of line.matchAll(/pnpm\s+([A-Za-z0-9][A-Za-z0-9:@._/-]*)/g)) {
-        out.push({ file, line: i + 1, token: m[1], where: 'fence' });
-      }
+      out.push(...extractLineCommands(file, line, i + 1, 'fence'));
       continue;
     }
-    // span سطري واحد: `pnpm <token>`
     for (const span of line.matchAll(/`([^`\n]+)`/g)) {
-      const m = span[1].match(/^pnpm\s+(\S+?)[.,;:!?]?$/);
-      if (m) out.push({ file, line: i + 1, token: m[1], where: 'span' });
+      const inner = span[1].trim();
+      const m = inner.match(/^pnpm\s+(.+)$/);
+      if (m) {
+        out.push(...extractLineCommands(file, 'pnpm ' + m[1], i + 1, 'span'));
+      }
     }
   }
   return out;
 }
 
-const pkg = JSON.parse(fs.readFileSync(path.join('package.json'), 'utf8'));
+function runSelfcheck() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-doc-cmd-'));
+  try {
+    const pkgPath = path.join(tmp, 'package.json');
+    fs.writeFileSync(pkgPath, JSON.stringify({ name: 't', private: true, scripts: { 'test:web': 'vitest run' } }), 'utf8');
+    const cases = [];
+    const checkCase = (label, md, wantPass) => {
+      const f = path.join(tmp, 'doc.md');
+      fs.writeFileSync(f, md, 'utf8');
+      const r = spawnSync(process.execPath, [__filename, '--root', tmp, f], { encoding: 'utf8' });
+      const ok = wantPass ? r.status === 0 : r.status === 1;
+      cases.push({ label, ok, detail: `exit=${r.status} out=${((r.stdout || '') + (r.stderr || '')).trim().slice(0, 140)}` });
+    };
+    checkCase('ضابط: pnpm run test:web موجود في scripts', 'شغّل `pnpm run test:web`\n', true);
+    checkCase('مُفسَد: pnpm run سكربت-وهمي غير موجود في scripts', 'شغّل `pnpm run nonexistent_script`\n', false);
+    checkCase('مُفسَد: كتلة مسوّرة فيها pnpm run ghost', '```bash\npnpm run ghost\n```\n', false);
+    checkCase('ضابط: pnpm --dir worker run typecheck لا يُفحص كسكربت جذر', 'شغّل `pnpm test:web` و`pnpm --dir worker run typecheck`\n', true);
+    const bad = cases.filter((c) => !c.ok);
+    for (const c of cases) console.log(`  ${c.ok ? '✓' : '✗'} ${c.label}${c.ok ? '' : ' — ' + c.detail}`);
+    if (bad.length) {
+      console.error(`✗ فشل الفحص الذاتي (${bad.length}/${cases.length})`);
+      return 1;
+    }
+    console.log(`✓ فحص doc-commands الذاتي: ${cases.length}/${cases.length} حالة`);
+    return 0;
+  } finally {
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (e) {}
+  }
+}
+
+let rootArg = process.cwd();
+const files = [];
+let selfcheckMode = false;
+const argv = process.argv.slice(2);
+for (let i = 0; i < argv.length; i++) {
+  if (argv[i] === '--selfcheck') selfcheckMode = true;
+  else if (argv[i] === '--root') {
+    if (!argv[i + 1]) { console.error('--root needs path'); process.exit(2); }
+    rootArg = path.resolve(argv[++i]);
+  } else {
+    files.push(argv[i]);
+  }
+}
+
+if (selfcheckMode) process.exit(runSelfcheck());
+
+const pkgPath = path.join(rootArg, 'package.json');
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 const scripts = new Set(Object.keys(pkg.scripts || {}));
 
-/** مسارات مُمرَّرة يدوياً ⇒ فحصها وحدها (للتشغيل الموجَّه، مثل الأمر المعلَن
- *  في خطة 0.3.0 على ملف الخطة نفسه). بلا وسائط ⇒ الجرد الكامل المعلَن أعلاه. */
-const argvFiles = process.argv.slice(2);
-const files = argvFiles.length > 0 ? argvFiles.slice() : collectFiles();
-if (files.length === 0) {
-  console.error('check-doc-commands: صفر ملفات .md — «صفر مدخل ليس نجاحاً»');
+const allFiles = files.length > 0 ? files : collectFiles(rootArg);
+if (allFiles.length === 0) {
+  console.error('صفر ملفات .md لفحصها');
   process.exit(2);
 }
 
 let commands = [];
-for (const file of files) {
-  if (!fs.existsSync(file)) continue;
-  commands = commands.concat(extractCommands(file, fs.readFileSync(file, 'utf8')));
+for (const file of allFiles) {
+  const abs = path.resolve(rootArg, file);
+  if (!fs.existsSync(abs)) continue;
+  commands = commands.concat(extractCommands(file, fs.readFileSync(abs, 'utf8')));
 }
 if (commands.length === 0) {
-  console.error('check-doc-commands: لم يُستخرج أي رمز بصيغة pnpm-token — المستخرج مكسور، أو الملف المُمرَّر يدوياً لا يحمل أوامر pnpm أصلاً');
+  console.error('صفر أمر pnpm مستخرج');
   process.exit(2);
 }
 
-/** `pnpm run <x>` و`pnpm exec <bin>`: رمزها الأول أمر مدمج فيُقبل، **ووسيطها
- *  لا يُقاس — حدّ معلن** (الوسيط في وسط الـspan ولا يصلح استخراجه موثوقاً من
- *  كل الصيغ). والقياس: لا وثيقة متتبعة تستعمل `pnpm run <x>` اليوم. */
 const unknown = [];
 for (const c of commands) {
-  // نحو الرمز أولاً: ما لا يشبه اسم أمر (`pnpm <x>` — مُفسِد نثري) ليس دعوى
-  // أمر فيُتخطى لا يُفشل.
   if (!TOKEN.test(c.token)) continue;
+  if (c.kind === 'run') {
+    if (!scripts.has(c.token)) unknown.push(c);
+    continue;
+  }
   if (BUILTINS.has(c.token)) continue;
   if (scripts.has(c.token)) continue;
   unknown.push(c);
 }
 
 if (unknown.length > 0) {
-  console.error(`check-doc-commands: ${unknown.length} أمر pnpm بلا سكربت ولا أمر مدمج:`);
+  console.error(`check-doc-commands: ${unknown.length} أمر pnpm غير معرّف:`);
   const seen = new Set();
   for (const c of unknown) {
-    const key = `${c.file}:${c.line}:${c.token}`;
+    const key = `${c.file}:${c.line}:${c.kind}:${c.token}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    console.error(`  - ${c.file}:${c.line} (${c.where}) → pnpm ${c.token}`);
+    console.error(`  - ${c.file}:${c.line} (${c.where}) → pnpm ${c.kind === 'run' ? 'run ' : ''}${c.token}`);
   }
-  console.error('⇒ صحّح الرمز إلى سكربت موجود في package.json، أو اذكر الأمر كسرد لا كرمز: «السكربت المسمى `<x>`».');
   process.exit(1);
 }
 
 const unique = new Set(commands.map((c) => c.token));
 console.log(
-  'check-doc-commands: ' + commands.length + ' رمزاً بصيغة pnpm-token في ' + files.length +
-    ' ملف md (' + unique.size + ' فريداً) — كلها سكربتات أو أوامر pnpm مدمجة',
+  'check-doc-commands: ' + commands.length + ' رمز pnpm في ' + allFiles.length +
+    ' ملف md (' + unique.size + ' فريداً) — كلها سكربتات أو أوامر مدمجة صالحة'
 );

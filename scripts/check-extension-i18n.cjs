@@ -1271,8 +1271,8 @@ const TARGETS = [
     tableFrom: 'browser-extension/popup.js',
     declared: {
       bindings: {
-        text: 27, attr: 2,
-        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٧ نصّاً (٢٣ القائمة + ٣ بطاقة تحذير إصدار التطبيق outdated.* + رابط تنزيل التطبيق offline.download) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
+        text: 28, attr: 2,
+        why: 'كل نصّ واجهة في الصفحة مربوط بمفتاح: ٢٨ نصّاً (٢٣ القائمة + ٣ بطاقة تحذير إصدار التطبيق outdated.* + زرّ إرسال الصفحة الحالية done.sendAnother + رابط تنزيل التطبيق offline.download) وسمتان (`alt:header.iconAlt` و`aria-label:lang.title` لمجموعة المبدّل)',
       },
     },
   },

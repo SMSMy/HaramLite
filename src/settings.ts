@@ -15,8 +15,9 @@
  * main.ts — لا منطق جديد ولا تغيير سلوك.
  */
 import { invoke } from '@tauri-apps/api/core';
-import { currentLang, t } from './i18n';
+import { currentLang, errText, t } from './i18n';
 import { logOpenState } from './log';
+import { showToast } from './util';
 
 /* ── unified settings sync (Sprint D1) ──────────────────────────────── */
 export type RustSettings = Record<string, unknown>;
@@ -29,6 +30,21 @@ let tgTokenDirty = false;
 let tgApiHashDirty = false;
 let tgManaged = false;
 let tgManagedBotId = '';
+let hasTgToken = false;
+let hasTgApiHash = false;
+
+export function setHasTelegramSecrets(hasToken: boolean, hasApiHash: boolean): void {
+  hasTgToken = hasToken;
+  hasTgApiHash = hasApiHash;
+}
+
+export function hasStoredTelegramToken(): boolean {
+  return hasTgToken;
+}
+
+export function hasStoredTelegramApiHash(): boolean {
+  return hasTgApiHash;
+}
 
 /** أسرار تيليجرام: بقيت في الذاكرة هنا، ويكتبها main.ts عبر هذه المُعيِّنات. */
 export function setTelegramCredentials(token: string | null, apiHash: string | null): void {
@@ -41,15 +57,21 @@ export function setTelegramCredentials(token: string | null, apiHash: string | n
 export function setTelegramToken(token: string | null, dirty = false): void {
   tgToken = token;
   tgTokenDirty = dirty;
+  if (dirty) hasTgToken = Boolean((token ?? '').trim());
 }
 
 export function setTelegramApiHash(apiHash: string | null, dirty = false): void {
   tgApiHash = apiHash;
   tgApiHashDirty = dirty;
+  if (dirty) hasTgApiHash = Boolean((apiHash ?? '').trim());
 }
 
 export function isTelegramTokenDirty(): boolean {
   return tgTokenDirty;
+}
+
+export function isTelegramApiHashDirty(): boolean {
+  return tgApiHashDirty;
 }
 
 export function setTelegramManaged(managed: boolean, botId: string): void {
@@ -235,37 +257,63 @@ function tgLocalIsLoopback(url: string): boolean {
 export function pushSettings(): void {
   if (settingsSyncTimer) window.clearTimeout(settingsSyncTimer);
   settingsSyncTimer = window.setTimeout(() => {
-    const value = collectSettings();
-    const raw = String(value.telegram_local_url ?? '').trim();
-    if (raw && raw !== tgLocalConfirmed) {
-      const url = tgLocalNormalized(raw);
-      const key = tgLocalIsLoopback(url)
-        ? 'tg_local_confirm_loopback'
-        : 'tg_local_confirm_external';
-      let ok = false;
-      try {
-        ok = window.confirm(t(key, { url })) === true;
-      } catch {
-        ok = false; // حوار فاشل ⇒ حفظ محجوب
-      }
-      if (!ok) {
-        localStorage.setItem('hl.tg_local', tgLocalConfirmed);
-        window.dispatchEvent(new CustomEvent('hl:tg-local-restored'));
-        pushSettings();
-        return;
-      }
-      value.telegram_local_url_confirmed = true;
-      tgLocalConfirmed = raw;
-    }
-    const sentToken = value.telegram_token;
-    const sentApiHash = value.telegram_api_hash;
-    invoke('set_settings', { value })
-      .then(() => {
-        if (sentToken !== null && tgToken === sentToken) tgTokenDirty = false;
-        if (sentApiHash !== null && tgApiHash === sentApiHash) tgApiHashDirty = false;
-      })
-      .catch((e) => console.error('set_settings failed', e));
+    void pushSettingsNow();
   }, 300);
+}
+
+/** `F-P1-32`: إفراغ مؤقّت التزامن فوراً ودياً قبل تغيير اللغة وإعادة التحميل. */
+export function flushPendingSettings(): Promise<void> {
+  if (settingsSyncTimer) {
+    window.clearTimeout(settingsSyncTimer);
+    settingsSyncTimer = undefined;
+  }
+  return pushSettingsNow();
+}
+
+function pushSettingsNow(): Promise<void> {
+  const value = collectSettings();
+  const raw = String(value.telegram_local_url ?? '').trim();
+  const prevConfirmed = tgLocalConfirmed;
+  const needsConfirm = Boolean(raw && raw !== tgLocalConfirmed);
+  const localChanged = needsConfirm || (raw === '' && prevConfirmed !== '');
+  if (raw && raw !== tgLocalConfirmed) {
+    const url = tgLocalNormalized(raw);
+    const key = tgLocalIsLoopback(url)
+      ? 'tg_local_confirm_loopback'
+      : 'tg_local_confirm_external';
+    let ok = false;
+    try {
+      ok = window.confirm(t(key, { url })) === true;
+    } catch {
+      ok = false; // حوار فاشل ⇒ حفظ محجوب
+    }
+    if (!ok) {
+      localStorage.setItem('hl.tg_local', tgLocalConfirmed);
+      window.dispatchEvent(new CustomEvent('hl:tg-local-restored'));
+      pushSettings();
+      return Promise.resolve();
+    }
+    value.telegram_local_url_confirmed = true;
+  } else if (raw === '' && tgLocalConfirmed !== '') {
+    value.telegram_local_url_confirmed = true;
+  }
+  const sentToken = value.telegram_token;
+  const sentApiHash = value.telegram_api_hash;
+  return invoke('set_settings', { value })
+    .then(() => {
+      if (sentToken !== null && tgToken === sentToken) tgTokenDirty = false;
+      if (sentApiHash !== null && tgApiHash === sentApiHash) tgApiHashDirty = false;
+      if (needsConfirm) tgLocalConfirmed = raw;
+      else if (raw === '') tgLocalConfirmed = '';
+    })
+    .catch((e) => {
+      if (localChanged) {
+        localStorage.setItem('hl.tg_local', prevConfirmed);
+        window.dispatchEvent(new CustomEvent('hl:tg-local-restored'));
+      }
+      showToast(errText(e));
+      console.error('set_settings failed', e);
+    });
 }
 
 /** One-time seed: Rust settings → localStorage (fresh installs / migration). */
@@ -278,6 +326,10 @@ export async function seedSettings(): Promise<void> {
     if (typeof s.bridge_auto_asked === 'boolean') bridgeAutoAsked = s.bridge_auto_asked;
     if (typeof s.telegram_managed === 'boolean') tgManaged = s.telegram_managed;
     if (typeof s.telegram_managed_bot_id === 'string') tgManagedBotId = s.telegram_managed_bot_id;
+    if (typeof s.has_telegram_token === 'boolean') hasTgToken = s.has_telegram_token;
+    else if (typeof s.telegram_token === 'string') hasTgToken = s.telegram_token.trim().length > 0;
+    if (typeof s.has_telegram_api_hash === 'boolean') hasTgApiHash = s.has_telegram_api_hash;
+    else if (typeof s.telegram_api_hash === 'string') hasTgApiHash = s.telegram_api_hash.trim().length > 0;
     // ج2: بذرة مرآة آخر قيمة مؤكَّدة من حقيقة الخلف — نمط `autostartAsked`:
     // ما في settings.json ما كان ليُحفَظ إلا عبر البوابة، فهي «آخر قيمة
     // مؤكَّدة» وكل حفظٍ عَرَضيٍّ بعدها يمرّ بلا حوارٍ زائد (البوابة الرستية

@@ -434,7 +434,10 @@
   function readPrefs(keys, cb) {
     try {
       if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) { cb({}); return; }
-      chrome.storage.local.get(keys, (got) => cb(got || {}));
+      chrome.storage.local.get(keys, (got) => {
+        if (chrome.runtime && chrome.runtime.lastError) { cb({}); return; }
+        cb(got || {});
+      });
     } catch (e) {
       cb({});
     }
@@ -933,7 +936,8 @@
 
   /* ── request + poll (buttons only, no panels) ──────────────────── */
   let pollTimer = null;
-  function stopPoll() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+  let pollSeq = 0;
+  function stopPoll() { pollSeq += 1; if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
 
   /* **مدخلان للمعالجة بعقدين مختلفين** (قرار المالك 2026-09-23، بعد إفصاح
    * «لا كنس للنواتج · وناتج لكل ضغطة يتراكم»):
@@ -1041,12 +1045,16 @@
   }
 
   function poll() {
+    stopPoll();
+    const myPoll = ++pollSeq;
     let sawRunning = false; // never show an OLD job's terminal state
     let autoWatchChunkTried = false;
     let fails = 0;
     pollTimer = setInterval(async () => {
+      if (myPoll !== pollSeq) return;
       try {
         const r = await native({ type: 'status' });
+        if (myPoll !== pollSeq) return;
         fails = 0; // healthy again
         if (r && r.bridge_enabled === false) {
           stopPoll();
@@ -1076,6 +1084,12 @@
             })();
           }
         } else if (st.last && ((sawRunning && !st.last.url) || sameVideo(activeUrl, st.last.url))) {
+          // F-P1-16: duplicate_link is a non-fatal warning; do not terminate an
+          // active watch poll or clear BUSY state because of a duplicate click.
+          if (st.last.code === 'duplicate_link') {
+            toast('✗ ' + errText(st.last, t('poll.failed')), 4000);
+            return;
+          }
           // Fast jobs can finish between 1.5s polls unseen — the recorded
           // request URL (not the title-derived filename) proves ownership.
           stopPoll();
@@ -1106,6 +1120,7 @@
           }
         }
       } catch {
+        if (myPoll !== pollSeq) return;
         // Give up after 8 consecutive failures instead of polling forever
         // against a dead bridge.
         fails += 1;
@@ -1145,6 +1160,16 @@
       acc += Math.min(t, b) - a;
     }
     return acc;
+  }
+
+  // Full-timeline seconds → target audio.currentTime for any watch route:
+  //   • ClipChunkDeck (`inc.mapTime`): delegates to chunk-local mapping.
+  //   • First-run units (`inc.seekServe` without `mapTime`): full-timeline unit anchors.
+  //   • Finished full/MSE audio (`inc == null` or `mode: 'mse'`): maps through `kept`.
+  function resolveAudioPos(tFull, kept, inc) {
+    if (inc && typeof inc.mapTime === 'function') return inc.mapTime(tFull);
+    if (inc && inc.seekServe) return tFull;
+    return mapFullToCut(tFull, kept);
   }
 
   // True while the position sits inside a muted gap (kept-ranges known).
@@ -1339,7 +1364,6 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    * الميزة ساكنة حتى يُشحن مُنتِج المقاطع (المرحلة ٤ — راجع التدقيق). */
   const PAGE_SLICE_LEN = 262144;       // نفس سقف الجسر (PAGE_SLICE_MAX)
   const FETCH_LIMITS = { polls: 150, ms: 2000 }; // 150 × 2s ⇒ خمس دقائق صمت
-  const SEGMENT_SECS = 300;            // قرار المالك: مقاطع خمس دقائق
   const OVERLAY_AHEAD_SECS = 2;        // هامش «لم يصل هنا بعد» قبل الحدّ المخدوم
   const OVERLAY_KEEP_BEHIND_SECS = 30; // هامش حذف الأمام عند امتلاء مخزن MSE
   // بلاغ المالك 2026-11-24 (عطل «appendBuffer: SourceBuffer is full» على >5 د):
@@ -1416,8 +1440,22 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const cut = (playSecs || 0) - keepBehind;
     return (cut > 0 && cut < (endSecs || 0)) ? cut : 0;
   }
-  function bufferedEndSecs(sb) {
-    try { return sb && sb.buffered.length ? sb.buffered.end(sb.buffered.length - 1) : 0; } catch { return 0; }
+  /** نقي (مُصدَّر): هل نطاق المخزن يغطي الموضع؟ يستخرج نطاقاً مربعاً للتخزين. */
+  function bufferedEndSecs(sb, frontSecs) {
+    try {
+      const b = sb && sb.buffered;
+      if (!b || !b.length) return 0;
+      const at = typeof frontSecs === 'function' ? frontSecs() : frontSecs;
+      if (typeof at === 'number' && isFinite(at)) {
+        for (let i = 0; i < b.length; i++) {
+          if (at >= b.start(i) - 0.5 && at <= b.end(i) + 0.5) return b.end(i);
+        }
+        for (let i = 0; i < b.length; i++) {
+          if (b.start(i) > at) return b.end(i);
+        }
+      }
+      return b.end(b.length - 1);
+    } catch { return 0; }
   }
   /** طلب المالك 2026-11-24 (>15 د) — نقية: هل تقدّمت المهمّة الجارية بما
    * يكفي لإعادة عدّاد الصمت؟ تقدّم حقيقي = رقمٌ يرتفع على مهمّة الصفحة نفسها —
@@ -1428,8 +1466,10 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
   /** **بوابة الاستهلاك**: تنتظر حتى يتقدّم التشغيل فيتاح مكان أمامي — تحل
    * محل «الإلحاق بلا حدّ» الذي ملأ المخزن الواحد (بلاغ المالك 2026-11-24). */
-  async function waitForAheadRoom(sb, frontSecs) {
-    while (sb && aheadRoomNeeded(bufferedEndSecs(sb), frontSecs(), AHEAD_MAX_SECS)) {
+  async function waitForAheadRoom(sb, frontSecs, isAborted, ms) {
+    while (sb && aheadRoomNeeded(bufferedEndSecs(sb, frontSecs), frontSecs(), AHEAD_MAX_SECS)) {
+      if (isAborted && isAborted()) break;
+      if (ms && ms.readyState && ms.readyState !== 'open') break;
       await sleepMs(FETCH_LIMITS.ms);
     }
   }
@@ -1454,6 +1494,22 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           try { onEvict(cutTo); } catch { /* ignore */ }
         }
       }
+      // F-P1-39: evict far-future ranges on QuotaExceededError so stale future
+      // buffers do not keep the SourceBuffer full.
+      try {
+        const b = sb.buffered;
+        const front = typeof frontSecs === 'function' ? frontSecs() : 0;
+        if (b && typeof b.start === 'function') {
+          for (let i = b.length - 1; i >= 0; i--) {
+            const a = b.start(i);
+            const z = b.end(i);
+            if (a > front + AHEAD_MAX_SECS) {
+              try { sb.remove(a, z); } catch { /* gone */ }
+              if (sb.updating) await onceEvent(sb, 'updateend');
+            }
+          }
+        }
+      } catch { /* ignore */ }
       sb.appendBuffer(bytes);
     }
     await onceEvent(sb, 'updateend');
@@ -1469,6 +1525,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const url = URL.createObjectURL(ms);
     const sourceOpen = onceEvent(ms, 'sourceopen');
     let aborted = false;
+    let done = !!first.done;
     const abort = () => { aborted = true; };
     const pump = (async () => {
       await sourceOpen;
@@ -1477,7 +1534,6 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       try { ms.duration = Math.max(estimateSecs() || 0, 0.1); } catch { /* gone */ }
       let offset = first.offset + first.data.length / 2;
       let total = first.total || 0;
-      let done = !!first.done;
       await appendWithQuotaGuard(sb, hexToBytes(first.data), frontSecs);
       if (aborted) return;
       if (onProg) onProg(total > 0 ? Math.min(offset / total, 1) : 0);
@@ -1505,7 +1561,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           continue;
         }
         quiet = 0;
-        await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+        await waitForAheadRoom(sb, frontSecs, () => aborted, ms); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
         if (aborted) return;
         await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs);
         offset = f.offset + f.data.length / 2;
@@ -1516,7 +1572,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         try { ms.endOfStream(); } catch { /* gone */ }
       }
     })();
-    return { url, pump, ms, abort };
+    return { url, pump, ms, abort, isDone: () => done };
   }
 
   /* ── وضع الوحدات (الخطوة ٤أ/٣) ─────────────────────────────────────────
@@ -1530,6 +1586,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   const UNIT_SR = 44100;                  // معدّل شبكة demix الذي عُرِّفت عليه
   const UNIT_SECS = UNIT_SAMPLES / UNIT_SR; // ‏4.440816... ث
   const STREAM_CHUNK_SECS = (41 * UNIT_SAMPLES) / UNIT_SR; // ~182.07 ث (STREAM_CHUNK_STEPS)
+  const SEGMENT_SECS = STREAM_CHUNK_SECS; // F-P2-31: align overlay segments with streaming chunk size
   const unitAnchorSecs = (k) => (k - 1) * UNIT_SECS;
   const unitAt = (t) => Math.floor((t || 0) * UNIT_SR / UNIT_SAMPLES) + 1;
 
@@ -1573,8 +1630,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
 
   async function clipChunkSlice(k, offset) {
-    const r = await native({ type: 'page_clip_chunk', k, offset, len: PAGE_SLICE_LEN });
+    const r = await native({ type: 'page_clip_chunk', k, offset, len: PAGE_SLICE_LEN, url: location.href });
     if (r && r.ok === false) throw bridgeError(r);
+    if (r && r.foreign) {
+      const e = new Error('foreign_page_media');
+      e.foreign = true;
+      throw e;
+    }
     const c = r && r.chunk;
     if (!c) throw new Error(t('fetch.emptyReply'));
     return c;
@@ -1625,6 +1687,10 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    * وحدّها المعلَن: فجوةُ وحدةٍ لم تكتمل بعد تُنتظر بالاستطلاع (الأولوية
    * القادمة تُقرّب وصولها)، وانحدارُ الإصدار يُنهي القناة بما وُصل. */
   async function pumpUnits(video, onProg, frontSecs, estimateSecs) {
+    if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function' ||
+        !MediaSource.isTypeSupported('audio/mpeg')) {
+      throw new Error(t('fetch.unsupported'));
+    }
     const ms = new MediaSource();
     const url = URL.createObjectURL(ms);
     const sourceOpen = onceEvent(ms, 'sourceopen');
@@ -1646,13 +1712,14 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const abort = () => { aborted = true; markReady(); };
     const refreshUnits = async () => {
       const res = await unitsList();
+      if (res.foreign) return res;
       knownRunDone = knownRunDone || !!res.runDone;
       for (const u of res.units) {
         if (u && u.done) readyUnits.add(u.k);
       }
       return res;
     };
-    const diskReadyAt = (t) => knownRunDone || readyUnits.has(unitAt(t));
+    const diskReadyAt = (t) => knownRunDone || readyUnits.has(unitAt(t + 0.1));
     // **ج-٣ (0.3.0)**: كل الإلحاقات تمرّ بسلسلة واحدة — خصائص النافذة/الإزاحة
     // تُقرأ لحظة تنفيذ الإلحاق، فتداخلُ الإلحاق الأمامي مع خدمة القفز كان
     // سيُرسى وحدةً على مرساة غيرها.
@@ -1690,11 +1757,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
      * والوحدة غير الجاهزة تُترك: الطبقة (ج-٢) وطلب الأولوية طريقهما. */
     const seekServe = async (t) => {
       if (serving || !sb || aborted) return;
+      const k0 = unitAt(t || 0);
+      if (appended.has(k0) && k0 >= marchK - 1) return;
       serving = true;
       try {
-        const k0 = unitAt(t || 0);
         const stopK = Math.max(marchK, k0 + 1);
-        const { units } = await refreshUnits();
+        const { units, foreign } = await refreshUnits();
+        if (foreign) { abort(); try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* gone */ } return; }
         for (let k = k0; k < stopK; k++) {
           if (aborted) break;
           if (appended.has(k)) continue;
@@ -1717,7 +1786,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
           let bytes = null;
           while (bytes === null) {
             if (aborted) return;
-            const { units, runDone } = await refreshUnits();
+            const { units, runDone, foreign } = await refreshUnits();
+            if (foreign) { abort(); try { if (ms.readyState === 'open') ms.endOfStream(); } catch { /* gone */ } return; }
             if (aborted) return;
             const readyU = units.find((u) => u.k === k && u.done);
             if (readyU) {
@@ -1751,7 +1821,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
             await sleepMs(FETCH_LIMITS.ms);
           }
           if (aborted) return;
-          await waitForAheadRoom(sb, frontSecs); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
+          await waitForAheadRoom(sb, frontSecs, () => aborted, ms); // بلاغ المالك: لا إلحاق بلا حدّ — انتظر استهلاكاً
           if (aborted) return;
           await appendUnit(k, bytes);
           marchK = k + 1;
@@ -1770,6 +1840,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       abort,
       ready,
       markDone: () => { knownRunDone = true; },
+      isDone: () => knownRunDone,
       diskReadyAt,
       setOnSeekReady: (cb) => { seekCb = cb; },
     };
@@ -1886,7 +1957,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const lruOrder = [];
     const inFlight = new Map();
     const slotChunk = new WeakMap();
-    const listeners = { loadedmetadata: new Set(), seeked: new Set(), ended: new Set() };
+    const listeners = { loadedmetadata: new Set(), seeked: new Set(), ended: new Set(), error: new Set() };
 
     let resolveReady = null;
     let rejectReady = null;
@@ -1978,8 +2049,11 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       writeDeckMuted(slot, deckMuted);
     };
 
-    const refreshManifest = async () => {
+    const refreshManifest = async (allowForeign = false) => {
       const res = await clipChunksList();
+      if (res.foreign && !allowForeign) {
+        return res;
+      }
       knownRunDone = knownRunDone || !!res.runDone;
       latestChunks = res.chunks;
       if (Array.isArray(targetKept)) {
@@ -1994,8 +2068,14 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (cache.has(k)) { touchLru(k); return Promise.resolve(cache.get(k)); }
       if (inFlight.has(k)) return inFlight.get(k);
       const p = (async () => {
-        const bytes = await collectClipChunk(k, onProg, checkCancel);
-        if (aborted || (checkCancel && checkCancel())) return null;
+        let bytes;
+        try {
+          bytes = await collectClipChunk(k, onProg, () => aborted);
+        } catch (err) {
+          if (err && err.foreign) { abort(); return null; }
+          throw err;
+        }
+        if (aborted) return null;
         const blobUrl = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
         const info = latestChunks.find((c) => c.k === k) || {
           k,
@@ -2014,7 +2094,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       return p;
     };
 
+    let switchGen = 0;
     const activateEntry = (entry, localT) => {
+      const myGen = ++switchGen;
       let oldSlot = null;
       const switchedChunk = activeK !== entry.k;
       if (activeK !== null && switchedChunk) {
@@ -2027,14 +2109,20 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       activeK = entry.k;
       touchLru(entry.k);
       loadSlot(activeSlot, entry, localT);
-      if (switchedChunk) prefetchNext(entry.k, () => aborted);
+      const afterSwitch = () => {
+        if (aborted || myGen !== switchGen || activeK !== entry.k) return;
+        switching = false;
+        if (switchedChunk) prefetchNext(entry.k, () => aborted);
+      };
       if (!deckPaused) {
         const playPromise = activeSlot.play();
         if (playPromise && typeof playPromise.then === 'function') {
           playPromise.then(() => {
-            if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
-            switching = false;
+            if (myGen !== switchGen) return;
+            if (oldSlot && oldSlot !== activeSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+            afterSwitch();
           }).catch((err) => {
+            if (myGen !== switchGen) return;
             if (oldSlot && !aborted && !deckPaused && activeK === entry.k) {
               const failedSlot = activeSlot;
               try { failedSlot.pause(); } catch { /* gone */ }
@@ -2044,34 +2132,40 @@ function keptStretchAround(kept, gapStart, gapEnd) {
               const retry = activeSlot.play();
               if (retry && typeof retry.then === 'function') {
                 retry.then(() => {
-                  switching = false;
+                  afterSwitch();
                 }).catch((err2) => {
+                  if (myGen !== switchGen) return;
                   switching = false;
                   hlLog(fill(t('log.watch.endFailed'), { e: String(err2 || err || 'play') }));
+                  emitDeck('error');
                 });
                 return;
               }
-            } else if (oldSlot) {
+            } else if (oldSlot && oldSlot !== activeSlot) {
               try { oldSlot.pause(); } catch { /* gone */ }
             }
             switching = false;
-            if (!oldSlot) hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'play') }));
+            if (!oldSlot) { hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'play') })); emitDeck('error'); }
           });
         } else {
-          if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
-          switching = false;
+          if (oldSlot && oldSlot !== activeSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+          afterSwitch();
         }
       } else {
-        if (oldSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
-        switching = false;
+        if (oldSlot && oldSlot !== activeSlot) { try { oldSlot.pause(); } catch { /* gone */ } }
+        if (myGen === switchGen) {
+          switching = false;
+          if (switchedChunk) prefetchNext(entry.k, () => aborted);
+        }
       }
     };
 
     const prefetchNext = (k, checkCancel) => {
+      if (switching || aborted) return;
       const nextChunk = latestChunks.find((c) => c.k === k + 1);
       if (!nextChunk) return;
       void ensureChunk(nextChunk.k, checkCancel).then((ne) => {
-        if (!ne || aborted || standbySlot === activeSlot || ne.k === activeK) return;
+        if (!ne || aborted || switching || standbySlot === activeSlot || ne.k === activeK) return;
         prefetchedK = ne.k;
         loadSlot(standbySlot, ne, 0);
       }).catch(() => {});
@@ -2101,6 +2195,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       slot.addEventListener('seeked', () => {
         if (slot === activeSlot) emitDeck('seeked');
       });
+      slot.addEventListener('error', () => {
+        if (slot === activeSlot) emitDeck('error');
+      });
       slot.addEventListener('ended', () => {
         if (slot !== activeSlot) return;
         if (passthrough) { emitDeck('ended'); return; }
@@ -2119,7 +2216,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         }
         if (nextK !== null) {
           if (seekCb && !aborted) seekCb();
-          void ensureChunk(nextK, () => aborted).then((ne) => {
+          // F-P1-36: refresh manifest before ensureChunk so the next chunk is
+          // resolved with the latest chunk map (not a synthetic identity map).
+          void refreshManifest().then((res) => {
+            if (!res || res.foreign || aborted) return null;
+            if (!latestChunks.some((c) => c.k === nextK)) return null;
+            return ensureChunk(nextK, () => aborted);
+          }).then((ne) => {
             if (ne && !aborted && activeK === endedK) {
               activateEntry(ne, 0);
               prefetchNext(nextK, () => aborted);
@@ -2127,6 +2230,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
             }
           }).catch((err) => {
             hlLog(fill(t('log.watch.endFailed'), { e: String(err || 'chunk') }));
+            emitDeck('error');
           });
         }
       });
@@ -2167,26 +2271,30 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       markReady();
     };
 
+    let activeSeekTargetT = null;
     const seekServe = (tVal) => {
       if (aborted || passthrough) return Promise.resolve();
       const targetT = typeof tVal === 'number' && isFinite(tVal) ? tVal : (vidEl.currentTime || 0);
       const existing = chunkIndexForTime(latestChunks, targetT);
       const seg = chunkPrioritySegment(targetT);
       const seekKey = existing ? `k:${existing.k}` : `s:${seg}`;
-      if (activeSeekPromise && activeSeekKey === seekKey) return activeSeekPromise;
+      if (activeSeekPromise && activeSeekKey === seekKey && activeSeekTargetT === targetT) return activeSeekPromise;
+      activeSeekTargetT = targetT;
       const myEpoch = ++seekEpoch;
       if (prioTimer) { clearTimeout(prioTimer); prioTimer = 0; }
       activeSeekKey = seekKey;
       const p = (async () => {
         try {
           const res = await refreshManifest();
+          if (res.foreign) { abort(); return; }
           if (aborted || myEpoch !== seekEpoch) return;
-          const targetChunk = chunkIndexForTime(res.chunks, targetT);
+          const effT = (activeSeekKey === seekKey && activeSeekTargetT !== null) ? activeSeekTargetT : targetT;
+          const targetChunk = chunkIndexForTime(res.chunks, effT);
           if (targetChunk) {
             const entry = await ensureChunk(targetChunk.k, () => aborted || myEpoch !== seekEpoch);
             if (!entry || aborted || myEpoch !== seekEpoch) return;
             const maxLocal = Math.max((entry.duration || entry.chunk.cutDur || 0) - 0.05, 0);
-            const localT = Math.min(Math.max(mapFullToCut(targetT, entry.chunk.chunkKept), 0), maxLocal);
+            const localT = Math.min(Math.max(mapFullToCut(effT, entry.chunk.chunkKept), 0), maxLocal);
             activateEntry(entry, localT);
             hlLog(fill(t('log.watch.unit'), { k: targetChunk.k + 1, s: targetChunk.fullEnd.toFixed(1) }));
             markReady();
@@ -2204,9 +2312,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
               }
             }, AUTO_PRIO_DEBOUNCE_MS);
           }
-        } catch { /* الفجوة تبقى */ }
+        } catch { emitDeck('error'); /* الفجوة تبقى */ }
         finally {
-          if (activeSeekKey === seekKey) { activeSeekKey = null; activeSeekPromise = null; }
+          if (activeSeekKey === seekKey) { activeSeekKey = null; activeSeekPromise = null; activeSeekTargetT = null; }
         }
       })();
       activeSeekPromise = p;
@@ -2311,6 +2419,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         let lastRunPct = 0;
         while (!aborted) {
           const res = await refreshManifest();
+          if (res.foreign) { abort(); return; }
           if (aborted) return;
           const curT = vidEl.currentTime || 0;
           const targetChunk = chunkIndexForTime(res.chunks, curT)
@@ -2395,7 +2504,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       ready,
       recoverPlayback,
       markDone: () => { knownRunDone = true; },
-      diskReadyAt: (tFull) => knownRunDone || !!chunkIndexForTime(latestChunks, tFull),
+      isDone: () => knownRunDone,
+      diskReadyAt: (tFull) => knownRunDone || !!chunkIndexForTime(latestChunks, tFull + 0.1),
       mapTime: (tFull) => clipChunkMapTime(cachedChunksList(), tFull),
       setKeptTarget: (arr) => {
         if (Array.isArray(arr)) {
@@ -2476,7 +2586,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    * ⇒ MediaSource إن توفّر وإلّا تجميعاً كاملاً متحمّلاً للنموّ. */
   async function openPageAudio(onProg, frontSecs, estimateSecs) {
     const first = await sliceAt(0);
-    if (first.done) return { url: await collectToBlob(first, onProg), mode: 'full' };
+    if (first.done || first.produced === true) return { url: await collectToBlob(first, onProg), mode: 'full' };
     const supported = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function' &&
       MediaSource.isTypeSupported('audio/mpeg');
     if (!supported) return { url: await collectToBlob(first, onProg), mode: 'full' };
@@ -2511,10 +2621,11 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    */
   /** هل يغطي المخزن الموضع `t` بهامش تشغيل آمن (50ms قبل حدّ النطاق —
    *  التشغيل عند الحدّ نفسه كان سيتهيأ فيلملم الآلة إيقافاً كاذباً)؟ نقية. */
-  function bufferedCovers(buffered, t) {
+  function bufferedCovers(buffered, t, runDone) {
     if (!buffered || !buffered.length) return false;
     for (let i = 0; i < buffered.length; i++) {
-      if (t >= buffered.start(i) - 0.05 && t <= buffered.end(i) - 0.05) return true;
+      const endTol = (runDone === true && i === buffered.length - 1) ? 0.05 : -0.05;
+      if (t >= buffered.start(i) - 0.05 && t <= buffered.end(i) + endTol) return true;
     }
     return false;
   }
@@ -2587,18 +2698,40 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     const rect = video.getBoundingClientRect();
     const ov = document.createElement('div');
     ov.id = 'haramlite-priority-overlay';
-    ov.style.cssText = 'position:fixed;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(15,15,14,0.85);color:#F5F2ED;font:500 13px sans-serif;text-align:center;padding:16px;border:1px solid #DA7756;border-radius:12px;';
-    ov.style.top = rect.top + 'px';
-    ov.style.left = rect.left + 'px';
-    ov.style.width = rect.width + 'px';
-    ov.style.height = rect.height + 'px';
+    const host = document.getElementById('movie_player');
+    const anchored = !!host;
+    if (anchored) {
+      const hr = host.getBoundingClientRect();
+      ov.style.cssText = 'position:absolute;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(15,15,14,0.85);color:#F5F2ED;font:500 13px sans-serif;text-align:center;padding:16px;border:1px solid #DA7756;border-radius:12px;box-sizing:border-box;';
+      ov.style.left = Math.max(0, rect.left - hr.left) + 'px';
+      ov.style.top = Math.max(0, rect.top - hr.top) + 'px';
+      ov.style.width = (rect.width || hr.width) + 'px';
+      ov.style.height = (rect.height || hr.height) + 'px';
+    } else {
+      ov.style.cssText = 'position:fixed;z-index:2147483646;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(15,15,14,0.85);color:#F5F2ED;font:500 13px sans-serif;text-align:center;padding:16px;border:1px solid #DA7756;border-radius:12px;box-sizing:border-box;';
+      ov.style.top = rect.top + 'px';
+      ov.style.left = rect.left + 'px';
+      ov.style.width = rect.width + 'px';
+      ov.style.height = rect.height + 'px';
+    }
     const style = document.createElement('style');
     style.textContent = '@keyframes hl-priority-spin{to{transform:rotate(360deg)}}';
     ov.appendChild(style);
-    const icon = document.createElement('img');
-    try { icon.src = chrome.runtime.getURL('icon128.png'); } catch { icon.alt = ''; }
-    icon.alt = 'HaramLite';
-    icon.style.cssText = 'width:44px;height:44px;animation:hl-priority-spin 1.6s linear infinite;';
+    // F-P2-03: inline SVG icon instead of web_accessible_resources icon128.png.
+    try {
+      const NS = 'http://www.w3.org/2000/svg';
+      const icon = document.createElementNS(NS, 'svg');
+      icon.setAttribute('viewBox', '0 0 24 24');
+      icon.setAttribute('width', '44');
+      icon.setAttribute('height', '44');
+      icon.setAttribute('aria-label', 'HaramLite');
+      icon.style.cssText = 'width:44px;height:44px;animation:hl-priority-spin 1.6s linear infinite;';
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('fill', '#DA7756');
+      path.setAttribute('d', 'M12 2a10 10 0 1 0 10 10h-2a8 8 0 1 1-8-8V2z');
+      icon.appendChild(path);
+      ov.appendChild(icon);
+    } catch { /* ignore */ }
     const txt = document.createElement('div');
     txt.textContent = t('watch.incremental.waiting');
     const btnCss = 'background:#DA7756;color:#141413;border:0;border-radius:8px;padding:8px 14px;font:700 13px sans-serif;cursor:pointer;';
@@ -2606,8 +2739,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     btn.type = 'button';
     btn.textContent = t('watch.incremental.priority');
     btn.style.cssText = btnCss;
-    ov.append(icon, txt, btn);
-    document.body.appendChild(ov);
+    ov.append(txt, btn);
+    (host || document.body).appendChild(ov);
     const remove = () => { try { ov.remove(); } catch { /* gone */ } };
     btn.addEventListener('click', () => {
       remove();
@@ -2616,7 +2749,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         .catch((e) => toast('✗ ' + errText(e, t('fetch.failed')), 4000));
     });
     if (opts && opts.allowUnfiltered && typeof opts.onUnfiltered === 'function') {
-      const btn2 = mkNode('button', btnCss, t('watch.unfiltered.btn'));
+      const btn2 = mkNode('button', 'background:rgba(245,242,237,0.16);color:#F5F2ED;border:1px solid rgba(245,242,237,0.35);border-radius:8px;padding:7px 14px;font:600 12px sans-serif;cursor:pointer;', t('watch.unfiltered.btn'));
       btn2.type = 'button';
       btn2.title = t('watch.unfiltered.title');
       ov.appendChild(btn2);
@@ -2643,6 +2776,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     fetchPageAudio, openPageAudio, collectToBlob, showPriorityOverlay,
     pumpUnits, pumpClipChunks, createClipChunkDeck, pumpMediaSource, unitsList, clipChunksList, unitAt,
     unitsRouteReady, clipRouteReady, clipChunksAvailable, foreignPageMedia, allowFallbackRoutes, collectUnit, collectClipChunk, overlayDecide,
+    resolveAudioPos,
     chunkIndexForTime, chunkPrioritySegment, evictChunkCacheKeys, clipChunkMapTime, clipDeckActiveKept,
     gateOpen, gateModeForPage, runMatchesVideo, canProbeFirstChunkAutoWatch, switchDecide, returnDecide, awaitMeta, bufferedCovers, fetchProgressVisible,
     aheadRoomNeeded, quotaTrimTarget, runProgressAdvances,
@@ -2659,13 +2793,12 @@ function keptStretchAround(kept, gapStart, gapEnd) {
 
   let watchSeq = 0;
   let pendingAbortInc = null;
+  let WATCH_AUDIO_REF = null;
 
   async function startWatch() {
     if (WATCH) return;
     const mySeq = ++watchSeq;
-    /* **باب ج-٣-تحوّل (0.3.0)**: `firstRun` — جلسة أول معالجة (لا خريطة بعد)
-     * ووحدات/مقاطع ممكنة (جاهزة الآن أو مهمّة هذا الفيديو تُنتجها)، و`gate` — باب
-     * الانتظار قبل أول وحدة/مقطع. */
+    const stale = () => mySeq !== watchSeq || !!WATCH;
     let gate = false;
     let gateMode = null;
     let clipReady = false;
@@ -2676,17 +2809,22 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       // والمشاهدة ميتة رغم وجود مهمّة مكتملة لهذا الفيديو. أعِد الفحص الآن —
       // الرفض إن لم يُسفر الفحصُ الثاني.
       await checkStatusForCurrentVideo();
+      if (stale()) return;
     }
     const deckAvailable = await clipChunksAvailable();
+    if (stale()) return;
     if (deckAvailable) {
       clipReady = true;
       firstRun = true;
     } else if (!LAST) {
       gateMode = await gateModeForPage();
+      if (stale()) return;
       gate = !!gateMode;
       const canFallback = !gate && allowFallbackRoutes(LAST_STATE, location.href);
       const unitsReady = canFallback && await unitsRouteReady();
+      if (stale()) return;
       clipReady = canFallback && !unitsReady && await clipRouteReady();
+      if (stale()) return;
       if (!gate && !unitsReady && !clipReady) {
         toast(t('watch.needMap'), 4000);
         return;
@@ -2718,20 +2856,33 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       if (firstRun) {
         const frontFn = () => (audioRef.current ? audioRef.current.currentTime : 0);
         const estFn = () => { try { return video.duration || 0; } catch { return 0; } };
-        const p = (clipReady || gateMode === 'clip')
-          ? await pumpClipChunks(video, onProg, frontFn, estFn, [])
-          : await pumpUnits(video, onProg, frontFn, estFn);
-        url = p.url;
-        inc = p;
+        const mseOk = typeof MediaSource !== 'undefined' && typeof MediaSource.isTypeSupported === 'function' &&
+          MediaSource.isTypeSupported('audio/mpeg');
+        if (!(clipReady || gateMode === 'clip') && !mseOk) {
+          // F-P1-40a: Firefox without MSE audio/mpeg falls back to Blob/Audio via openPageAudio.
+          const opened = await openPageAudio(onProg, frontFn, estFn);
+          if (stale()) { if (opened && typeof opened.abort === 'function') opened.abort(); if (!opened.audioDeck) try { URL.revokeObjectURL(opened.url); } catch { /* gone */ } return; }
+          url = opened.url;
+          if (opened.mode === 'mse') inc = opened;
+        } else {
+          const p = (clipReady || gateMode === 'clip')
+            ? await pumpClipChunks(video, onProg, frontFn, estFn, [])
+            : await pumpUnits(video, onProg, frontFn, estFn);
+          if (stale()) { if (p && typeof p.abort === 'function') p.abort(); return; }
+          url = p.url;
+          inc = p;
+        }
       } else {
         const opened = await openPageAudio(onProg,
           () => (audioRef.current ? audioRef.current.currentTime : 0),
           () => { try { return video.duration || 0; } catch { return 0; } });
+        if (stale()) { if (opened && typeof opened.abort === 'function') opened.abort(); if (!opened.audioDeck) try { URL.revokeObjectURL(opened.url); } catch { /* gone */ } return; }
         url = opened.url;
         if (opened.mode === 'mse') inc = opened;
       }
       pendingAbortInc = inc && typeof inc.abort === 'function' ? inc.abort : null;
     } catch (e) {
+      if (mySeq !== watchSeq) return;
       setWatchBtn('ready');
       toast('✗ ' + errText(e, t('fetch.failed')), 4000);
       return;
@@ -2742,9 +2893,28 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       audio.src = url;
     }
     audioRef.current = audio;
+    WATCH_AUDIO_REF = audioRef;
+    // F-P1-40b: attach pump.catch immediately before awaitMeta so early pump
+    // rejections never surface as unhandled rejections.
+    if (inc && inc.pump && typeof inc.pump.catch === 'function') {
+      inc.pump.catch((e) => {
+        try { console.warn('[HaramLite Bridge] incremental pump failed:', errText(e, 'pump failed')); } catch { /* gone */ }
+        hlLog(fill(t('log.watch.endFailed'), { e: errText(e, 'pump failed') }));
+        if (WATCH && WATCH === sessionRef) {
+          toast('✗ ' + errText(e, t('fetch.failed')), 4000);
+          stopWatch(true);
+        }
+      });
+    }
     try {
       await awaitMeta(audio, inc && inc.ready);
     } catch (e) {
+      if (mySeq !== watchSeq || WATCH) {
+        if (inc && typeof inc.abort === 'function') inc.abort();
+        pendingAbortInc = null;
+        if (!(inc && inc.audioDeck)) { try { URL.revokeObjectURL(url); } catch { /* gone */ } }
+        return;
+      }
       // ‏MSE / Deck فشل قبل الجاهزية ⇒ **العودة للقديم مرة واحدة**: انتظار الكامل
       // (السلوك الحالي) — بلا استثناء يفلت؛ وفشل القديم نفسه ⇒ خروج كما كان.
       if (inc) {
@@ -2753,6 +2923,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         if (!(inc && inc.audioDeck)) { try { URL.revokeObjectURL(url); } catch { /* gone */ } }
         try {
           url = await fetchPageAudio(onProg);
+          if (mySeq !== watchSeq) return;
         } catch (e2) {
           setWatchBtn('ready');
           toast('✗ ' + errText(e2, t('fetch.failed')), 4000);
@@ -2762,6 +2933,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
         audio.src = url;
         try {
           await awaitMeta(audio);
+          if (mySeq !== watchSeq) return;
         } catch (e3) {
           try { URL.revokeObjectURL(url); } catch { /* gone */ }
           setWatchBtn('ready');
@@ -2780,20 +2952,6 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       pendingAbortInc = null;
       if (!(inc && inc.audioDeck)) { try { URL.revokeObjectURL(url); } catch { /* gone */ } }
       return;
-    }
-    if (inc && inc.pump && typeof inc.pump.catch === 'function') {
-      // فشل المضخّة بعد الالتحاق لا يُترك استثناءً بلا التقاط (لا unhandled):
-      // السطح الحيّ يُبلغ. **ج-٣-تحوّل (§٢-1)**: النهاية بعطل (`fetch.stalled`
-      // أو انحدار) **حدثٌ مُسمّى في السجل المرئي** ثم تنتهي الجلسة — الصمتُ
-      // «المشاهدة توقفت والسجل لا يقول شيئاً» هو بلاغ المالك نفسه.
-      inc.pump.catch((e) => {
-        try { console.warn('[HaramLite Bridge] incremental pump failed:', errText(e, 'pump failed')); } catch { /* gone */ }
-        hlLog(fill(t('log.watch.endFailed'), { e: errText(e, 'pump failed') }));
-        if (WATCH && WATCH === sessionRef) {
-          toast('✗ ' + errText(e, t('fetch.failed')), 4000);
-          stopWatch(true);
-        }
-      });
     }
     // Duration gate: song outputs mirror silence cuts (mapped via kept);
     // without kept-ranges the timelines must coincide.
@@ -2844,9 +3002,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     sessionRef = w;
     const SELF_SEEK_MS = 1200; // كان 600؛ مشغّل ثقيل قد يتأخّر play أكثر من ذلك
     const on = (el, ev, fn) => { el.addEventListener(ev, fn); w.handlers.push([el, ev, fn]); };
-    const rawAudioPos = (tFull) => (inc && inc.mapTime)
-      ? inc.mapTime(tFull)
-      : (inc ? tFull : mapFullToCut(tFull, kept));
+    const rawAudioPos = (tFull) => resolveAudioPos(tFull, kept, inc);
     const audioPos = () => {
       const t = rawAudioPos(video.currentTime || 0);
       const d = audio.duration;
@@ -2928,17 +3084,9 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       trace('reanchor', `full=${fullT.toFixed(3)}`);
     };
     const kickAudio = () => {
-      // play حول قفزتنا: يوتيوب يطلق play/playing بعد الإسناد. الخريطة مسطّحة
-      // عند الحدّ ⇒ audioPos() = الدرزة، والصوت قد تقدّم ⇒ سحب للخلف = تكرار.
-      // لا نُرسي إلا صوتاً متوقفاً وخارج نافذة selfSeek (بدء المشاهدة / قفزة مستخدم).
-      // و**التسريع يملك الصوت**: محتجَز بقصد حتى نهاية الفجوة، فإرساؤه أو استئنافه هنا
-      // (و`play` في آخر هذه الدالة غير مشروط) يُسمعه مقدَّماً على صورة مسرَّعة ثم يعيده
-      // خروج التسريع إلى الدرزة ⇒ كلمة مكررة. والشرط **فعّال** (w.paceTimer) لا مجرّد
-      // قرار مُسلَّح: القرار يُسلَّح حتى 1.5s قبل الحدّ والصوت فيها يعمل طبيعياً.
-      if (w.pace && w.paceTimer) { trace('kick-skip', 'pace'); return; }
-      // **ج-٣-تحوّل (§٢-2)**: حالة «بلا فلترة» تملك الصوت — الصوت الأصلي يجري
-      // وعنصر الفلتر يجب أن يبقى صامتاً واقفاً، وإلا صوتان معاً.
+      if (WATCH !== w) return;
       if (w.swState === 'unfiltered') { trace('kick-skip', 'unfiltered'); return; }
+      if (w.pace && w.paceTimer) { trace('kick-skip', 'pace'); return; }
       if (Date.now() - (w.selfSeek || 0) < SELF_SEEK_MS) {
         trace('kick-skip', 'selfSeek');
       } else if (audio.paused) {
@@ -2967,6 +3115,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // يكون متقدّماً بجزء من الثانية ويلزم تصحيحه للخلف) · استئناف التشغيل · تصفير الحالة.
     const paceExit = (why) => {
       if (!w.pace) return;
+      if (w.swState === 'unfiltered') return;
       if (w.paceTimer) { clearTimeout(w.paceTimer); w.paceTimer = 0; }
       w.pace = null;
       w.selfRate = null;
@@ -3057,6 +3206,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     };
     const stallRelease = () => {
       if (!WATCH || !w.stalled) return;
+      if (w.swState === 'unfiltered') { w.stalled = false; return; }
       w.stalled = false;
       // تسريع قائم: الصوت محتجَز **بقصد** حتى نهاية الفجوة، فإطلاقه هنا يُسمعه مقدَّماً
       // على صورة مسرَّعة ثم يعيده خروج التسريع إلى الدرزة ⇒ كلمة مكررة. الخروج هو الذي
@@ -3070,6 +3220,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     on(video, 'stalled', stallHold);
     on(video, 'playing', stallRelease);
     on(video, 'seeking', () => {
+      if (w.swState === 'unfiltered') return;
       // قفزة صنعناها نحن هي إسنادٌ لـcurrentTime، والصفحة تُطلق seeking لها
       // والموضع القديم لا يزال داخل الفجوة. معالجتها كقفزة مستخدم كان يضبط
       // w.held ويوقف الصوت، ثم يُرسيه المؤقّت فيُعاد سماع ما سُمِع (تكرار حتى
@@ -3207,6 +3358,13 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       const wantOrigin = origin === 'button' && bufferedCovers(audio.buffered, rawAudioPos(video.currentTime || 0)) ? 'button' : 'overlay';
       w.swState = 'unfiltered';
       w.swOrigin = wantOrigin;
+      w.pace = null;
+      if (w.paceTimer) { clearTimeout(w.paceTimer); w.paceTimer = 0; }
+      w.selfRate = null;
+      w.held = false;
+      w.stalled = false;
+      if (w.gapTimer) { clearTimeout(w.gapTimer); w.gapTimer = 0; }
+      try { video.playbackRate = 1; } catch { /* gone */ }
       removeOverlay();
       try { audio.pause(); } catch { /* gone */ }
       try { video.muted = false; } catch { /* gone */ }
@@ -3253,7 +3411,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
       try {
         if (!WATCH || !w.firstRun || !inc) return;
         const now = video.currentTime || 0;
-        const covered = bufferedCovers(audio.buffered, rawAudioPos(now));
+        const covered = bufferedCovers(audio.buffered, rawAudioPos(now), !!(inc && inc.isDone && inc.isDone()));
         const diskReady = !covered && !!(inc.diskReadyAt && inc.diskReadyAt(now));
         const d = switchDecide(w.swState, covered, w.swOrigin);
         if (d.action === 'pause') {
@@ -3321,6 +3479,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     hlLog(fill(t('log.watch.start'), { route: inc ? (inc.seekServe ? 'units' : 'mse') : 'full' }));
     w.drift = setInterval(() => {
       if (!WATCH) return;
+      if (w.swState === 'unfiltered') return;
       // ج-٢ (0.3.0): نبضة إزالة الطبقة — لحاقُ الإنتاج يُخفيها كل ثانية
       // بلا حدث بحث جديد (كانت الإزالة معلّقة على `seeking` لا يأتي).
       // **ج-٣-تحوّل**: جلسة أول معالجة طبتقتها الآلة — النبضة لجلسات الخريطة.
@@ -3385,6 +3544,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // اختاره القرار بدل القطع)، والخروج يتولّاه paceTimer وشبكة الأمان في الماسح.
     const gapTick = (boundary, landing) => {
       if (!WATCH || video.paused) return;
+      if (w.swState === 'unfiltered') return;
       if (w.pace && w.paceTimer) return;      // تسريع فعّال: لا قفز (الماسح ينادي كل 250ms)
       const now = video.currentTime || 0;
       let target = null;
@@ -3443,6 +3603,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     // the safety net and re-arms it on every tick, and a play that starts inside
     // a gap jumps immediately.
     const armGapJump = () => {
+      if (w.swState === 'unfiltered') return;
       // تسريع فعّال: شبكة الأمان وحدها — إن لم يبقَ الموضع داخل فجوة (فجوة بلا نهاية
       // أو خريطة شاذّة) أو بلغنا نقطة الهبوط ⇒ اخرج فوراً، وإلا فلا قفز ولا إعادة
       // تسليح. والفحص **قبل** مسح w.gapTimer: لو مسحناه هنا لمحونا مؤقّت الحدّ الذي
@@ -3480,6 +3641,7 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     if (pendingAbortInc) { try { pendingAbortInc(); } catch { /* gone */ } pendingAbortInc = null; }
     const w = WATCH;
     WATCH = null;
+    if (WATCH_AUDIO_REF) { WATCH_AUDIO_REF.current = null; WATCH_AUDIO_REF = null; }
     if (!w) return;
     if (w.abortInc) { try { w.abortInc(); } catch { /* gone */ } w.abortInc = null; }
     if (w.drift) clearInterval(w.drift);
@@ -3504,6 +3666,8 @@ function keptStretchAround(kept, gapStart, gapEnd) {
     try { w.video.playbackRate = w.prevRate; } catch { /* gone */ }
     pinPlayerRateRestore(w.prevRate);
     try { URL.revokeObjectURL(w.url); } catch { /* gone */ }
+    // F-P1-39: release audio.src / audioRef so SPA navigation does not leak media buffers.
+    try { if (w.audio) { w.audio.src = ''; try { w.audio.load(); } catch { /* ignore */ } } } catch { /* gone */ }
     if (LAST) setWatchBtn('ready');
     else setWatchBtn('disabled');
     // §٢-1 (ج-٣-تحوّل): التوقف حدثٌ مُسمّى في السجل المرئي — آخر ما يقوله
@@ -3596,19 +3760,19 @@ function keptStretchAround(kept, gapStart, gapEnd) {
   }
 
   function tryInject() {
-    const isNewVideo = (currentVideoUrl !== location.href);
+    const isNewVideo = (currentVideoUrl !== null && !sameVideo(currentVideoUrl, location.href));
     // Buttons persisted across an SPA navigation: still re-check the video.
     if (document.getElementById(BTN_PROC)) {
       // الزرّ موجود ولا نملكه ⇒ نسخة أخرى حقنت قبلاً (التعليل في تعليق FOREIGN_BAR).
       if (!procBtn) noteForeignBar();
       if (isNewVideo) {
-        if (currentVideoUrl !== null) {
-          stopPoll();
-          stopWatch(true);
-          resetBar();
-        }
+        stopPoll();
+        stopWatch(true);
+        resetBar();
         currentVideoUrl = location.href;
         checkStatusForCurrentVideo();
+      } else if (currentVideoUrl === null) {
+        currentVideoUrl = location.href;
       }
       return true;
     }
@@ -3661,16 +3825,37 @@ function keptStretchAround(kept, gapStart, gapEnd) {
    * الـIIFE — ومنها تسجيل `chrome.runtime.onMessage` في آخر الملف (أي أن زرّ
    * النافذة يتعطّل كلّه). قِيس الرمي فعلاً في الحقن المبكر عبر CDP (مسبار). */
   const observedRoots = [];
+  let domObserver = null;
+  let bodyObserver = null;
   function observeRoots() {
-    const roots = [document.querySelector('#movie_player') || document.body,
-      document.querySelector('ytmusic-player-bar')];
-    const domObserver = new MutationObserver(scheduleInject);
+    const player = document.querySelector('#movie_player');
+    const ytmusic = document.querySelector('ytmusic-player-bar');
+    const roots = [player, ytmusic];
+    if (!domObserver) domObserver = new MutationObserver(scheduleInject);
     for (const root of roots) {
       if (!root || observedRoots.includes(root)) continue;
       try {
         domObserver.observe(root, { childList: true, subtree: true });
         observedRoots.push(root);
       } catch (e) { /* عقدة غير قابلة للرصد — لا يُسقط السكربت */ }
+    }
+    if (player && bodyObserver) {
+      try { bodyObserver.disconnect(); } catch { /* ignore */ }
+      bodyObserver = null;
+    }
+    if (!player && !bodyObserver) {
+      try {
+        bodyObserver = new MutationObserver(() => {
+          if (document.querySelector('#movie_player')) {
+            observeRoots();
+            scheduleInject();
+          }
+        });
+        bodyObserver.observe(document.body, { childList: true, subtree: true });
+      } catch { /* ignore */ }
+    }
+    for (let i = observedRoots.length - 1; i >= 0; i--) {
+      if (!observedRoots[i].isConnected) observedRoots.splice(i, 1);
     }
   }
   observeRoots();

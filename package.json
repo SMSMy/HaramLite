@@ -1,7 +1,7 @@
 {
   "name": "haramlite-rs",
   "private": true,
-  "version": "0.3.3",
+  "version": "0.4.0",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -11,12 +11,14 @@
     "dev": "vite",
     "build": "node ./scripts/fetch_redist.js && tailwindcss -c ./tailwind.config.cjs -i ./src/input.css -o ./src/tailwind.css --minify && tsc && vite build",
     "build:css": "tailwindcss -c ./tailwind.config.cjs -i ./src/input.css -o ./src/tailwind.css --minify",
-    "build:web": "pnpm run build:css && vite build",
+    "build:web": "pnpm run build:css && tsc --noEmit && vite build",
     "test:web": "vitest run",
     "site:css": "tailwindcss -c ./site.tailwind.config.cjs -i ./site.input.css -o ./docs/assets/site.css --minify",
     "preview": "vite preview",
     "pack:ext": "node ./scripts/pack-extension.js --target chrome",
     "pack:ext:firefox": "node ./scripts/pack-extension.js --target firefox",
+    "ext:assemble": "node ./scripts/pack-extension.js --assemble",
+    "ext:check-assemble": "node ./scripts/pack-extension.js --check-assemble",
     "ext:dev:firefox": "node ./scripts/pack-extension.js --target firefox --unpacked dist-ext/firefox",
     "tauri": "tauri",
     "e2e:release": "pwsh -NoProfile -Command \"Set-Location src-tauri; cargo test --lib e2e_separation_is_measurable_on_generated_sample -- --nocapture; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --lib e2e_full_pipeline_through_ffmpeg -- --ignored --nocapture\"",
@@ -27,8 +29,8 @@
     "fetch:resources": "node scripts/fetch-resources.cjs",
     "verify:resources": "node scripts/fetch-resources.cjs --verify-only",
     "versions:check": "node scripts/verify-versions.cjs",
-    "ext:guard": "node scripts/check-extension-sync.cjs && node scripts/check-css-toplevel.cjs && node scripts/check-extension-i18n.cjs && node scripts/check-extension-i18n-jsdom.cjs && node scripts/check-extension-background.cjs && node scripts/check-incremental-watch.cjs && node scripts/check-incremental-watch.cjs --selfcheck",
-    "ext:mutants": "node scripts/check-extension-mutants.cjs && node scripts/check-extension-background.cjs --mutants scripts/check-extension-background-mutants.spec.cjs && node scripts/check-extension-i18n-mutants.cjs",
+    "ext:guard": "node scripts/check-extension-sync.cjs && node scripts/check-css-toplevel.cjs && node scripts/check-extension-i18n.cjs && node scripts/check-extension-i18n-jsdom.cjs --controls-only && node scripts/check-extension-background.cjs && node scripts/check-incremental-watch.cjs",
+    "ext:mutants": "node scripts/check-extension-mutants.cjs && node scripts/check-extension-background.cjs --mutants scripts/check-extension-background-mutants.spec.cjs && node scripts/check-extension-i18n-mutants.cjs && node scripts/check-extension-i18n-jsdom.cjs --mutants-only && node scripts/check-incremental-watch.cjs --selfcheck",
     "ext:i18n": "node scripts/check-extension-i18n.cjs",
     "ext:i18n:live": "node scripts/check-extension-i18n-jsdom.cjs",
     "site:check": "node scripts/check-site-css.cjs && node scripts/check-site-pages.cjs && node scripts/check-site-tags.cjs && node scripts/check-site-arabic.cjs && node scripts/check-site-links.cjs && node scripts/site-footer-and-icon-buttons.cjs --check && node scripts/check-docs-exclusions.cjs",
@@ -41,6 +43,7 @@
     "agent:doc:selfcheck": "node scripts/check-agent-doc-local.cjs --self-check",
     "notices:fidelity": "node scripts/check-notices-fidelity.cjs THIRD-PARTY-NOTICES.md THIRD-PARTY-NOTICES.en.md",
     "notices:fidelity:selfcheck": "node scripts/check-notices-fidelity.cjs --selfcheck",
+    "ids:guard": "node scripts/check-no-duplicate-ids.cjs",
     "cuda:guard": "node scripts/check-cuda-assets.cjs",
     "release:assets": "node scripts/check-release-assets.cjs",
     "release:assets:cuda": "node scripts/check-release-assets.cjs --cuda-only --strict",
@@ -52,13 +55,14 @@
     "release:parity": "node scripts/check-release-parity.cjs",
     "site:latest-trust": "node scripts/check-site-latest-trust.cjs",
     "guards:selfcheck": "node scripts/check-guards-selfcheck.cjs",
-    "guards:selfcheck:all": "node scripts/check-guards-selfcheck.cjs && node scripts/check-rust-mutants.cjs --self-test && node scripts/check-release-assets.cjs --selfcheck && node scripts/check-fetch-redist.cjs && node scripts/check-release-parity.cjs --selfcheck && node scripts/check-site-latest-trust.cjs --selfcheck && node scripts/matrix-check.cjs --selfcheck",
+    "guards:selfcheck:all": "node scripts/check-guards-selfcheck.cjs && node scripts/check-rust-mutants.cjs --self-test && node scripts/check-release-assets.cjs --selfcheck && node scripts/check-fetch-redist.cjs && node scripts/check-release-parity.cjs --selfcheck && node scripts/check-site-latest-trust.cjs --selfcheck && node scripts/check-doc-commands.cjs --selfcheck && node scripts/check-docs-facts.cjs --selfcheck && node scripts/matrix-check.cjs --selfcheck",
     "ui:live": "node scripts/check-ui-live.mjs",
     "release:verify": "node scripts/check-release-artifact.cjs",
     "rust:gates": "node scripts/check-rust-baselines.cjs",
     "rust:mutants": "node scripts/check-rust-mutants.cjs",
     "rust:mutants:selfcheck": "node scripts/check-rust-mutants.cjs --self-test",
     "doc:commands": "node scripts/check-doc-commands.cjs",
+    "docs:facts": "node scripts/check-docs-facts.cjs",
     "fetch:only:guard": "node scripts/check-fetch-only.cjs"
   },
   "dependencies": {
@@ -75,7 +79,17 @@
     "jsdom": "^30.0.1",
     "tailwindcss": "3.4.19",
     "typescript": "~5.9.3",
-    "vite": "^6.0.3",
-    "vitest": "^5.0.1"
+    "vite": "^6.4.6",
+    "vitest": "^5.0.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "postcss-selector-parser": ">=6.1.6",
+      "parse5": ">=8.1.1",
+      "source-map-js": ">=1.2.2",
+      "undici": ">=8.12.2",
+      "vite": ">=6.4.6",
+      "vitest": ">=5.0.3"
+    }
   }
 }

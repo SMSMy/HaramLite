@@ -74,7 +74,8 @@ pub struct ChunkMap {
 /// Chunking plan: (index, absolute start sec, length sec).
 /// Pure function — the 60s/120s size decision is made by the caller.
 pub fn split_plan(total_secs: f64, chunk_secs: f64) -> Vec<(usize, f64, f64)> {
-    if !(total_secs > 0.0) || !(chunk_secs > 0.0) {
+    if !total_secs.is_finite() || !chunk_secs.is_finite() || total_secs <= 0.0 || chunk_secs <= 0.0
+    {
         return Vec::new();
     }
     let mut plan = Vec::new();
@@ -82,8 +83,12 @@ pub fn split_plan(total_secs: f64, chunk_secs: f64) -> Vec<(usize, f64, f64)> {
     let mut idx = 0usize;
     while start < total_secs {
         let len = (total_secs - start).min(chunk_secs);
+        let next_start = start + len;
+        if !len.is_finite() || len <= 0.0 || !next_start.is_finite() || next_start <= start {
+            break;
+        }
         plan.push((idx, start, len));
-        start += len;
+        start = next_start;
         idx += 1;
     }
     plan
@@ -135,7 +140,7 @@ pub fn map_chunk_silence(
         trailing_open_sec: 0.0,
         timing,
     };
-    if n == 0 || sr == 0 {
+    if n == 0 || sr == 0 || !chunk_start_sec.is_finite() {
         let ms = t0.elapsed().as_secs_f32() * 1000.0;
         return empty(MapTiming {
             envelope_ms: 0.0,
@@ -152,15 +157,31 @@ pub fn map_chunk_silence(
 
     // Phase 2 — two-threshold hysteresis detection.
     let t_det = Instant::now();
-    let mut sorted = rms.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b)); // total_cmp: NaN can never panic
-    let p90 = sorted
-        .get((sorted.len() as f32 * 0.9) as usize)
-        .copied()
-        .unwrap_or(1.0);
-    let floor_lin = 10f32.powf(cfg.absolute_floor_db / 20.0);
-    let hi = (p90 * cfg.start_threshold_rel).max(floor_lin);
-    let lo = (hi * cfg.end_threshold_ratio).max(floor_lin * 0.5);
+    let mut sorted: Vec<f32> = rms.iter().copied().filter(|v| v.is_finite()).collect();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p90 = if sorted.is_empty() {
+        1.0
+    } else {
+        let idx = ((sorted.len() as f32 * 0.9) as usize).min(sorted.len() - 1);
+        sorted[idx]
+    };
+    let floor_lin = if cfg.absolute_floor_db.is_finite() {
+        10f32.powf(cfg.absolute_floor_db / 20.0)
+    } else {
+        10f32.powf(-55.0 / 20.0)
+    };
+    let start_rel = if cfg.start_threshold_rel.is_finite() && cfg.start_threshold_rel > 0.0 {
+        cfg.start_threshold_rel
+    } else {
+        0.06
+    };
+    let end_ratio = if cfg.end_threshold_ratio.is_finite() && cfg.end_threshold_ratio > 0.0 {
+        cfg.end_threshold_ratio
+    } else {
+        0.5
+    };
+    let hi = (p90 * start_rel).max(floor_lin);
+    let lo = (hi * end_ratio).max(floor_lin * 0.5);
 
     // State machine: enter silence below LO, leave only above HI.
     let mut cuts: Vec<(usize, usize)> = Vec::new(); // window indices
@@ -250,7 +271,7 @@ pub fn map_chunk_silence(
 /// The per-minute cost report — Slice 1's ONLY acceptance deliverable — is
 /// built from this over a ≤5-minute clip (see tests).
 pub fn minute_cost_ms(total_map_ms: f32, total_audio_secs: f64) -> f32 {
-    if total_audio_secs <= 0.0 {
+    if !total_map_ms.is_finite() || !total_audio_secs.is_finite() || total_audio_secs <= 0.0 {
         return 0.0;
     }
     total_map_ms / (total_audio_secs / 60.0) as f32
@@ -366,6 +387,42 @@ mod tests {
         assert_eq!(split_plan(30.0, 60.0).len(), 1);
         assert!(split_plan(0.0, 60.0).is_empty());
         assert!(split_plan(60.0, 0.0).is_empty());
+        assert!(split_plan(f64::NAN, 60.0).is_empty());
+        assert!(split_plan(f64::INFINITY, 60.0).is_empty());
+        assert!(split_plan(60.0, f64::NAN).is_empty());
+        assert!(split_plan(60.0, f64::INFINITY).is_empty());
+    }
+
+    #[test]
+    fn non_finite_samples_never_poison_p90_threshold() {
+        // 15% of windows contain NaN/Inf so naive p90 would become +Inf and
+        // wrongly classify all finite loud audio as silence.
+        let mut l = concat(&[
+            tone(2.0, 0.5, 440.0),
+            vec![0.0; SR as usize * 2],
+            tone(2.0, 0.5, 440.0),
+        ]);
+        let r = l.clone();
+        // Inject NaN into the first ~1s (17% of the 6s clip)
+        for s in l.iter_mut().take(SR as usize) {
+            *s = f32::NAN;
+        }
+        let m = map_chunk_silence(&l, &r, SR, 0, 0.0, &MapConfig::default());
+        assert_eq!(
+            m.silence_runs, 1,
+            "finite gap must still be detected cleanly: runs={}",
+            m.silence_runs
+        );
+        assert!(
+            m.silence_fraction < 0.5,
+            "finite loud segments must not be marked silent: {}",
+            m.silence_fraction
+        );
+        // All-NaN input must not panic or report cuts
+        let all_nan = vec![f32::NAN; SR as usize * 2];
+        let m_nan = map_chunk_silence(&all_nan, &all_nan, SR, 0, 0.0, &MapConfig::default());
+        assert_eq!(m_nan.silence_runs, 0);
+        assert!(m_nan.silence_fraction.is_finite());
     }
 
     /// Slice 1 acceptance vehicle: silence-map a ~4.5-minute synthetic clip

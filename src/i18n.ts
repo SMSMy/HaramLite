@@ -174,6 +174,7 @@ const i18n = {
     tg_paircode: 'رمز الاقتران',
     tg_pair_hint: 'أرسل هذا الرمز إلى بوتك في تيليجرام لربط حسابك (صالح 10 دقائق).',
     tg_advanced: 'إعدادات متقدمة: خادم Bot API محلي (حتى 2GB وبالجودة الأصلية)',
+    tg_local_save: 'حفظ',
     tg_local_note: 'يُشغَّل الخادم من حسابك في my.telegram.org؛ اتركه فارغاً لاستخدام السحابة (حد 50MB إرسال / 20MB استلام).',
     tg_local_confirm_loopback: 'خادم Bot API محلي ({url}) — التوكن يُرسل إلى خادم يعمل على جهازك. أتحفظ؟',
     tg_local_confirm_external: 'تحذير: خادم Bot API خارج جهازك ({url}) — التوكن سيُرسل إليه خارج جهازك. أتأكّد الحفظ؟',
@@ -197,6 +198,7 @@ const i18n = {
     tg_managed_rotating: 'جارٍ تدوير التوكن…',
     tg_managed_rotated: '✓ تم تدوير توكن البوت وتحديثه بأمان.',
     tg_managed_rotate_failed: 'تعذّر تدوير التوكن: {err}',
+    tg_secret_saved_placeholder: 'محفوظ ومشفّر — اكتب قيمة جديدة للاستبدال',
     pl_title: 'المعالجة المباشرة',
     pl_pick: 'اختيار ملف',
     pl_prepare: 'بناء الخريطة',
@@ -309,6 +311,7 @@ const i18n = {
     pl_cancel: 'إلغاء',
     dl_playlist_progress: '📥 جارٍ التنزيل {k}/{n}…',
     dl_playlist_done: 'اكتمل تحميل القائمة: {ok} بنجاح{fail}',
+    dl_playlist_fail_part: ' · {fail} فشل',
     dl_playlist_cancelled: '🛑 أُوقِف تحميل القائمة — ما نُزِّل بقي في الطابور',
     dl_playlist_stopped: 'توقّف التحميل بعد {n} فشلاً متتالياً — ما نُزِّل بقي في الطابور',
     batch_label: '📦 الدفعة:',
@@ -418,6 +421,11 @@ const i18n = {
     'u.swap_failed': 'فشل استبدال ملف yt-dlp بالنسخة الجديدة',
     'u.updated': 'تم تحديث yt-dlp بنجاح',
     'u.probe_rollback': 'فشل فحص النسخة الجديدة — أُعيدت النسخة السابقة',
+    size_b: 'بايت',
+    size_kb: 'ك.ب',
+    size_mb: 'م.ب',
+    size_gb: 'ج.ب',
+    size_tb: 'ت.ب',
   },
   en: {
     autoscroll: 'Auto-scroll',
@@ -554,6 +562,7 @@ const i18n = {
     tg_paircode: 'Pairing code',
     tg_pair_hint: 'Send this code to your bot on Telegram to link your account (valid 10 minutes).',
     tg_advanced: 'Advanced: local Bot API server (up to 2GB, original quality)',
+    tg_local_save: 'Save',
     tg_local_note: 'Run the server with your own credentials from my.telegram.org; leave empty to use the cloud (50MB send / 20MB receive).',
     tg_local_confirm_loopback: 'Local Bot API server ({url}) — the token will be sent to a server running on your own machine. Save?',
     tg_local_confirm_external: 'Warning: a Bot API server outside your machine ({url}) — the token will be sent to it outside your machine. Confirm saving?',
@@ -754,6 +763,13 @@ const i18n = {
     'u.swap_failed': 'Could not replace the yt-dlp binary with the new copy',
     'u.updated': 'yt-dlp was updated',
     'u.probe_rollback': 'The new copy failed its version probe — the previous copy was restored',
+    tg_secret_saved_placeholder: 'Saved & encrypted — type a new value to replace',
+    dl_playlist_fail_part: ' · {fail} failed',
+    size_b: 'B',
+    size_kb: 'KB',
+    size_mb: 'MB',
+    size_gb: 'GB',
+    size_tb: 'TB',
   },
 } as const;
 
@@ -830,6 +846,8 @@ export function errText(err: unknown): string {
 }
 
 export function applyLang(): void {
+  const saved = localStorage.getItem('hl.lang');
+  if (saved === 'en' || saved === 'ar') lang = saved;
   document.documentElement.lang = lang;
   document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
@@ -874,6 +892,12 @@ function paintLangButtons(): void {
   }
 }
 
+let onLangChangePersist: (() => Promise<void>) | null = null;
+
+export function setLangPersistHook(fn: () => Promise<void>): void {
+  onLangChangePersist = fn;
+}
+
 export function wireLang(): void {
   document.getElementById('lang-toggle')?.addEventListener('click', (ev) => {
     // ج-١ (0.3.0): «EN» يختار الإنجليزية و«AR» العربية — **لا قلب**: الضغط على
@@ -887,7 +911,11 @@ export function wireLang(): void {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
     paintLangButtons();
-    location.reload(); // simplest reliable full relabel
+    if (onLangChangePersist) {
+      void onLangChangePersist().catch(() => {}).finally(() => location.reload());
+    } else {
+      location.reload(); // simplest reliable full relabel
+    }
   });
   paintLangButtons();
 }

@@ -24,6 +24,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const rustConst = require('./lib/rust-const.cjs');
 
 const SPEC_VERSION = '1.5';
 const TOOL_NAME = 'haramlite-sbom';
@@ -111,8 +112,8 @@ function readCargoLock(root) {
 
 /** محلّل حدّي لقسم `packages:` في pnpm-lock.yaml (v9).
  *  المفاتيح بصيغة `'@scope/name@1.2.3':` بإزاحة سطرين. */
-function readPnpmLock(root) {
-  const lockPath = path.join(root, 'pnpm-lock.yaml');
+function readPnpmLock(root, relPath = 'pnpm-lock.yaml') {
+  const lockPath = path.join(root, relPath);
   if (!fs.existsSync(lockPath)) return { packages: [], lockfileVersion: null };
   const lines = fs.readFileSync(lockPath, 'utf8').split(/\r?\n/);
   const lv = (lines.find((l) => /^lockfileVersion:/.test(l)) || '').replace(/[^0-9.]/g, '');
@@ -142,9 +143,10 @@ function readPnpmLock(root) {
 
 /** رخصة حزمة Node من نسختها المثبّتة فعلاً في مخزن pnpm.
  *  تُعاد `null` إن لم تكن مثبّتة (حزم منصّات أخرى) — ولا تُخترع رخصة. */
-function nodeLicense(root, name, version) {
+function nodeLicense(root, name, version, subDir = '') {
   const dir = path.join(
     root,
+    subDir,
     'node_modules',
     '.pnpm',
     `${name.replace(/\//g, '+')}@${version}`,
@@ -202,13 +204,68 @@ function npmRef(name, version) {
   return `pkg:npm/${name.startsWith('@') ? '%40' + name.slice(1) : name}@${version}`;
 }
 
+function bundledRef(asset) {
+  return `pkg:generic/haramlite-bundled/${encodeURIComponent(asset)}@assets-v1`;
+}
+
+function readBundledComponents(root) {
+  const repairPath = path.join(root, 'src-tauri', 'src', 'repair.rs');
+  if (!fs.existsSync(repairPath)) return [];
+  const src = fs.readFileSync(repairPath, 'utf8');
+  const parsed = rustConst.parseRepairComponents(src);
+  if (!parsed.found || parsed.missingField) return [];
+  let ytManifestCount = null;
+  const ytManifestPath = path.join(root, 'qa', 'yt-dlp-manifest.json');
+  if (fs.existsSync(ytManifestPath)) {
+    try {
+      const m = JSON.parse(fs.readFileSync(ytManifestPath, 'utf8'));
+      const cnt = Number(m.file_count) || (m.files && typeof m.files === 'object' ? Object.keys(m.files).length : 0);
+      if (cnt > 0) ytManifestCount = cnt;
+    } catch {
+      ytManifestCount = null;
+    }
+  }
+  return [...parsed.components]
+    .sort((a, b) => a.asset.localeCompare(b.asset))
+    .map((c) => {
+      const ref = bundledRef(c.asset);
+      const properties = [
+        { name: 'haramlite:component_key', value: c.key },
+        { name: 'haramlite:install_path', value: `${c.subdir}/${c.local}` },
+        { name: 'haramlite:source', value: 'src-tauri/src/repair.rs COMPONENTS' },
+        { name: 'haramlite:license_reference', value: 'THIRD-PARTY-NOTICES.md' },
+      ];
+      if (c.key === 'yt-dlp' && ytManifestCount !== null) {
+        properties.push({ name: 'haramlite:manifest_file_count', value: String(ytManifestCount) });
+      }
+      return {
+        type: c.key === 'model' ? 'machine-learning-model' : 'application',
+        'bom-ref': ref,
+        name: c.asset,
+        version: 'assets-v1',
+        purl: ref,
+        scope: 'required',
+        hashes: [{ alg: 'SHA-256', content: c.sha256.toLowerCase() }],
+        properties,
+      };
+    });
+}
+
 function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
   const cargo = readCargoGraph(root);
   const lock = readCargoLock(root);
-  const pnpm = readPnpmLock(root);
+  const pnpm = readPnpmLock(root, 'pnpm-lock.yaml');
+  const pnpmWorker = readPnpmLock(root, path.join('worker', 'pnpm-lock.yaml'));
+  const bundledComponents = readBundledComponents(root);
 
   log(`  قياس Cargo: cargo metadata=${cargo.packages.length} حزمة · Cargo.lock=${lock.count} كتلة`);
-  log(`  قياس Node : pnpm-lock packages=${pnpm.packages.length} حزمة (lockfileVersion ${pnpm.lockfileVersion})`);
+  log(
+    `  قياس Node : pnpm-lock packages=${pnpm.packages.length} حزمة (lockfileVersion ${pnpm.lockfileVersion})` +
+      (pnpmWorker.lockfileVersion ? ` · worker=${pnpmWorker.packages.length} (lockfileVersion ${pnpmWorker.lockfileVersion})` : '')
+  );
+  if (bundledComponents.length) {
+    log(`  قياس الثنائيات المحزومة: ${bundledComponents.length} من repair.rs COMPONENTS`);
+  }
 
   // ── الحارس: لا SBOM بمصدرين متناقضين ──
   if (verifyCounts && cargo.packages.length !== lock.count) {
@@ -249,13 +306,39 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
     components.push(comp);
   }
 
-  // ── Node ──
-  const sortedNode = [...pnpm.packages].sort((a, b) =>
+  // ── Node (root + worker deduplicated by name@version) ──
+  const npmByKey = new Map();
+  for (const p of pnpm.packages) {
+    const key = `${p.name}@${p.version}`;
+    if (!npmByKey.has(key)) npmByKey.set(key, { name: p.name, version: p.version, workspaces: new Set() });
+    npmByKey.get(key).workspaces.add('root');
+  }
+  const workerOnlyKeys = new Set();
+  for (const p of pnpmWorker.packages) {
+    const key = `${p.name}@${p.version}`;
+    if (!npmByKey.has(key)) {
+      npmByKey.set(key, { name: p.name, version: p.version, workspaces: new Set() });
+      workerOnlyKeys.add(key);
+    }
+    npmByKey.get(key).workspaces.add('worker');
+  }
+  const sortedNode = [...npmByKey.values()].sort((a, b) =>
     a.name === b.name ? a.version.localeCompare(b.version) : a.name.localeCompare(b.name)
   );
   let nodeLicensed = 0;
   for (const p of sortedNode) {
-    const { license, source } = nodeLicense(root, p.name, p.version);
+    const wsOrder = ['root', 'worker'].filter((w) => p.workspaces.has(w));
+    const licInfo = wsOrder.includes('root')
+      ? nodeLicense(root, p.name, p.version, '')
+      : nodeLicense(root, p.name, p.version, 'worker');
+    if (!licInfo.license && wsOrder.includes('worker')) {
+      const workerLic = nodeLicense(root, p.name, p.version, 'worker');
+      if (workerLic.license) {
+        licInfo.license = workerLic.license;
+        licInfo.source = workerLic.source;
+      }
+    }
+    const { license, source } = licInfo;
     const comp = {
       type: 'library',
       'bom-ref': npmRef(p.name, p.version),
@@ -263,6 +346,7 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
       version: p.version,
       purl: npmRef(p.name, p.version),
       scope: 'required',
+      properties: [{ name: 'haramlite:workspace', value: wsOrder.join(',') }],
     };
     const lic = licenseEntry(license);
     if (lic) {
@@ -270,10 +354,15 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
       nodeLicensed++;
     } else {
       // إفصاح لا صمت: الرخصة غير معروفة لأن الحزمة غير مثبّتة على هذا الجهاز.
-      comp.properties = [{ name: 'haramlite:license_status', value: 'unknown (package not present in node_modules)' }];
+      comp.properties.push({ name: 'haramlite:license_status', value: 'unknown (package not present in node_modules)' });
     }
-    if (source) comp.properties = [...(comp.properties || []), { name: 'haramlite:license_source', value: source }];
+    if (source) comp.properties.push({ name: 'haramlite:license_source', value: source });
     components.push(comp);
+  }
+
+  // ── Bundled binaries (repair.rs COMPONENTS) ──
+  for (const b of bundledComponents) {
+    components.push(b);
   }
 
   // بصمة مجموعة المكوّنات: تُثبت أن المجموعة نفسها في كل تشغيل، وإن اختلف
@@ -282,6 +371,33 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
     .createHash('sha256')
     .update(JSON.stringify(components.map((c) => [c['bom-ref'], c.licenses || null])))
     .digest('hex');
+
+  const metaProps = [
+    { name: 'haramlite:cargo_components', value: String(sortedCargo.length) },
+    { name: 'haramlite:node_components', value: String(sortedNode.length) },
+    { name: 'haramlite:worker_node_components', value: String(pnpmWorker.packages.length) },
+    { name: 'haramlite:node_unique_components', value: String(sortedNode.length) },
+    { name: 'haramlite:bundled_binary_components', value: String(bundledComponents.length) },
+    { name: 'haramlite:total_components', value: String(components.length) },
+    { name: 'haramlite:cargo_measured_by', value: 'cargo metadata --format-version 1 --locked' },
+    { name: 'haramlite:cargo_cross_checked_against', value: `src-tauri/Cargo.lock [[package]] == ${lock.count}` },
+    { name: 'haramlite:node_measured_by', value: `pnpm-lock.yaml packages: (lockfileVersion ${pnpm.lockfileVersion})` },
+    { name: 'haramlite:components_digest_sha256', value: digest },
+    { name: 'haramlite:license_coverage', value: `cargo ${cargoLicensed}/${sortedCargo.length}, node ${nodeLicensed}/${sortedNode.length}` },
+    { name: 'haramlite:dependency_edges', value: 'omitted by design (components-only SBOM; see scripts/sbom.cjs header)' },
+  ];
+  if (pnpmWorker.packages.length > 0) {
+    metaProps.push({
+      name: 'haramlite:worker_measured_by',
+      value: `worker/pnpm-lock.yaml packages: (lockfileVersion ${pnpmWorker.lockfileVersion})`,
+    });
+  }
+  if (bundledComponents.length > 0) {
+    metaProps.push({
+      name: 'haramlite:bundled_measured_by',
+      value: 'src-tauri/src/repair.rs COMPONENTS (pinned SHA-256)',
+    });
+  }
 
   const sbom = {
     bomFormat: 'CycloneDX',
@@ -299,17 +415,7 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
         purl: cargoRef('haramlite-rs', appVersion),
         licenses: licenseEntry('MIT') ? [{ license: { id: 'MIT' } }] : undefined,
       },
-      properties: [
-        { name: 'haramlite:cargo_components', value: String(sortedCargo.length) },
-        { name: 'haramlite:node_components', value: String(sortedNode.length) },
-        { name: 'haramlite:total_components', value: String(components.length) },
-        { name: 'haramlite:cargo_measured_by', value: 'cargo metadata --format-version 1 --locked' },
-        { name: 'haramlite:cargo_cross_checked_against', value: `src-tauri/Cargo.lock [[package]] == ${lock.count}` },
-        { name: 'haramlite:node_measured_by', value: `pnpm-lock.yaml packages: (lockfileVersion ${pnpm.lockfileVersion})` },
-        { name: 'haramlite:components_digest_sha256', value: digest },
-        { name: 'haramlite:license_coverage', value: `cargo ${cargoLicensed}/${sortedCargo.length}, node ${nodeLicensed}/${sortedNode.length}` },
-        { name: 'haramlite:dependency_edges', value: 'omitted by design (components-only SBOM; see scripts/sbom.cjs header)' },
-      ],
+      properties: metaProps,
     },
     components,
   };
@@ -330,7 +436,11 @@ function buildSbom({ root, appVersion, verifyCounts = true, log = () => {} }) {
 
   const counts = {
     cargo: sortedCargo.length,
-    node: sortedNode.length,
+    node: pnpm.packages.length,
+    workerNode: pnpmWorker.packages.length,
+    nodeUnique: sortedNode.length,
+    workerNodeAdded: workerOnlyKeys.size,
+    bundledBinaries: bundledComponents.length,
     total: components.length,
     cargoLockBlocks: lock.count,
     cargoLicensed,

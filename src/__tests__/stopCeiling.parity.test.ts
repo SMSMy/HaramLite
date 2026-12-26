@@ -16,7 +16,24 @@
  */
 import { describe, expect, it } from 'vitest';
 import PIPELINE_RS from '../../src-tauri/src/pipeline.rs?raw';
-import TELEGRAM_RS from '../../src-tauri/src/telegram.rs?raw';
+import telegramModRs from '../../src-tauri/src/telegram/mod.rs?raw';
+import telegramApiRs from '../../src-tauri/src/telegram/api.rs?raw';
+import telegramSecurityRs from '../../src-tauri/src/telegram/security.rs?raw';
+import telegramQueueRs from '../../src-tauri/src/telegram/queue.rs?raw';
+import telegramStateRs from '../../src-tauri/src/telegram/state.rs?raw';
+import telegramI18nRs from '../../src-tauri/src/telegram/i18n.rs?raw';
+import telegramIdentityRs from '../../src-tauri/src/telegram/identity.rs?raw';
+import telegramJobsRs from '../../src-tauri/src/telegram/jobs.rs?raw';
+const TELEGRAM_RS = [
+  telegramModRs,
+  telegramApiRs,
+  telegramSecurityRs,
+  telegramQueueRs,
+  telegramStateRs,
+  telegramI18nRs,
+  telegramIdentityRs,
+  telegramJobsRs,
+].join('\n');
 import JOBS_TS from '../jobs.ts?raw';
 import I18N_TS from '../i18n.ts?raw';
 import PODCAST_HTML from '../../docs/guides/remove-music-from-podcast.html?raw';

@@ -2,10 +2,14 @@ name = "haramlite-tg-broker"
 main = "src/index.ts"
 compatibility_date = "2025-11-01"
 workers_dev = false
+preview_urls = false
 
 routes = [
   { pattern = "tg.haramlite.com", custom_domain = true }
 ]
+
+[observability]
+enabled = true
 
 [vars]
 MANAGER_BOT_USERNAME = "HaramLite_bot"
@@ -40,6 +44,13 @@ name = "RL_REPLACE"
 namespace_id = "1003"
 [ratelimits.simple]
 limit = 10
+period = 60
+
+[[ratelimits]]
+name = "RL_ACK"
+namespace_id = "1004"
+[ratelimits.simple]
+limit = 30
 period = 60
 
 [triggers]

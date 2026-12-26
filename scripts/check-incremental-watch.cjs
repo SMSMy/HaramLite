@@ -562,6 +562,28 @@ const MUTANTS_B = [
         return len > 4;
       } finally { wm.close(); }
     }],
+  ['م23: مسار mse يتجاهل mapFullToCut ويرجع tFull الخام ⇒ الصوت يسبق الفيديو بفارق الصمت المقصوص',
+    (s2) => MUST_CHANGE(s2, 'if (inc && inc.seekServe) return tFull;', 'if (inc) return tFull;'),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const { w: wm } = await makeWindow({ responder: async () => ({ ok: true }), src: mutatedSrc });
+      try {
+        const v = hl(wm).resolveAudioPos(14.8, [[0, 0.15], [1.35, 199.95]], { mode: 'mse' });
+        return Math.abs(v - 13.6) > 0.5;
+      } finally { wm.close(); }
+    }],
+  ['م24: تجاهل produced في openPageAudio ⇒ الملفات المكتملة > 256KB تسلك مسار MSE بدل full',
+    (s2) => MUST_CHANGE(s2, 'if (first.done || first.produced === true)', 'if (first.done)'),
+    async (_w2, _sent2, _blobs2, mutatedSrc) => {
+      const grow = (offset) => (offset === 0
+        ? { ok: true, file: { total: 4, offset: 0, data: hex([1, 2]), done: false, produced: true } }
+        : { ok: true, file: { total: 4, offset: 2, data: hex([3, 4]), done: true, produced: true } });
+      const { w: wm } = await makeWindow({ responder: async (m) => grow(m.offset), withMSE: true, src: mutatedSrc });
+      try {
+        const opened = await hl(wm).openPageAudio(null, () => 0, () => 30);
+        if (opened && opened.mode === 'mse' && typeof opened.abort === 'function') opened.abort();
+        return opened.mode !== 'full';
+      } finally { wm.close(); }
+    }],
 ];
 
 async function selfcheck() {
@@ -706,7 +728,7 @@ async function main() {
     const ov = w.document.getElementById('haramlite-priority-overlay');
     const btn = ov ? ov.querySelector('button') : null;
     report('⑥ الطبقة تُبنى بأيقونة ونصّ وزرّ',
-      !!ov && !!ov.querySelector('img') && !!btn && (ov.textContent.includes('المعالجة لم تصل إلى هنا بعد') || ov.textContent.includes('Processing has not reached this point yet')),
+      !!ov && !!ov.querySelector('svg, img') && !!btn && (ov.textContent.includes('المعالجة لم تصل إلى هنا بعد') || ov.textContent.includes('Processing has not reached this point yet')),
       ov ? 'بنية ناقصة' : 'الطبقة غائبة');
     if (btn) btn.click();
     await sleep(20);
@@ -1553,6 +1575,82 @@ async function main() {
         JSON.stringify({ pureDownloadBlocked, pollsDuringDownload, watchDuringDownload: !!watchDuringDownload, clipPollsDuringRun, beforeReadyWatch: !!beforeReadyWatch, afterReadyWatch: !!afterReadyWatch }));
       w.close();
     }
+  }
+
+  /* ㉖ إصلاح تزامن الصوت والفيديو: resolveAudioPos يطبّق mapFullToCut على مسار mse،
+     وجلسة startWatch على mse تعيد إرساء صوت إلى 13.6 لا 14.8 عند t=14.8،
+     وopenPageAudio على ملف مكتمل > شريحة واحدة (produced:true, done:false) تسلك مسار full. */
+  {
+    const { w } = await makeWindow({ responder: async () => ({ ok: true }), src: CONTENT });
+    const R = hl(w).resolveAudioPos;
+    const k = [[0, 0.15], [1.35, 199.95]];
+    const vMse = R(14.8, k, { mode: 'mse' });
+    const vFull = R(14.8, k, null);
+    const vUnits = R(14.8, k, { seekServe: () => {} });
+    const vDeck = R(14.8, k, { mapTime: () => 7.25, seekServe: () => {} });
+    report('㉖ resolveAudioPos: mse/full يطرحان الصمت المقصوص (13.6)، units يبقى 14.8، deck يفوض mapTime (7.25)',
+      Math.abs(vMse - 13.6) < 1e-6 && Math.abs(vFull - 13.6) < 1e-6 && Math.abs(vUnits - 14.8) < 1e-6 && Math.abs(vDeck - 7.25) < 1e-6,
+      JSON.stringify({ vMse, vFull, vUnits, vDeck }));
+    w.close();
+  }
+  {
+    const grow = (offset) => (offset === 0
+      ? { ok: true, file: { total: 4, offset: 0, data: hex([1, 2]), done: false, produced: true } }
+      : { ok: true, file: { total: 4, offset: 2, data: hex([3, 4]), done: true, produced: true } });
+    const { w, blobs } = await makeWindow({ responder: async (m) => grow(m.offset), withMSE: true });
+    const opened = await hl(w).openPageAudio(null, () => 0, () => 30);
+    report('㉖ openPageAudio مع produced:true على ملف > شريحة واحدة يسلك مسار full ويجمع 4 بايتات كاملة',
+      !!opened && opened.mode === 'full' && blobs.length === 1 && blobs[0].size === 4,
+      JSON.stringify({ mode: opened && opened.mode, blobs: blobs.length, size: blobs[0] && blobs[0].size }));
+    w.close();
+  }
+  {
+    const keptFix = [[0, 0.15], [1.35, 199.95]];
+    const grow = (offset) => (offset === 0
+      ? { ok: true, file: { total: 4, offset: 0, data: hex([1, 2]), done: false } }
+      : { ok: true, file: { total: 4, offset: 2, data: hex([3, 4]), done: true } });
+    const responder = async (m) => {
+      if (m.type === 'status') return { ok: true, state: { running: null, last: { ok: true, url: 'https://www.youtube.com/watch?v=abc', seconds: 60, kept: keptFix } } };
+      if (m.type === 'result_file') return grow(m.offset);
+      return { ok: true };
+    };
+    const { w } = await makeWindow({ responder, withMSE: true });
+    const audios = [];
+    const RealA = w.Audio;
+    w.Audio = class extends RealA {
+      constructor(...a) {
+        super(...a);
+        Object.defineProperty(this, 'duration', { configurable: true, value: 200 });
+        Object.defineProperty(this, 'buffered', { configurable: true, value: { length: 1, start: () => 0, end: () => 200 } });
+        audios.push(this);
+      }
+    };
+    let btn = null;
+    for (let i = 0; i < 25 && !btn; i++) { await sleep(150); btn = w.document.querySelector('#haramlite-yt-watch'); }
+    if (!btn) {
+      report('㉖ جلسة mse حيّة: إعادة الإرساء تستخدم mapFullToCut (13.6 لا 14.8)', false, 'الزرّ لم يُحقن');
+    } else {
+      btn.click();
+      await sleep(60);
+      if (MS_LOG[0]) MS_LOG[0]._fire('sourceopen');
+      await sleep(30);
+      if (audios[0]) {
+        Object.defineProperty(audios[0], 'currentTime', { configurable: true, writable: true, value: 5 });
+        audios[0].dispatchEvent(new w.Event('loadedmetadata'));
+      }
+      await sleep(80);
+      const vid = w.document.querySelector('video');
+      if (vid) vid.currentTime = 14.8;
+      btn.click(); // unfiltered
+      await sleep(40);
+      btn.click(); // returnToFiltered => setAudioTime('sw-return', audioPos(), true)
+      await sleep(40);
+      const ct = audios[0] ? audios[0].currentTime : -1;
+      report('㉖ جلسة mse حيّة: العودة للفلترة عند t=14.8 ترسي الصوت على 13.6 (13.6 = mapFullToCut)',
+        audios[0] && Math.abs(ct - 13.6) < 0.05,
+        JSON.stringify({ ct, expected: 13.6 }));
+    }
+    w.close();
   }
 
   console.log('');

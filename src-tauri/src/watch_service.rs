@@ -90,6 +90,12 @@ pub fn cancel_current() {
         h.cancel_file.store(true, Ordering::SeqCst);
         tracing::warn!(target: "watch", "أُرسل إلغاء ملف المراقبة الجاري");
     }
+    // `F-P1-13d`: إلغاء مهام `"watch"` النشطة في `slots` لإنهاء الانتظار أو قتل الأداة فوراً.
+    for j in slots::active_jobs() {
+        if j.label == "watch" {
+            slots::cancel_job(j.id);
+        }
+    }
 }
 
 /// Persistent done-set: inputs already processed in EARLIER sessions must not
@@ -140,8 +146,11 @@ fn is_media(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Never touch our own outputs or obvious temp files.
+/// Never touch our own outputs, directories, or obvious temp files (`F-P1-15`).
 fn candidate_ok(p: &Path) -> bool {
+    if !p.is_file() {
+        return false;
+    }
     if !is_media(p) {
         return false;
     }
@@ -278,6 +287,7 @@ fn skip(p: &Path, reason: &str) {
 /// فشلاً أم رفضَ حارس) تدخل الملف الدائم — ف**فشلٌ نهائي لم يُعَد مُحاولةُه
 /// على إقلاعٍ تالٍ أبداً** رغم أن سببه (قرص ممتلئ، أداة غائبة، ملف تالف
 /// عابراً) قد يزول.
+#[derive(Debug, PartialEq, Eq)]
 enum WatchOutcome {
     /// نجح الفصل — **الوحيد** الذي يدخل الملف الدائم (لا إعادة على إقلاع).
     Success,
@@ -384,23 +394,25 @@ fn process_watched(
         "watch",
         &p,
         &out_dir,
-        opts.mode,
-        opts.kind,
-        opts.keep_inst,
-        true,
-        opts.cuda,
-        &|pct| {
-            emit(
-                "watch-progress",
-                serde_json::json!({ "path": name, "pct": pct.clamp(0.0, 1.0) }),
-            );
-            !stop.load(Ordering::SeqCst) && !cancel_file.load(Ordering::SeqCst)
+        slots::SeparateOptions {
+            mode: opts.mode,
+            kind: opts.kind,
+            keep_instrumental: opts.keep_inst,
+            keep_vocals: true,
+            use_cuda: opts.cuda,
         },
-        &|stage, pct| {
-            let _ = (stage, pct);
+        slots::SeparateHooks {
+            progress: &|pct| {
+                emit(
+                    "watch-progress",
+                    serde_json::json!({ "path": name, "pct": pct.clamp(0.0, 1.0) }),
+                );
+                !stop.load(Ordering::SeqCst) && !cancel_file.load(Ordering::SeqCst)
+            },
+            stage: &|_, _| {},
+            sink: None,
+            priority: None,
         },
-        None,
-        None,
     );
 
     match out {
@@ -422,16 +434,48 @@ fn process_watched(
             WatchOutcome::Success
         }
         Err(e) => {
+            let outcome = watch_error_outcome(
+                &e,
+                stop.load(Ordering::SeqCst),
+                cancel_file.load(Ordering::SeqCst),
+            );
+            let cancelled = outcome == WatchOutcome::Transient;
             emit(
                 "watch-done",
-                serde_json::json!({ "path": name, "ok": false, "error": e.to_string() }),
+                serde_json::json!({
+                    "path": name,
+                    "ok": false,
+                    "cancelled": cancelled,
+                    "error": e.to_string()
+                }),
             );
-            tracing::warn!(target: "watch", "failed: {name}: {e}");
-            if opts.notify {
-                sys_notify("فشلت المعالجة (مجلد المراقبة)", &name);
+            if cancelled {
+                tracing::info!(target: "watch", "cancelled: {name}");
+            } else {
+                tracing::warn!(target: "watch", "failed: {name}: {e}");
+                if opts.notify {
+                    sys_notify("فشلت المعالجة (مجلد المراقبة)", &name);
+                }
             }
-            WatchOutcome::FailedTerminal
+            outcome
         }
+    }
+}
+
+/// `F-P1-13d`: يميّز الإلغاء عن الفشل النهائي في مجلد المراقبة حتى يعيد
+/// `WatchOutcome::Transient` ولا يسمّم `seen`.
+fn is_watch_cancelled(err: &str, stopped: bool, cancelled_file: bool) -> bool {
+    stopped
+        || cancelled_file
+        || err == crate::pipeline::CANCELLED_BY_USER
+        || err == crate::proc::CANCELLED
+}
+
+fn watch_error_outcome(err: &str, stopped: bool, cancelled_file: bool) -> WatchOutcome {
+    if is_watch_cancelled(err, stopped, cancelled_file) {
+        WatchOutcome::Transient
+    } else {
+        WatchOutcome::FailedTerminal
     }
 }
 
@@ -482,9 +526,10 @@ fn run_watch(
         .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>)
         .map_err(|e| e.to_string())
     };
-    let ok = watch_receive_loop(
+    let _ = watch_receive_loop(
         &stop,
         &cancel_file,
+        &watcher_ok,
         &dir,
         &opts,
         &fp,
@@ -493,7 +538,6 @@ fn run_watch(
         install(),
         &|p, o, s, c| process_watched(p.to_path_buf(), o, s, c),
     );
-    watcher_ok.store(ok, Ordering::SeqCst);
 }
 
 /// حلقة استقبال مجلد المراقبة — بعقدَي حقن (ب2): نتيجة تثبيت المراقب
@@ -511,6 +555,7 @@ fn run_watch(
 fn watch_receive_loop(
     stop: &AtomicBool,
     cancel_file: &AtomicBool,
+    watcher_ok: &AtomicBool,
     dir: &Path,
     opts: &WatchOpts,
     fp: &str,
@@ -526,7 +571,7 @@ fn watch_receive_loop(
     let mut done = load_done_keys_at(&done_path(), fp);
 
     // المراقب الحيّ يُمسَك هنا حتى نهاية الحلقة (عمرُه عمرُها)، والنجاح
-    // يُعلَّم ليقرأه `apply_settings` (ب2: تعليم الحالة).
+    // يُعلَّم **فوراً قبل دخول الحلقة** ليقرأه `apply_settings` (`F-P1-15`).
     let (_live_watcher, installed_ok): (Option<Box<dyn notify::Watcher + Send>>, bool) =
         match install {
             Ok(mut watcher) => {
@@ -550,6 +595,7 @@ fn watch_receive_loop(
                 (None, false)
             }
         };
+    watcher_ok.store(installed_ok, Ordering::SeqCst);
 
     let mut last_rescan = std::time::Instant::now();
     loop {
@@ -559,54 +605,48 @@ fn watch_receive_loop(
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(path) => {
                 if !candidate_ok(&path) {
-                    continue;
-                }
-                if active.contains(&path) {
-                    continue; // already being processed right now
-                }
-                let Some(key) = key_of(&path) else { continue };
-                if done.contains(&key) {
-                    continue; // finished in an earlier session — never again
-                }
-                if !seen.insert(key.clone()) {
-                    continue;
-                }
-                active.insert(path.clone());
-                let outcome = process(&path, opts, stop, cancel_file);
-                cancel_file.store(false, Ordering::SeqCst);
-                active.remove(&path);
-                // re-key AFTER processing: wait_stable may have settled the
-                // file at a different size — remember the final key so the
-                // next rescan does not process the same file twice.
-                let final_key = key_of(&path).unwrap_or_else(|| key.clone());
-                // **ب3**: المجموعة الدائمة للنجاح وحده. الفشل النهائي ورفضُ
-                // الحارس في ذاكرة الجلسة حصراً (تحذيرٌ مُسمّى) فتُعاد محاولة
-                // الملف على إقلاعٍ تالٍ؛ والمؤقّت يُنسي مفتاحه المسبق كما كان.
-                if outcome.session_skip() {
-                    seen.insert(final_key.clone());
-                } else {
-                    // Transient (still copying / cancelled): forget the
-                    // pre-key so a later rescan retries instead of skipping
-                    // forever (functional gap: seen-poisoning).
-                    seen.remove(&key);
-                }
-                if outcome.persist_done() {
-                    done.insert(final_key);
-                    save_done_keys_at(&done_path(), fp, &done);
-                }
-                if let Some(note) = outcome.session_note() {
-                    tracing::warn!(target: "watch", "{}", note);
+                    // السماح بفحص المسح الدوري حتى مع تدفّق أحداث متواصل (`F-P1-15`).
+                } else if !active.contains(&path) {
+                    if let Some(key) = key_of(&path) {
+                        if !done.contains(&key) && seen.insert(key.clone()) {
+                            active.insert(path.clone());
+                            let outcome = process(&path, opts, stop, cancel_file);
+                            cancel_file.store(false, Ordering::SeqCst);
+                            active.remove(&path);
+                            // re-key AFTER processing: wait_stable may have settled the
+                            // file at a different size — remember the final key so the
+                            // next rescan does not process the same file twice.
+                            let final_key = key_of(&path).unwrap_or_else(|| key.clone());
+                            // **ب3**: المجموعة الدائمة للنجاح وحده. الفشل النهائي ورفضُ
+                            // الحارس في ذاكرة الجلسة حصراً (تحذيرٌ مُسمّى) فتُعاد محاولة
+                            // الملف على إقلاعٍ تالٍ؛ والمؤقّت يُنسي مفتاحه المسبق كما كان.
+                            if outcome.session_skip() {
+                                seen.insert(final_key.clone());
+                            } else {
+                                // Transient (still copying / cancelled): forget the
+                                // pre-key so a later rescan retries instead of skipping
+                                // forever (functional gap: seen-poisoning).
+                                seen.remove(&key);
+                            }
+                            if outcome.persist_done() {
+                                done.insert(final_key);
+                                save_done_keys_at(&done_path(), fp, &done);
+                            }
+                            if let Some(note) = outcome.session_note() {
+                                tracing::warn!(target: "watch", "{}", note);
+                            }
+                        }
+                    }
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // periodic rescan — the safety net for missed events، وب2:
-                // هو أيضًا شبكة المراقب الفاشل كله.
-                if last_rescan.elapsed().as_secs() >= opts.rescan_secs {
-                    last_rescan = std::time::Instant::now();
-                    sweep(dir, tx);
-                }
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        // `F-P1-15`: فحص المسح الدوري خارج فرع `Timeout` وحده حتى لا تحجب
+        // الأحداث المتواصلة شبكة المسح الدوري أبداً.
+        if last_rescan.elapsed().as_secs() >= opts.rescan_secs {
+            last_rescan = std::time::Instant::now();
+            sweep(dir, tx);
         }
     }
     tracing::info!(target: "watch", "watch stopped: {}", dir.display());
@@ -776,10 +816,13 @@ mod tests {
         let cancel2 = cancel_file.clone();
         let d2 = dir.clone();
         let o2 = opts.clone();
+        let watcher_ok = Arc::new(AtomicBool::new(false));
+        let ok2 = watcher_ok.clone();
         let h = std::thread::spawn(move || {
             watch_receive_loop(
                 &stop2,
                 &cancel2,
+                &ok2,
                 &d2,
                 &o2,
                 "b2fp",
@@ -861,9 +904,11 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
         let h = std::thread::spawn(move || {
+            let ok = AtomicBool::new(false);
             watch_receive_loop(
                 &stop_in,
                 &cancel_in,
+                &ok,
                 &dir2,
                 &o2,
                 "b3fp",
@@ -903,9 +948,11 @@ mod tests {
         let cancel2 = Arc::new(AtomicBool::new(false));
         let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
         let h2 = std::thread::spawn(move || {
+            let ok = AtomicBool::new(false);
             watch_receive_loop(
                 &stop_in,
                 &cancel_in,
+                &ok,
                 &dir3,
                 &o3,
                 "b3fp",
@@ -964,9 +1011,11 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let (stop_in, cancel_in) = (stop.clone(), cancel.clone());
         let h = std::thread::spawn(move || {
+            let ok = AtomicBool::new(false);
             watch_receive_loop(
                 &stop_in,
                 &cancel_in,
+                &ok,
                 &dir2,
                 &o2,
                 "b3ok",
@@ -999,9 +1048,11 @@ mod tests {
         let cancel2 = Arc::new(AtomicBool::new(false));
         let (stop_in, cancel_in) = (stop2.clone(), cancel2.clone());
         let h2 = std::thread::spawn(move || {
+            let ok = AtomicBool::new(false);
             watch_receive_loop(
                 &stop_in,
                 &cancel_in,
+                &ok,
                 &dir3,
                 &o3,
                 "b3ok",
@@ -1133,5 +1184,219 @@ mod tests {
 
         *handle_lock() = None;
         handle.clear_poison(); // leave the process as we found it
+    }
+
+    /// `F-P1-15`: `watcher_ok` يُضبط فوراً قبل دخول حلقة الاستقبال (فلا يُعاد
+    /// تشغيل الخدمة عند تغيير اللغة مثلاً)، و`candidate_ok` يرفض المجلدات
+    /// والملفات غير القائمة، والمسح الدوري يعمل حتى مع تدفّق أحداث متواصل.
+    #[test]
+    fn f_p1_15_watcher_ok_live_and_language_change_does_not_restart() {
+        let dir = std::env::temp_dir().join(format!("hl_fp1_15_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake_dir_named_mp4 = dir.join("folder.mp4");
+        std::fs::create_dir_all(&fake_dir_named_mp4).unwrap();
+        assert!(
+            !candidate_ok(&fake_dir_named_mp4),
+            "مجلد يحمل امتداد وسائط يجب أن يُرفض بـis_file()"
+        );
+        assert!(
+            !candidate_ok(&dir.join("missing.mp3")),
+            "مسار غير موجود يجب أن يُرفض بـis_file()"
+        );
+
+        let real_file = dir.join("clip.mp3");
+        std::fs::write(&real_file, b"audio").unwrap();
+        assert!(candidate_ok(&real_file));
+
+        // تشغيل حلقة حقيقية بمراقب notify فعلي والتأكد من أن `watcher_ok` يصير
+        // `true` **أثناء** عمل الحلقة (قبل خروجها)، وأن تغيير اللغة لا يغيّر البصمة.
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_file = Arc::new(AtomicBool::new(false));
+        let watcher_ok = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let processed = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+        let p_rec = processed.clone();
+        let (s2, c2, ok2, d2, o2, tx_in) = (
+            stop.clone(),
+            cancel_file.clone(),
+            watcher_ok.clone(),
+            dir.clone(),
+            opts.clone(),
+            tx.clone(),
+        );
+        let h = std::thread::spawn(move || {
+            let w = notify::recommended_watcher(|_| {})
+                .map(|w| Box::new(w) as Box<dyn notify::Watcher + Send>)
+                .map_err(|e| e.to_string());
+            watch_receive_loop(
+                &s2,
+                &c2,
+                &ok2,
+                &d2,
+                &o2,
+                "fp1_15",
+                rx,
+                &tx_in,
+                w,
+                &move |p, _o, _s, _c| {
+                    p_rec.lock().unwrap().push(p.to_path_buf());
+                    WatchOutcome::Success
+                },
+            )
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !watcher_ok.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            watcher_ok.load(Ordering::SeqCst),
+            "watcher_ok يجب أن يصبح true فوراً أثناء عمل الحلقة لا بعد خروجها"
+        );
+
+        // إرسال حدث غير صالح باستمرار (قبل مهلة 2s) للتأكد من أن المسح الدوري
+        // يلتقط `real_file` دون انتظار `RecvTimeoutError::Timeout`.
+        let _ = tx.send(fake_dir_named_mp4.clone());
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while processed.lock().unwrap().is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            processed.lock().unwrap().as_slice(),
+            &[real_file],
+            "المسح الدوري يجب أن يعمل خارج Timeout حتى مع تدفّق أحداث غير مرشّحة"
+        );
+
+        // تغيير اللغة في الإعدادات لا يغيّر البصمة، ومع `watcher_ok == true` لا يُعاد التشغيل.
+        let s_ar = Settings {
+            watch_enabled: true,
+            watch_path: Some(dir.to_string_lossy().into_owned()),
+            lang: "ar".into(),
+            ..Settings::default()
+        };
+        let mut s_en = s_ar.clone();
+        s_en.lang = "en".into();
+        assert_eq!(fingerprint(&s_ar), fingerprint(&s_en));
+        assert!(
+            !should_restart_service(
+                fingerprint(&s_ar) == fingerprint(&s_en),
+                watcher_ok.load(Ordering::SeqCst)
+            ),
+            "تغيير اللغة مع مراقب حيّ يجب ألّا يعيد تشغيل watch_service"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        let _ = h.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `F-P1-13d`: إلغاء معالجة ملف مراقَب يعيد `WatchOutcome::Transient` فلا
+    /// يسمّم `seen` ويُعاد معالجته في الدورة التالية.
+    #[test]
+    fn f_p1_13d_cancelled_watch_returns_transient_and_does_not_poison_seen() {
+        assert_eq!(
+            watch_error_outcome(crate::pipeline::CANCELLED_BY_USER, false, false),
+            WatchOutcome::Transient
+        );
+        assert_eq!(
+            watch_error_outcome(crate::proc::CANCELLED, false, false),
+            WatchOutcome::Transient
+        );
+        assert_eq!(
+            watch_error_outcome("any error", false, true),
+            WatchOutcome::Transient
+        );
+        assert_eq!(
+            watch_error_outcome("any error", true, false),
+            WatchOutcome::Transient
+        );
+        assert_eq!(
+            watch_error_outcome("real codec failure", false, false),
+            WatchOutcome::FailedTerminal
+        );
+
+        // قياس حلقة كاملة: المحاولة الأولى تُلغى (Transient) ⇒ المحاولة الثانية تُعالج وتنجح.
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = std::env::temp_dir().join(format!("hl_fp1_13d_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::env::set_var("HARAMLITE_DATA_DIR", &base);
+        let dir = base.join("watched");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("retry_after_cancel.mp3");
+        std::fs::write(&file, b"x").unwrap();
+
+        let opts = WatchOpts {
+            mode: Mode::Song,
+            kind: OutKind::Audio {
+                fmt: OutFormat::Mp3,
+            },
+            keep_inst: false,
+            cuda: false,
+            notify: false,
+            max_mb: 2048,
+            rescan_secs: 0,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_file = Arc::new(AtomicBool::new(false));
+        let ok = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (tx, rx) = mpsc::channel::<PathBuf>();
+        let (s2, c2, ok2, a2, d2, o2) = (
+            stop.clone(),
+            cancel_file.clone(),
+            ok.clone(),
+            attempts.clone(),
+            dir.clone(),
+            opts.clone(),
+        );
+        let _ = tx.send(file.clone());
+        let h = std::thread::spawn(move || {
+            watch_receive_loop(
+                &s2,
+                &c2,
+                &ok2,
+                &d2,
+                &o2,
+                "fp1_13d",
+                rx,
+                &tx,
+                Err("injected".into()),
+                &move |_p, _o, _s, _c| {
+                    let n = a2.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        watch_error_outcome(crate::pipeline::CANCELLED_BY_USER, false, true)
+                    } else {
+                        WatchOutcome::Success
+                    }
+                },
+            )
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while attempts.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        let _ = h.join();
+        assert!(
+            attempts.load(Ordering::SeqCst) >= 2,
+            "الملف الملغى يجب ألّا يتسمّم في seen ويجب إعادة التقاطه في المسح التالي"
+        );
+        std::env::remove_var("HARAMLITE_DATA_DIR");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

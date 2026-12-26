@@ -44,7 +44,7 @@
   <div id="ar-only-notice" role="status" aria-live="polite" class="hidden max-w-3xl mx-auto px-margin-mobile lg:px-margin-desktop pt-stack-md font-label-sm text-label-sm text-on-surface-variant" data-i18n-ar="" data-i18n-en="The page text is in Arabic. The interface is available in English, but the written content has no English edition yet."></div>
 <div class="doc">
   <h1 class="font-serif text-headline-lg text-cream-text border-b border-border-muted pb-2 mb-3" style="margin-top:1.5rem">سياسة خصوصية إضافة المتصفح — HaramLite Bridge</h1>
-  <p class="font-mono-code text-mono-code text-on-surface-variant">Chrome / Edge · آخر تحديث: 2026-09-12</p>
+  <p class="font-mono-code text-mono-code text-on-surface-variant">Chrome / Edge · آخر تحديث: 2026-12-26</p>
 
   <div class="lead">
     <p><strong>هذه الصفحة مخصّصة لإضافة المتصفح وحدها</strong> — وهي مقتطف حرفي من
@@ -70,9 +70,10 @@
   <h3>الصلاحيات ولماذا</h3>
   <ul>
     <li><code>nativeMessaging</code> — التخاطب مع تطبيق HaramLite الذي ثبّته أنت بنفسك.</li>
+    <li><code>storage</code> — حفظ تفضيلاتك المحلية فقط (وضع المعالجة Song/Clip ولغة الواجهة) في <code>chrome.storage.local</code>.</li>
     <li><code>contextMenus</code> — عنصر «أرسل إلى HaramLite» في قائمة الزر الأيمن.</li>
     <li><code>activeTab</code> — قراءة رابط التبويب النشط عند نقرك، وهذا كل ما تفعله.</li>
-    <li>الوصول إلى <code>youtube.com</code> — لإضافة زرَّي التحكم إلى مشغّل يوتيوب وتشغيل المشاهدة بعد إزالة الموسيقى داخل الصفحة. الإضافة <strong>لا</strong> تصل إلى أي موقع آخر.</li>
+    <li>الوصول إلى <code>https://*.youtube.com/*</code> كسكربت محتوى فقط — لإضافة زرّي التحكم إلى مشغّل يوتيوب وتشغيل المشاهدة بعد إزالة الموسيقى داخل الصفحة (ولا يعلن البيان أي <code>host_permissions</code> ولا يصل إلى أي موقع آخر).</li>
   </ul>
 
   <h3>ما لا تفعله الإضافة</h3>
@@ -85,7 +86,7 @@
 
   <h3>بيانات تُخزَّن على جهازك</h3>
   <ul>
-    <li><strong>خيار «تخطي الصمت»</strong> في صفحة يوتيوب: قيمة واحدة فقط (مفعّل/متوقّف) في تخزين الموقع المحلي للمتصفح. لا تُرسل لأي مكان.</li>
+    <li><strong>خيار «تخطي الصمت» ووضع المعالجة</strong> في صفحة يوتيوب: تفضيلان محليان فقط (وضع المعالجة ولغة الواجهة في <code>chrome.storage.local</code>، ومفتاح تخطي الصمت/الوضع القديم في تخزين الموقع المحلي للمتصفح). لا تُرسل لأي مكان.</li>
     <li><strong>تطبيق HaramLite المكتبي</strong> يخزّن إعداداته ونتائجه على جهازك. وفي حال تفعيل تكامل تيليجرام، يُخزَّن رمز البوت مشفّراً (Windows DPAPI) داخل <code>%LOCALAPPDATA%\com.harammute.haramlite\settings.json</code> — وهذا كله خارج نطاق عمل إضافة المتصفح.</li>
   </ul>
   <h3>ما لا تفعله الأداة بحال</h3>
@@ -100,7 +101,7 @@
   <hr>
   <h2 id="en" class="en" style="direction:ltr;text-align:left">Privacy Policy — HaramLite Bridge (English)</h2>
   <div class="en" style="direction:ltr;text-align:left">
-    <p class="font-mono-code text-mono-code text-on-surface-variant">Browser extension only · Last updated: 2026-09-12</p>
+    <p class="font-mono-code text-mono-code text-on-surface-variant">Browser extension only · Last updated: 2026-12-26</p>
     <div class="lead">
       <p><strong>This page covers the browser extension alone.</strong> It is taken verbatim from the
       <a href="PRIVACY.html">full privacy policy</a>, which also covers the desktop app, so the two never disagree.
@@ -111,9 +112,9 @@
     <ul>
       <li><strong>What it reads:</strong> the active tab's URL and only when you click the extension or "Send to HaramLite"; the YouTube page you are watching, used locally to add two player buttons and to run filtered watching; and the job name/state from your local app to show progress in the page.</li>
       <li><strong>Where it goes:</strong> to the HaramLite app on your own machine over the local Native Messaging channel. Nothing goes to the developer, to any server, or to any third party — the extension makes no network request at all, which you can verify by reading its files or watching your browser's network panel.</li>
-      <li><strong>Permissions:</strong> <code>nativeMessaging</code> (talk to the app you installed), <code>contextMenus</code> (the "Send to HaramLite" item), <code>activeTab</code> (the active tab's URL when you click), and access to <code>youtube.com</code> (the player buttons and filtered watching). No other site is reachable.</li>
+      <li><strong>Permissions:</strong> <code>nativeMessaging</code> (talk to the app you installed), <code>storage</code> (keep your two local preferences: processing mode and UI language), <code>contextMenus</code> (the "Send to HaramLite" item), <code>activeTab</code> (the active tab's URL when you click), and content-script scope <code>https://*.youtube.com/*</code> (the player buttons and filtered watching; no <code>host_permissions</code> are declared and no other site is reachable).</li>
       <li><strong>It never</strong> sells or shares data, creates profiles, sends crash or usage reports, reads your history, other tabs, input fields or passwords, or loads code from the internet — all code ships inside the package (Manifest V3).</li>
-      <li><strong>Stored locally:</strong> the "skip silence" toggle, one value in browser local storage. No account data is stored because there are no accounts.</li>
+      <li><strong>Stored locally:</strong> the processing mode and interface language in <code>chrome.storage.local</code>, plus the "skip silence" toggle / legacy mode in YouTube's local storage. No account data is stored because there are no accounts.</li>
     </ul>
 
     
@@ -137,11 +138,11 @@
 </div>
 <nav class="flex flex-col items-center sm:items-start gap-unit">
 <span class="font-label-sm text-label-sm uppercase tracking-widest text-clay-accent font-bold mb-1" data-i18n-ar="الموقع" data-i18n-en="Site">الموقع</span>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="download" href="#download" data-i18n-ar="التحميل" data-i18n-en="Download">التحميل</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="features" href="#features" data-i18n-ar="المميزات" data-i18n-en="Features">المميزات</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="whats-new" href="#whatsnew" data-i18n-ar="الجديد" data-i18n-en="What&#39;s new">الجديد</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="privacy" href="#privacy" data-i18n-ar="الخصوصية" data-i18n-en="Privacy">الخصوصية</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="developers" href="#dev" data-i18n-ar="للمطورين" data-i18n-en="Developers">للمطورين</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="download" href="/#download" data-i18n-ar="التحميل" data-i18n-en="Download">التحميل</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="features" href="/#features" data-i18n-ar="المميزات" data-i18n-en="Features">المميزات</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="whats-new" href="/#whatsnew" data-i18n-ar="الجديد" data-i18n-en="What&#39;s new">الجديد</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="privacy" href="/#privacy" data-i18n-ar="الخصوصية" data-i18n-en="Privacy">الخصوصية</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="developers" href="/#dev" data-i18n-ar="للمطورين" data-i18n-en="Developers">للمطورين</a>
 </nav>
 <nav class="flex flex-col items-center sm:items-start gap-unit">
 <span class="font-label-sm text-label-sm uppercase tracking-widest text-clay-accent font-bold mb-1" data-i18n-ar="مساعدة وقانوني" data-i18n-en="Help &amp; legal">مساعدة وقانوني</span>
@@ -155,11 +156,7 @@
 <div class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mt-stack-md pt-stack-md border-t border-border-muted text-center font-label-sm text-label-sm text-on-surface-variant" data-i18n-ar="صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية." data-i18n-en="Made with care for anyone who wants their content clean — and everything here is open source, free to use and build on.">صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية.</div>
 </footer>
 
-<script>
-/* مبدّل اللغة المشترك. document.write مقصود: يُدرج الوسم أثناء التحليل فيكون
-   الزر في DOM قبل تشغيل السكربت، فلا يضيع حدث النقر. */
-document.write('<scr' + 'ipt src="assets/lang.js"><\/scr' + 'ipt>');
-</script>
+<script src="assets/lang.js" defer></script>
 <script>
 /* يظهر السطر في الوضع الإنجليزي على الصفحات التي متنها عربي فقط. */
 document.addEventListener('DOMContentLoaded', function () {

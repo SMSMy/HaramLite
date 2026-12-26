@@ -96,6 +96,12 @@ export const SETTINGS_MENU_CHROME: readonly string[] = Object.freeze([
   'settings-menu',
   'settings-close',
   'settings-tabs',
+  'settings-panel-performance',
+  'settings-panel-watch',
+  'settings-panel-bridge',
+  'settings-panel-telegram',
+  'settings-panel-update',
+  'settings-panel-about',
 ]);
 
 /**
@@ -302,6 +308,7 @@ export const SETTINGS_OUTSIDE_TABS: readonly { id: string; why: string }[] = Obj
   { id: 'tg-managed-qr-open', why: 'زر فتح رابط البوت المُدير خارجياً — في اللوحة المنبثقة.' },
   { id: 'tg-managed-qr-cancel', why: 'زر إلغاء جلسة الاقتران بالباركود — في اللوحة المنبثقة.' },
   { id: 'tg-local-url', why: 'حقل خادم Bot API المحلي — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
+  { id: 'tg-local-save', why: 'زر حفظ خادم Bot API المحلي — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
   { id: 'tg-api-id', why: 'حقل api_id — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
   { id: 'tg-api-hash', why: 'حقل api_hash — في قسم «متقدمة» داخل اللوحة المنبثقة.' },
 

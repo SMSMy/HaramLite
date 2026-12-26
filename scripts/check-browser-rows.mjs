@@ -949,6 +949,7 @@ function renderBackground(src, languages, opts) {
   };
   w.chrome = {
     runtime: {
+      id: 'hl-browser-rows-test-id',
       lastError: null,
       onInstalled: { addListener(fn) { installed.push(fn); } },
       connectNative: () => port,
@@ -1255,11 +1256,16 @@ async function measureSongClip(src, r, bridge) {
   const menus = await measureMenus(src, r);
   const bg = renderBackground(src, ['ar-SA']);
   const listener = bg.onMessage();
+  const sender = {
+    id: bg.w.chrome.runtime.id,
+    url: 'chrome-extension://' + bg.w.chrome.runtime.id + '/popup.html',
+    frameId: 0,
+  };
   const forward = [];
   if (typeof listener === 'function') {
     for (const q of MODE_REQUESTS) {
       const before = bg.sent.length;
-      try { listener(q.msg, null, () => { /* الردّ غير لازم للقياس */ }); } catch { /* يُقاس الأثر لا الاستثناء */ }
+      try { listener(q.msg, sender, () => { /* الردّ غير لازم للقياس */ }); } catch { /* يُقاس الأثر لا الاستثناء */ }
       await sleep(5);
       const out = bg.sent.slice(before);
       forward.push({
@@ -1555,14 +1561,14 @@ const CONTROLS = [
   },
   {
     id: 'C4', file: 'popup.html',
-    label: 'ربط باقتباس مفرد (HTML صالح) — يجب أن يُرى في DOM فيبقى العدّ 27 (والعدّ النصّي القديم يقول 26)',
+    label: 'ربط باقتباس مفرد (HTML صالح) — يجب أن يُرى في DOM فيبقى العدّ 28 (والعدّ النصّي القديم يقول 27)',
     from: 'data-i18n="header.sub"',
     to: "data-i18n='header.sub'",
     expect: (res) => {
       const w = res.rows.find((r) => r.id === ROW_IDS.popup).reward;
-      return w.i18nBoundNodes === 27 && w.i18nBoundNodesNaiveRegex === 26;
+      return w.i18nBoundNodes === 28 && w.i18nBoundNodesNaiveRegex === 27;
     },
-    expectLabel: 'DOM=27 · العدّ النصّي=26',
+    expectLabel: 'DOM=28 · العدّ النصّي=27',
   },
 ];
 

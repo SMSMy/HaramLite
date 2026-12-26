@@ -17,7 +17,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn(async () => {}) }))
 vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
 
 import { wireTelegram } from '../integration';
-import { collectSettings, setTelegramManaged, setTelegramToken } from '../settings';
+import { collectSettings, setHasTelegramSecrets, setTelegramManaged, setTelegramToken } from '../settings';
 import { wireSettings } from '../settingsPanel';
 
 function mountApp(): void {
@@ -31,6 +31,7 @@ describe('Telegram Managed Bots UI & settings isolation', () => {
     h.listeners.clear();
     setTelegramManaged(false, '');
     setTelegramToken(null, false);
+    setHasTelegramSecrets(false, false);
   });
 
   afterEach(() => {
@@ -49,13 +50,15 @@ describe('Telegram Managed Bots UI & settings isolation', () => {
     expect(s.telegram_rotate_token).toBeNull();
   });
 
-  it('syncs rotated managed token on settings-changed without marking token dirty', async () => {
+  it('syncs rotated managed token on settings-changed without leaking plaintext into DOM or marking token dirty', async () => {
     mountApp();
     h.invoke.mockImplementation(async (cmd) => {
       if (cmd === 'get_settings') {
         return {
-          telegram_token: '555:OLD_MANAGED',
+          telegram_token: '',
           telegram_api_hash: '',
+          has_telegram_token: true,
+          has_telegram_api_hash: false,
           telegram_managed: true,
           telegram_managed_bot_id: '88001',
         };
@@ -77,13 +80,16 @@ describe('Telegram Managed Bots UI & settings isolation', () => {
       payload: {
         telegram_enabled: true,
         telegram_user_id: '7001',
-        telegram_token: '555:ROTATED_BY_RUST',
+        telegram_token: '',
+        has_telegram_token: true,
         telegram_managed: true,
         telegram_managed_bot_id: '88001',
       },
     });
 
-    expect((document.getElementById('tg-token') as HTMLInputElement).value).toBe('555:ROTATED_BY_RUST');
+    const tokInput = document.getElementById('tg-token') as HTMLInputElement;
+    expect(tokInput.value).toBe('');
+    expect(tokInput.placeholder).not.toBe('123456:ABC-DEF…');
     expect(document.getElementById('tg-managed-rotate')!.classList.contains('hidden')).toBe(false);
     // Unrelated collectSettings must still send telegram_token: null so Rust cannot revert rotation
     const collected = collectSettings();
@@ -96,8 +102,10 @@ describe('Telegram Managed Bots UI & settings isolation', () => {
     h.invoke.mockImplementation(async (cmd) => {
       if (cmd === 'get_settings') {
         return {
-          telegram_token: '555:MANAGED_TOKEN',
+          telegram_token: '',
           telegram_api_hash: '',
+          has_telegram_token: true,
+          has_telegram_api_hash: false,
           telegram_managed: true,
           telegram_managed_bot_id: '88001',
         };
@@ -116,6 +124,7 @@ describe('Telegram Managed Bots UI & settings isolation', () => {
     expect(rotateBtn.classList.contains('hidden')).toBe(false);
 
     const tokenInput = document.getElementById('tg-token') as HTMLInputElement;
+    expect(tokenInput.value).toBe('');
     tokenInput.value = '123:MANUAL_BOTFATHER';
     tokenInput.dispatchEvent(new Event('input', { bubbles: true }));
 

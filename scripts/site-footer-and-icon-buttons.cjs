@@ -114,12 +114,18 @@ function homeRelTokens(html) {
 }
 
 /** ما الذي ستفقده الكتلة الجديدة من التذييل القائم؟ (رابط أو سمة) */
-function lossesIn(oldFooter, newBlock) {
+function lossesIn(oldFooter, newBlock, rel) {
   const lost = [];
   const next = anchorsOf(newBlock);
+  const isHome = rel === 'docs/index.html';
+  const inGuides = rel.includes('/guides/');
+  const HOME_ANCHORS = new Set(['#download', '#features', '#whatsnew', '#privacy', '#dev']);
   for (const a of anchorsOf(oldFooter)) {
     if (!a.href) continue;
-    const expectedHref = a.href === 'https://github.com/alganzory' ? 'https://haram-mute.com' : a.href;
+    let expectedHref = a.href === 'https://github.com/alganzory' ? 'https://haram-mute.com' : a.href;
+    if (!isHome && !inGuides && HOME_ANCHORS.has(expectedHref)) {
+      expectedHref = '/' + expectedHref;
+    }
     const same = next.find((n) => n.href === expectedHref);
     if (!same) {
       lost.push(`الرابط ${a.href}`);
@@ -136,7 +142,9 @@ function lossesIn(oldFooter, newBlock) {
 /** التمرير الوحيد: نصّ الصفحة ⇒ نصّها بعد التعديل + ما تغيّر. */
 function transform(html, rel) {
   const inGuides = rel.includes('/guides/');
+  const isHome = rel === 'docs/index.html';
   const pre = inGuides ? '../' : '';
+  const anchorPre = inGuides ? '../' : (isHome ? '' : '/');
   const notes = [];
   let out = html;
 
@@ -153,17 +161,17 @@ function transform(html, rel) {
   );
   const block = FOOTER
     .replace('@ICON@', pre + 'assets/icon-32.png')
-    .replace('@DL@', inGuides ? '../#download' : '#download')
-    .replace('@FT@', inGuides ? '../#features' : '#features')
-    .replace('@WN@', inGuides ? '../#whatsnew' : '#whatsnew')
-    .replace('@PV@', inGuides ? '../#privacy' : '#privacy')
-    .replace('@DV@', inGuides ? '../#dev' : '#dev')
+    .replace('@DL@', anchorPre + '#download')
+    .replace('@FT@', anchorPre + '#features')
+    .replace('@WN@', anchorPre + '#whatsnew')
+    .replace('@PV@', anchorPre + '#privacy')
+    .replace('@DV@', anchorPre + '#dev')
     .replace('@BR@', pre + 'bridge.html')
     .replace('@PP@', pre + 'PRIVACY.html')
     .replace('@TR@', pre + 'TRANSPARENCY.html')
     .replace('@LC@', pre + 'LICENSE.txt')
     .replace('@HOME_REL@', homeRel);
-  const lost = lossesIn(oldFooter, block);
+  const lost = lossesIn(oldFooter, block, rel);
   if (lost.length) {
     return { html: out, notes, lost };
   }

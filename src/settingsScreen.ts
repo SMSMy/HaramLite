@@ -26,6 +26,8 @@
  * إلى اللوحة المتقدّمة خلف ٦ نقرات بقرار المالك) ⇒ **صار بلا أي معرّف**، وتبويبٌ
  * فارغ عطبٌ لا تبسيط. فحُذف التبويب (زرّه وحاويته وتسميته) بدل تركه فارغاً.
  * **وحارسه**: «لا تبويب بلا معرّف» في `src/__tests__/settingsTabs.test.ts`. */
+import { trapFocus } from './util';
+
 export const SETTINGS_TABS = [
   'performance',
   'watch',
@@ -39,6 +41,7 @@ export type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 /** الوضع الداخلي — **المصدر الوحيد** لحال «أنا في الإعدادات». */
 let screenOn = false;
+let settingsRelease: (() => void) | null = null;
 
 /** التبويب المختار — **محفوظ** ليعود كما كان عند إعادة الدخول. */
 let currentTab: SettingsTab = 'performance';
@@ -76,6 +79,7 @@ export function applySettingsMode(doc: Document, on: boolean): void {
   const body = doc.body;
   const screen = doc.getElementById('settings-menu');
   if (!screen) return;
+  doc.getElementById('btn-settings')?.setAttribute('aria-expanded', on ? 'true' : 'false');
   if (on) {
     screen.classList.remove('hidden');
     if (screen.classList.contains('hidden')) {
@@ -88,8 +92,12 @@ export function applySettingsMode(doc: Document, on: boolean): void {
     body.classList.add('settings-mode');
     screen.setAttribute('aria-modal', 'true');
     showTab(doc, currentTab); // **يُعاد التبويب المحفوظ** لا الأوّل دائماً
+    settingsRelease?.();
+    settingsRelease = trapFocus(screen);
   } else {
     screenOn = false;
+    settingsRelease?.();
+    settingsRelease = null;
     body.classList.remove('settings-mode');
     screen.classList.add('hidden');
     screen.setAttribute('aria-modal', 'false');
@@ -108,7 +116,16 @@ export function closeSettingsScreen(doc: Document = document): void {
 
 /** يربط أزرار التبويبات وزرّ الرجوع. */
 export function wireTabButtons(doc: Document): void {
-  for (const btn of Array.from(doc.querySelectorAll<HTMLElement>('[data-tab-btn]'))) {
+  const tabs = Array.from(doc.querySelectorAll<HTMLElement>('[data-tab-btn]'));
+  const selectTab = (btn: HTMLElement | undefined): void => {
+    if (!btn) return;
+    const name = btn.dataset.tabBtn;
+    if (name && (SETTINGS_TABS as readonly string[]).includes(name)) {
+      showTab(doc, name as SettingsTab);
+      btn.focus();
+    }
+  };
+  for (const btn of tabs) {
     btn.addEventListener('click', () => {
       const name = btn.dataset.tabBtn;
       if (name && (SETTINGS_TABS as readonly string[]).includes(name)) {
@@ -116,8 +133,35 @@ export function wireTabButtons(doc: Document): void {
       }
     });
   }
+  doc.getElementById('settings-tabs')?.addEventListener('keydown', (ev) => {
+    const kev = ev as KeyboardEvent;
+    const active = doc.activeElement as HTMLElement | null;
+    const idx = tabs.findIndex((b) => b === active);
+    if (idx < 0) return;
+    if (kev.key === 'ArrowDown') {
+      kev.preventDefault();
+      selectTab(tabs[(idx + 1) % tabs.length]);
+    } else if (kev.key === 'ArrowUp') {
+      kev.preventDefault();
+      selectTab(tabs[(idx - 1 + tabs.length) % tabs.length]);
+    } else if (kev.key === 'Home') {
+      kev.preventDefault();
+      selectTab(tabs[0]);
+    } else if (kev.key === 'End') {
+      kev.preventDefault();
+      selectTab(tabs[tabs.length - 1]);
+    }
+  });
   doc.getElementById('settings-close')?.addEventListener('click', () => {
     closeSettingsScreen(doc);
+  });
+  doc.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape' || !screenOn) return;
+    const blocked = ['tg-overlay', 'pl-overlay', 'repair-overlay'].some((id) => {
+      const ov = doc.getElementById(id);
+      return !!ov && !ov.classList.contains('hidden');
+    });
+    if (!blocked) closeSettingsScreen(doc);
   });
 }
 

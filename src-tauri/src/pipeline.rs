@@ -766,9 +766,10 @@ pub struct PipelineOutput {
 /// `INFO` بسببٍ مسمّى ([`cancel_err`]) — كان يُسجَّل `ERROR` فيبدو عطباً.
 fn finish_run(
     progress: &dyn Fn(f32) -> bool,
+    cancel: &CancelToken,
     outputs: [Option<&Path>; 3],
 ) -> Result<(), PipelineError> {
-    if progress(1.0) {
+    if progress(1.0) && !cancel.is_cancelled() {
         return Ok(());
     }
     for p in outputs.into_iter().flatten() {
@@ -809,29 +810,55 @@ pub const ENGINE_CALL_CEILING_SECS: u64 = 566;
 /// نداء أداة يقرؤه **ويقتل شجرته فوراً** (`proc::run_cancellable`). والحدّ
 /// الباقي مصرَّح به: `separator::separate` (ONNX) نداء واحد غير قابل للقطع،
 /// فالإلغاء داخله يُهجر عند أول حدّ بعده بلا إنتاج ناتج (دلالة على مرحلتين).
+/// Frozen per-job separation options passed through `process_file` and `slots`.
+#[derive(Debug, Clone, Copy)]
+pub struct SeparateOptions {
+    pub mode: Mode,
+    pub kind: OutKind,
+    pub keep_instrumental: bool,
+    pub keep_vocals: bool,
+    pub use_cuda: bool,
+}
+
+/// Callbacks and progressive sinks attached to a separation run.
+pub struct SeparateHooks<'a> {
+    pub progress: &'a dyn Fn(f32) -> bool,
+    pub stage: &'a dyn Fn(&str, f32),
+    pub sink: Option<&'a dyn crate::separator::SegmentSink>,
+    pub priority: Option<&'a dyn Fn() -> usize>,
+}
+
 pub fn process_file(
     input: &Path,
     out_dir: &Path,
-    mode: Mode,
-    kind: OutKind,
-    keep_instrumental: bool,
-    keep_vocals: bool,
-    use_cuda: bool,
+    opts: SeparateOptions,
     cancel: &CancelToken,
-    progress: &dyn Fn(f32) -> bool,
-    stage: &dyn Fn(&str, f32),
-    // مصرف الوحدات التدريجيّ (٤أ/٣): `Some` من الجسر في مسار مشاهدة الصوت
-    // فيُصدر البادئة النهائية بعد كل نافذة، و`None` في كل مسار آخر =
-    // السلوك القائم حرفياً بلا إصدار تدريجي.
-    sink: Option<&dyn crate::separator::SegmentSink>,
-    // مقدّمُ الأولوية (٤-ب): يُسأل قبل كل مقطع عن رقمه المطلوب (واحد-أساس،
-    // 0 = لا طلب) فتُقدَّم طلباتُ المستخدم المتأخرة.
-    priority: Option<&dyn Fn() -> usize>,
+    hooks: SeparateHooks<'_>,
 ) -> Result<PipelineOutput, PipelineError> {
+    let SeparateOptions {
+        mode,
+        kind,
+        keep_instrumental,
+        keep_vocals,
+        use_cuda,
+    } = opts;
+    let SeparateHooks {
+        progress,
+        stage: stage_cb,
+        sink,
+        priority,
+    } = hooks;
     let started = std::time::Instant::now();
     // Held for the whole run: any second path attempting this file gets a
     // clean skip instead of a concurrent double separation.
     let _claim = claim_processing(input)?;
+    static WORK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let run_tag = format!(
+        "{}_{}",
+        std::process::id(),
+        WORK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let work_dir = out_dir.join(format!("_haramlite_work_{run_tag}"));
     // **حدّ الإلغاء الواحد لكل مرحلة** (م٢): يسأل رمز الإلغاء **و**المستدعي
     // (علم الواجهة/البوت العام كما كان — فلا يتغيّر سلوك مستدعٍ قديم). ومعه
     // تنظيف مجلد العمل: الإلغاء لا يترك سكراتش (وإلا صار الإلغاء عقوبة على
@@ -844,7 +871,7 @@ pub fn process_file(
         if progress(p) && !cancel.is_cancelled() {
             return Ok(());
         }
-        let _ = std::fs::remove_dir_all(out_dir.join("_haramlite_work"));
+        let _ = std::fs::remove_dir_all(&work_dir);
         Err(cancel_err(CancelSite::Checkpoint, CANCELLED_BY_USER))
     };
     // P1 autopsy: time every stage transition. The wrapper shadows the
@@ -860,9 +887,8 @@ pub fn process_file(
             "stage {name} {p:.2} (+{since_mark:.1}s, total {:.1}s)",
             now.duration_since(started).as_secs_f32()
         );
-        stage(name, p);
+        stage_cb(name, p);
     };
-    let work_dir = out_dir.join("_haramlite_work");
     // **أ3 (0.3.0) — لا بقايا في مجلد الإخراج**: كل ما تكتبه هذه الدالة في
     // `out_dir` يُتتبَّع لحظة قرار مساره (مجلد العمل، الجذوع،
     // `_haramlite_enhanced.wav`، أسماء ما بعد كل `rename`، المُرمَّزات، هدف
@@ -1153,7 +1179,7 @@ pub fn process_file(
         checkpoint(0.92)?;
         stage("effects", 0.0);
         tracing::info!(target: "pipe", "Starting DSP phase (CPU bound) for audio enhancement...");
-        let tmp_enhanced = out_dir.join("_haramlite_enhanced.wav");
+        let tmp_enhanced = out_dir.join(format!("_haramlite_enhanced_{run_tag}.wav"));
         // أ3: الجزئيّ المكتوب في وسط سلسلة المؤثرات يُحذف على كل مسار خطأ
         // (`dsp_err` ولا رفضُ إعادة التسمية بعدها لا يتركانه).
         scratch.track(&tmp_enhanced);
@@ -1229,7 +1255,12 @@ pub fn process_file(
     };
 
     // Probe the ORIGINAL input once for video routing decisions.
-    let input_info = media::probe(input).ok();
+    // Never swallow cancellation from `media::probe` (`F-P1-20`).
+    let input_info = match media::probe(input) {
+        Ok(info) => Some(info),
+        Err(e @ media::MediaError::Cancelled(_)) => return Err(media_err(e)),
+        Err(_) => None,
+    };
     let has_video = input_info.as_ref().map(|i| i.has_video).unwrap_or(false);
 
     // Stage 4 — instrumental handling (hidden opt-in; default = vocals only).
@@ -1313,11 +1344,19 @@ pub fn process_file(
                 checkpoint(0.96)?;
                 stage("encode", 0.0);
                 let mut encode_one = |p: &mut PathBuf| -> Result<(), PipelineError> {
+                    let stem = p
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "audio".into());
+                    let expected_encoded =
+                        out_dir.join(format!("{stem}_haramlite.{}", fmt.as_str()));
+                    // أ3 + F-P1-20: تتبُّع ملف الخرج المتوقّع قبل تشغيل ffmpeg حتى يُحذف عند الفشل أو الإلغاء.
+                    scratch.track(&expected_encoded);
                     let encoded =
                         media::extract_audio(p, fmt.as_str(), out_dir).map_err(media_err)?;
-                    // أ3: المُرمَّز الجزئيّ واسمه النهائي كلاهما متتبَّعان — فشلُ
-                    // الترميز أو إعادة التسمية لا يترك الملفين.
-                    scratch.track(&encoded);
+                    if encoded != expected_encoded {
+                        scratch.track(&encoded);
+                    }
                     let _ = std::fs::remove_file(&*p);
                     let clean = p.with_extension(fmt.as_str());
                     scratch.track(&clean);
@@ -1344,6 +1383,7 @@ pub fn process_file(
                 stage("encode", 1.0);
                 tracing::info!(target: "pipe", "encoded stems to {}", fmt.as_str());
             } else {
+                checkpoint(0.96)?;
                 if !keep_vocals {
                     let _ = std::fs::remove_file(&vocals_path);
                     final_vocals = None;
@@ -1355,6 +1395,7 @@ pub fn process_file(
     let seconds = started.elapsed().as_secs_f32();
     finish_run(
         progress,
+        cancel,
         [
             video_out.as_deref(),
             final_vocals.as_deref(),
@@ -2052,24 +2093,33 @@ mod tests {
         let r = process_file(
             &missing,
             &out,
-            Mode::Song,
-            OutKind::Audio {
-                fmt: OutFormat::Mp3,
+            SeparateOptions {
+                mode: Mode::Song,
+                kind: OutKind::Audio {
+                    fmt: OutFormat::Mp3,
+                },
+                keep_instrumental: false,
+                keep_vocals: true,
+                use_cuda: false,
             },
-            false,
-            true,
-            false,
             &CancelToken::new(),
-            &|_| true,
-            &|_, _| {},
-            None,
-            None,
+            SeparateHooks {
+                progress: &|_| true,
+                stage: &|_, _| {},
+                sink: None,
+                priority: None,
+            },
         );
         assert!(r.is_err(), "missing input must fail");
-        assert!(
-            !out.join("_haramlite_work").exists(),
-            "scratch dir must be cleaned on failure"
-        );
+        let leftover_work = std::fs::read_dir(&out)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("_haramlite_work")
+            });
+        assert!(!leftover_work, "scratch dir must be cleaned on failure");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -2085,21 +2135,36 @@ mod tests {
         let out = dir.join("out.mp4");
         std::fs::write(&out, b"x").unwrap();
 
-        let cancelled = finish_run(&|_| false, [Some(out.as_path()), None, None]);
+        let fresh = CancelToken::new();
+        let cancelled = finish_run(&|_| false, &fresh, [Some(out.as_path()), None, None]);
         assert!(
             cancelled.is_err(),
             "a cancelled run must never report success"
         );
         assert!(!out.exists(), "the cancelled run's output must be removed");
 
+        // Cancel via CancelToken alone (even when progress callback still returns true).
+        std::fs::write(&out, b"z").unwrap();
+        let tok = CancelToken::new();
+        tok.set();
+        let tok_cancelled = finish_run(&|_| true, &tok, [Some(out.as_path()), None, None]);
+        assert!(
+            tok_cancelled.is_err(),
+            "CancelToken set at finish must cancel even if progress returns true"
+        );
+        assert!(
+            !out.exists(),
+            "CancelToken-cancelled output must be removed"
+        );
+
         std::fs::write(&out, b"y").unwrap();
-        let finished = finish_run(&|_| true, [Some(out.as_path()), None, None]);
+        let finished = finish_run(&|_| true, &fresh, [Some(out.as_path()), None, None]);
         assert!(finished.is_ok(), "a normal finish must stay Ok");
         assert!(out.exists(), "a completed run must keep its output");
 
         // A missing file must not panic (best-effort removal, like the rest).
         let gone = dir.join("never_written.mp4");
-        let r = finish_run(&|_| false, [Some(gone.as_path()), None, None]);
+        let r = finish_run(&|_| false, &fresh, [Some(gone.as_path()), None, None]);
         assert!(r.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2283,18 +2348,22 @@ mod tests {
             process_file(
                 &missing,
                 &out,
-                Mode::Clip,
-                OutKind::Audio {
-                    fmt: OutFormat::Wav,
+                SeparateOptions {
+                    mode: Mode::Clip,
+                    kind: OutKind::Audio {
+                        fmt: OutFormat::Wav,
+                    },
+                    keep_instrumental: false,
+                    keep_vocals: true,
+                    use_cuda: false,
                 },
-                false,
-                true,
-                false,
                 cancel,
-                &|_| true,
-                &|_, _| {},
-                None,
-                None,
+                SeparateHooks {
+                    progress: &|_| true,
+                    stage: &|_, _| {},
+                    sink: None,
+                    priority: None,
+                },
             )
         };
 
@@ -2330,10 +2399,15 @@ mod tests {
             !pipe_errors(&fail_lines).is_empty(),
             "الفشل الحقيقي يجب أن يُسجَّل ERROR: {fail_lines:?}"
         );
-        assert!(
-            !out.join("_haramlite_work").exists(),
-            "ولا سكراتش متروكاً (السلوك القائم محفوظ)"
-        );
+        let leftover_work = std::fs::read_dir(&out)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("_haramlite_work")
+            });
+        assert!(!leftover_work, "ولا سكراتش متروكاً (السلوك القائم محفوظ)");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

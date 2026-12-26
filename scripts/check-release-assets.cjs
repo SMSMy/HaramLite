@@ -84,6 +84,7 @@ const http = require('node:http');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { sliceConst, readField: field } = require('./lib/rust-const.cjs');
 
 const EXIT = { PASS: 0, FAIL: 1, MISUSE: 2 };
 
@@ -114,19 +115,7 @@ class GuardError extends Error {
 // ① مصدر القائمة: repair.rs (نفس مرساة الثقة التي يقرأها التنفيذي والجالب)
 // ---------------------------------------------------------------------------
 
-/** يقتطع كتلة ثابت من مصدر Rust حتى `\n];` — نفس نمط `fetch-resources.cjs`. */
-function sliceConst(source, decl) {
-  const start = source.indexOf(decl);
-  if (start < 0) return null;
-  const end = source.indexOf('\n];', start);
-  if (end < 0) return null;
-  return source.slice(start, end);
-}
-
-function field(block, name) {
-  const m = new RegExp(`\\b${name}\\s*:\\s*"([^"]*)"`).exec(block);
-  return m ? m[1] : null;
-}
+/* sliceConst and field are imported from ./lib/rust-const.cjs */
 
 /**
  * المالك والمستودع والوسم من `ASSET_BASE` في repair.rs.
@@ -1324,6 +1313,8 @@ async function shaGuardCases(work, cases) {
 async function selfcheck(opts = {}) {
   const os = require('node:os');
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'hl-release-assets-'));
+  fs.mkdirSync(path.join(work, 'lib'), { recursive: true });
+  fs.copyFileSync(path.join(__dirname, 'lib', 'rust-const.cjs'), path.join(work, 'lib', 'rust-const.cjs'));
   const cases = [];
   const names = FIXTURE_COMPONENTS.map((c) => c.asset);
   const { server, port, hits, state } = await startAssetServer({

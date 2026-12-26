@@ -271,8 +271,8 @@ pub fn cut_silence_with_ranges(
     let mut nr = Vec::with_capacity(before);
 
     for (idx, (start, end)) in ranges.iter().enumerate() {
-        let a = (*start).min(l.len());
-        let b = (*end).min(l.len());
+        let a = (*start).min(before);
+        let b = (*end).min(before);
         if b <= a {
             continue;
         }
@@ -328,6 +328,9 @@ pub(crate) fn apply_cut_fade(
     }
     for i in 0..l.len().min(r.len()) {
         let k = chunk_offset_in_range + i;
+        if k >= range_len {
+            break;
+        }
         if apply_in && k < head {
             let g = (k + 1) as f32 / head as f32;
             l[i] *= g;
@@ -364,7 +367,7 @@ pub fn apply_mute_duck(
     // Duck first, mute second so mute wins every overlap.
     for (ranges, target) in [(duck, DUCK_GAIN), (mute, 0.0f32)] {
         for &(a, b) in ranges {
-            if !(b > a) {
+            if a.is_nan() || b.is_nan() || b <= a {
                 continue;
             }
             let s = to_idx(a);

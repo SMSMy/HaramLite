@@ -6,11 +6,14 @@
 # أسماءنا، فيسحب الsubset عيناً أيقوناتنا وحدها (قِيس: 12KB).
 #
 # الاستعمال: python scripts/icons-subset-font.py <source.woff2> <out.woff2> <icon1> <icon2> ...
+from __future__ import annotations
+
 import os
 import sys
 
-from fontTools import subset
-from fontTools.ttLib import TTFont
+from fontTools import subset  # type: ignore[import-untyped]
+from fontTools.ttLib import TTFont  # type: ignore[import-untyped]
+
 
 def main() -> int:
     if len(sys.argv) < 4:
@@ -63,6 +66,7 @@ def main() -> int:
     f.save(out)
     print(f"subset bytes: {os.path.getsize(out)}")
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

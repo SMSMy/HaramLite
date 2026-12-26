@@ -39,7 +39,7 @@ import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { currentLang, errText, t } from './i18n';
 import { STAGE_NAMES, hideStageLine } from './cuda';
-import { fileBaseName, notify, showToast } from './util';
+import { fileBaseName, notify, parseProgressPayload, safePushLog, showToast, trapFocus } from './util';
 import type { SepResult } from './types';
 import { outDirOf, pathInputEl, probeEl, runProbe, sepBtnEl, sepResultEl, setVerdict, setVerdictHtml, verdictHtml } from './media';
 import * as session from './session';
@@ -61,6 +61,10 @@ import type { CancelOutcome, JobInfo, JobInvoker } from './jobs';
 /** Handle one or many files: single → fill+probe; many → queue for batch. */
 export async function ingestFiles(files: string[]): Promise<void> {
   if (files.length === 0) return;
+  if (!session.isIdle()) {
+    showToast(t('sep_busy'));
+    return;
+  }
   
   if (files.length === 1) {
     await stopBatch();
@@ -80,7 +84,39 @@ export async function ingestFiles(files: string[]): Promise<void> {
   const kindSel = document.querySelector<HTMLElement>('.kind-card.selected');
   const outKind = (kindSel?.dataset.kind as 'audio' | 'video') ?? 'video';
   setVerdictHtml(probeEl(), verdictHtml(outKind), false);
-  invoke('push_log', { level: 'info', message: `batch queued: ${session.getBatchQueue().length} files` });
+  safePushLog('info', `batch queued: ${session.getBatchQueue().length} files`);
+}
+
+/** `F-P1-30`: إلحاق ملف واحد بالطابور تدريجياً دون مسح `batchStatus` أو الصفوف المرسومة. */
+export function appendBatchItem(file: string): void {
+  const queue = session.getBatchQueue();
+  if (queue.includes(file)) return;
+  restoreSeq++;
+  const wasEmpty = queue.length === 0;
+  const nextQueue = [...queue, file];
+  session.setBatchQueue(nextQueue);
+  const ul = document.getElementById('batch-list');
+  if (ul) {
+    ul.classList.remove('hidden');
+    const row = batchRows([file])[0];
+    if (row) ul.appendChild(row);
+  }
+  setBatchItemState(file, 'pending');
+  updateBatchEmptyState();
+  refreshWaitingPositions();
+  let finished = 0;
+  for (const f of nextQueue) {
+    const st = itemStateOf(f);
+    if (st === 'ok' || st === 'fail' || st === 'cancelled') finished += 1;
+  }
+  setBatchCounter(finished, nextQueue.length);
+  if (wasEmpty) {
+    const kindSel = document.querySelector<HTMLElement>('.kind-card.selected');
+    const outKind = (kindSel?.dataset.kind as 'audio' | 'video') ?? 'video';
+    const outKey = outKind === 'video' ? 'out_video' : 'out_audio';
+    setVerdict(probeEl(), `${t('out_type_label')} ${t(outKey)}`, false);
+  }
+  saveBatchState();
 }
 
 export function updateQualityOptions(srcHeight: number | null): void {
@@ -153,13 +189,10 @@ export async function stopBatch(): Promise<void> {
   if (!session.getBatchRunning() && !session.getSingleRunning()) return;
   try {
     const n = await invoke<number>('cancel_all_jobs');
-    invoke('push_log', {
-      level: n ? 'warn' : 'info',
-      message: `batch stop: cancel_all_jobs → ${n}`,
-    });
+    safePushLog(n ? 'warn' : 'info', `batch stop: cancel_all_jobs → ${n}`);
   } catch (e) {
     console.error('cancel_all_jobs failed', e);
-    invoke('push_log', { level: 'error', message: `batch stop: cancel_all_jobs failed: ${e}` });
+    safePushLog('error', `batch stop: cancel_all_jobs failed: ${e}`);
   }
 }
 
@@ -412,7 +445,7 @@ function finalizeRestoredBatch(files: readonly string[], skipped: number, seq: n
       count,
       skipped: skipped ? t('batch_restored_skipped', { skipped }) : '',
     }));
-    invoke('push_log', { level: 'warn', message: `batch restored after restart: ${count} files (${skipped} done skipped)` });
+    safePushLog('warn', `batch restored after restart: ${count} files (${skipped} done skipped)`);
   };
   void (async () => {
     try {
@@ -627,10 +660,7 @@ function reportCancelOutcome(outcome: CancelOutcome, file: string): void {
     note.className = `font-label-sm text-label-sm ${cls} leading-relaxed`;
     noteHoldUntil = Date.now() + NOTE_HOLD_MS;
   }
-  invoke('push_log', {
-    level: m.tone === 'error' ? 'error' : 'info',
-    message: `cancel [${outcome.kind}] ${file || '(no path)'}`,
-  });
+  safePushLog(m.tone === 'error' ? 'error' : 'info', `cancel [${outcome.kind}] ${file || '(no path)'}`);
 }
 
 /** إلغاء صفٍّ واحد من الطابور: **مهمّته وحدها** إن كانت مسجَّلة في الخلف
@@ -838,10 +868,10 @@ async function stopAllJobs(): Promise<void> {
   try {
     const n = await invoke<number>('cancel_all_jobs');
     write(n ? t('stop_all_result', { n }) : t('stop_all_none'), n ? 'ok' : 'warn');
-    invoke('push_log', { level: n ? 'warn' : 'info', message: `cancel_all_jobs → ${n}` });
+    safePushLog(n ? 'warn' : 'info', `cancel_all_jobs → ${n}`);
   } catch (e) {
     write(t('stop_all_failed', { error: errText(e) }), 'error');
-    invoke('push_log', { level: 'error', message: `cancel_all_jobs failed: ${e}` });
+    safePushLog('error', `cancel_all_jobs failed: ${e}`);
   }
 }
 
@@ -887,10 +917,7 @@ async function retryBatchItem(file: string): Promise<void> {
     // Say why nothing happened instead of starting a racing job.
     result.textContent = t('sep_busy');
     result.classList.remove('hidden');
-    invoke('push_log', {
-      level: 'warn',
-      message: `retry ignored: a ${session.getActiveRun() ?? 'unknown'} run is in progress (${file})`,
-    });
+    safePushLog('warn', `retry ignored: a ${session.getActiveRun() ?? 'unknown'} run is in progress (${file})`);
     return;
   }
   const kindSel = document.querySelector<HTMLElement>('.kind-card.selected');
@@ -953,10 +980,12 @@ export function wireSeparate(): void {
       stageHideTimer = window.setTimeout(hideStageLine, 1200);
     }
   };
-  void listen<number>('sep-progress', (ev) => {
-    lastSepPct = ev.payload;
+  void listen<unknown>('sep-progress', (ev) => {
+    const parsed = parseProgressPayload(ev?.payload);
+    if (!parsed || parsed.pct === null || parsed.source === 'bridge') return;
+    lastSepPct = parsed.pct;
     session.coalesceRaf('sep-progress', paintSepProgress);
-  });
+  }).catch(() => {});
 
   // Sprint C2: visible pipeline stages (توحيد ← فصل ← مؤثرات ← ترميز)
   const paintSepStage = () => {
@@ -975,7 +1004,7 @@ export function wireSeparate(): void {
   void listen<{ stage: string; pct: number }>('sep-stage', (ev) => {
     lastStage = ev.payload;
     session.coalesceRaf('sep-stage', paintSepStage);
-  });
+  }).catch(() => {});
 
   sepBtnEl()?.addEventListener('click', async () => {
     if (session.getBatchRunning()) {
@@ -1053,11 +1082,11 @@ export function wireSeparate(): void {
         if (isCancellation(e)) {
           markBatchItem(f, 'cancelled');
           cancelled.push(f);
-          invoke('push_log', { level: 'info', message: `batch item cancelled by user: ${f}` });
+          safePushLog('info', `batch item cancelled by user: ${f}`);
         } else {
           markBatchItem(f, 'fail');
           failures.push(`${f} — ${errText(e)}`);
-          invoke('push_log', { level: 'error', message: `batch item failed: ${f}: ${e}` });
+          safePushLog('error', `batch item failed: ${f}: ${e}`);
           void notify(t('notify_fail'), fileBaseName(f));
         }
       } finally {
@@ -1087,12 +1116,12 @@ export function wireSeparate(): void {
       result.textContent = parts.join('\n');
       result.classList.remove('hidden');
     }
-    invoke('push_log', {
-      level: failures.length ? 'warn' : 'info',
-      message: `batch finished: ${total - failures.length - cancelled.length}/${total}`
+    safePushLog(
+      failures.length ? 'warn' : 'info',
+      `batch finished: ${total - failures.length - cancelled.length}/${total}`
         + (cancelled.length ? ` · cancelled ${cancelled.length}` : '')
         + (failures.length ? ` · failed ${failures.length}` : ''),
-    });
+    );
     // A finished batch (even partially failed — failures keep retry buttons)
     // is no longer "interrupted": drop the persisted queue.
     // (والملغى كذلك: قرار المستخدم أُعلن في السِجلّ، فلا يبقى الطابور «مقاطعاً».)
@@ -1116,13 +1145,9 @@ async function runOne(
   if (!session.setSingleRunning(true)) {
     result.textContent = t('sep_busy');
     result.classList.remove('hidden');
-    invoke('push_log', {
-      level: 'warn',
-      message: `run refused: ${session.getActiveRun() ?? 'another'} run in progress (${path})`,
-    });
+    safePushLog('warn', `run refused: ${session.getActiveRun() ?? 'another'} run in progress (${path})`);
     return;
   }
-  const prevHtml = btn.innerHTML;
   btn.disabled = false; // F-4: stays clickable — it is now the cancel button
   btn.textContent = t('toggle_cancel');
   result.classList.add('hidden');
@@ -1148,17 +1173,20 @@ async function runOne(
     result.textContent = cancelled ? t('sep_cancelled') : `${t('sep_failed')} ${errText(e)}`;
     result.classList.remove('hidden');
     markBatchItem(path, cancelled ? 'cancelled' : 'fail', undefined, persistSingle);
-    invoke('push_log', {
-      level: cancelled ? 'info' : 'error',
-      message: cancelled ? `separate cancelled by user: ${path}` : `separate failed: ${e}`,
-    });
+    safePushLog(
+      cancelled ? 'info' : 'error',
+      cancelled ? `separate cancelled by user: ${path}` : `separate failed: ${e}`,
+    );
     if (!cancelled) void notify(t('notify_fail'), fileBaseName(path));
   } finally {
     if (session.getBatchQueue().length <= 1) localStorage.removeItem('hl.batch');
     session.endRun('single');
     if (runInFlightPath === path) runInFlightPath = null;
     btn.disabled = false;
-    btn.innerHTML = prevHtml;
+    const key = session.getCurrentMode() === 'song' ? 'btn_sep_song' : 'btn_sep_clip';
+    btn.innerHTML =
+      `<span id="sep-label" data-i18n="${key}">${t(key)}</span>
+       <span class="material-symbols-outlined text-lg transition-transform duration-300 apple-ease group-hover:rotate-12 group-hover:scale-110" data-icon="content_cut">content_cut</span>`;
   }
 }
 
@@ -1187,18 +1215,20 @@ function askPlaylist(count: number): Promise<'all' | 'first' | 'cancel'> {
     const body = document.getElementById('pl-ask-body');
     if (body) body.textContent = t('pl_confirm_body', { n: count });
     overlay.classList.remove('hidden');
+    const ac = new AbortController();
+    const release = trapFocus(overlay);
     const close = (choice: 'all' | 'first' | 'cancel') => {
       overlay.classList.add('hidden');
-      document.removeEventListener('keydown', onKey);
+      release();
+      ac.abort();
       resolve(choice);
     };
-    const onKey = (e: KeyboardEvent) => {
+    document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') close('cancel');
-    };
-    document.getElementById('pl-all')?.addEventListener('click', () => close('all'), { once: true });
-    document.getElementById('pl-first')?.addEventListener('click', () => close('first'), { once: true });
-    document.getElementById('pl-cancel')?.addEventListener('click', () => close('cancel'), { once: true });
-    document.addEventListener('keydown', onKey);
+    }, { signal: ac.signal });
+    document.getElementById('pl-all')?.addEventListener('click', () => close('all'), { once: true, signal: ac.signal });
+    document.getElementById('pl-first')?.addEventListener('click', () => close('first'), { once: true, signal: ac.signal });
+    document.getElementById('pl-cancel')?.addEventListener('click', () => close('cancel'), { once: true, signal: ac.signal });
   });
 }
 
@@ -1211,12 +1241,14 @@ export function wireUrlDownload(): void {
   const upd = document.getElementById('btn-upd-ytdlp') as HTMLButtonElement;
 
   let lastDlPct = 0;
-  void listen<number>('dl-progress', (ev) => {
-    lastDlPct = ev.payload;
+  void listen<unknown>('dl-progress', (ev) => {
+    const parsed = parseProgressPayload(ev?.payload);
+    if (!parsed || parsed.pct === null || parsed.source === 'bridge') return;
+    lastDlPct = parsed.pct;
     session.coalesceRaf('dl-progress', () => {
       if (bar) bar.style.inlineSize = `${Math.round(lastDlPct * 100)}%`;
     });
-  });
+  }).catch(() => {});
 
   btn?.addEventListener('click', async () => {
     const url = input.value.trim();
@@ -1237,10 +1269,8 @@ export function wireUrlDownload(): void {
         count = (await invoke<{ count: number }>('playlist_count_cmd', { url })).count;
       } catch { /* لا سرد ⇒ مسار اليوم */ }
       if (playlistDecision(count) === 'ask') {
-        btn.disabled = false; // الزرّ حيٌّ أثناء الحوار
         const choice = await askPlaylist(count);
         if (choice === 'cancel') return;
-        btn.disabled = true;
         if (choice === 'first') {
           // مسار اليوم حرفياً: المدخل الأول وحده.
           const file = await invoke<string>('download_media_cmd', { url, outDir });
@@ -1272,11 +1302,11 @@ export function wireUrlDownload(): void {
             } else if (r.file) {
               consecutive = 0;
               paths.push(r.file);
-              await ingestFiles(paths);
+              appendBatchItem(r.file);
             }
           } catch (e) {
             consecutive += 1;
-            invoke('push_log', { level: 'error', message: `playlist item ${k} failed: ${e}` });
+            safePushLog('error', `playlist item ${k} failed: ${e}`);
             if (playlistLoopStop(consecutive, false)) {
               stopped = true;
               res.textContent = t('dl_playlist_stopped', { n: consecutive });
@@ -1286,7 +1316,7 @@ export function wireUrlDownload(): void {
         }
         if (!stopped) {
           const fail = count - paths.length;
-          res.textContent = t('dl_playlist_done', { ok: paths.length, fail: fail > 0 ? ` · ${fail} فشل` : '' });
+          res.textContent = t('dl_playlist_done', { ok: paths.length, fail: fail > 0 ? t('dl_playlist_fail_part', { fail }) : '' });
           res.classList.remove('hidden');
         }
         return;

@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -24,14 +24,10 @@ use crate::pipeline::{Mode, OutKind};
 use crate::settings::Settings;
 use crate::slots;
 
-/// Cancel flag for the currently running browser-requested job.
-/// Stored as an Arc so worker/monitor threads can hold it safely.
-static CANCEL: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
-fn cancel_flag() -> Arc<AtomicBool> {
-    CANCEL
-        .get_or_init(|| Arc::new(AtomicBool::new(false)))
-        .clone()
-}
+/// Monotonic cancel generation for bridge jobs (`F-P1-13c`): closes the tiny
+/// window between popping a `Job` from `job_rx` and `slots::register_early`,
+/// without any resettable global boolean that could swallow an early cancel.
+static CANCEL_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub const HOST_NAME: &str = "com.harammute.haramlite";
 /// Id of an UNPACKED build: derived from the `key` embedded in the repo's
@@ -349,22 +345,24 @@ fn handle_host_message(msg: &serde_json::Value) {
                 "التكامل مع المتصفح موقوف في إعدادات HaramLite",
             );
         }
-        "open_folder" => {
-            let dir = dirs::video_dir().unwrap_or_default().join("HaramLite");
-            let _ = std::fs::create_dir_all(&dir);
-            #[cfg(target_os = "windows")]
-            {
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        "open_folder" => match crate::validate_open_folder_target("") {
+            Ok(dir) => {
+                #[cfg(target_os = "windows")]
+                {
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                }
+                reply_ok(rid, serde_json::json!({ "ok": true }));
             }
-            #[cfg(not(target_os = "windows"))]
-            {
-                let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-            }
-            reply_ok(rid, serde_json::json!({ "ok": true }));
-        }
+            Err(e) => reply_err(rid, E_BAD_INPUT, &e),
+        },
         "open_file" => {
             // Open the FINISHED output (video preferred, else vocals) from the
             // app's own state — the browser never passes arbitrary paths.
+            // F-P1-03: enforce canonicalize + is_file + media extension allowlist via shared validator.
             let st = read_state();
             let path = st
                 .get("last")
@@ -372,17 +370,13 @@ fn handle_host_message(msg: &serde_json::Value) {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
             match path {
-                Some(p) if !p.is_empty() => {
-                    #[cfg(target_os = "windows")]
-                    {
-                        let _ = std::process::Command::new("explorer").arg(&p).spawn();
+                Some(p) if !p.is_empty() => match crate::validate_open_file_target(&p) {
+                    Ok(safe) => {
+                        let _ = crate::launch_default_open(&safe);
+                        reply_ok(rid, serde_json::json!({ "ok": true }));
                     }
-                    #[cfg(not(target_os = "windows"))]
-                    {
-                        let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
-                    }
-                    reply_ok(rid, serde_json::json!({ "ok": true }));
-                }
+                    Err(e) => reply_err(rid, E_BAD_INPUT, &e),
+                },
                 _ => reply_err(rid, E_BAD_INPUT, "لا يوجد مخرج مكتمل بعد"),
             }
         }
@@ -481,6 +475,22 @@ fn handle_host_message(msg: &serde_json::Value) {
                 reply_err(rid, E_BAD_INPUT, "missing chunk k");
                 return;
             };
+            // F-P1-36: ownership check in Rust so a finished track from another
+            // video/tab can never be served to an unowned or save/failed session.
+            let st = read_state();
+            let dir = page_audio_dir();
+            let req_url = msg
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|u| !u.is_empty());
+            if clip_chunk_request_is_foreign(&st, &dir, req_url) {
+                reply_ok(
+                    rid,
+                    serde_json::json!({ "ok": true, "foreign": true, "chunk": null }),
+                );
+                return;
+            }
             let offset = msg.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let len = msg
                 .get("len")
@@ -490,7 +500,7 @@ fn handle_host_message(msg: &serde_json::Value) {
                 rid,
                 serde_json::json!({
                     "ok": true,
-                    "chunk": serve_clip_chunk_slice(&page_audio_dir(), k, offset, len),
+                    "chunk": serve_clip_chunk_slice(&dir, k, offset, len),
                 }),
             );
         }
@@ -1065,6 +1075,59 @@ fn non_empty_url(v: Option<&serde_json::Value>) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn extract_video_id(url: &str) -> Option<&str> {
+    let u = url.trim();
+    if let Some(rest) = u.split_once("v=").map(|(_, r)| r) {
+        let id = rest.split(['&', '#']).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    if let Some((_, rest)) = u.split_once("youtu.be/") {
+        let id = rest.split(['?', '&', '#', '/']).next().unwrap_or("");
+        if !id.is_empty() {
+            return Some(id);
+        }
+    }
+    for marker in ["/shorts/", "/embed/", "/live/"] {
+        if let Some((_, rest)) = u.split_once(marker) {
+            let id = rest.split(['?', '&', '#', '/']).next().unwrap_or("");
+            if !id.is_empty() {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+fn same_video_url(a: &str, b: &str) -> bool {
+    let (ta, tb) = (a.trim(), b.trim());
+    if ta == tb {
+        return true;
+    }
+    match (extract_video_id(ta), extract_video_id(tb)) {
+        (Some(va), Some(vb)) => va == vb,
+        _ => false,
+    }
+}
+
+fn clip_chunk_request_is_foreign(
+    st: &serde_json::Value,
+    dir: &std::path::Path,
+    req_url: Option<&str>,
+) -> bool {
+    if watch_media_disallowed(st) {
+        return true;
+    }
+    let Some(owner) = page_owner_url(st, dir) else {
+        return true;
+    };
+    match req_url {
+        Some(req) => !same_video_url(req, &owner),
+        None => false,
+    }
+}
+
 /// مالك وحدات/مقاطع `page-audio` على القرص: يفضّل ملف المالك الصريح، ثم `running.url`
 /// لمهمّة مشاهدة جارية أو `last.url` لمهمّة صوت صفحة مكتملة بنجاح.
 fn page_owner_url(st: &serde_json::Value, dir: &std::path::Path) -> Option<String> {
@@ -1178,9 +1241,13 @@ fn write_priority_override(dir: &std::path::Path, seg: usize) {
     );
 }
 
-/// طلبُ الأولوية الحيّ من الحالة قبل كل مقطع (٤-ب): `last.page_priority`
-/// واحد-أساس كما وصل من الصفحة — غيابه أو الحالات الأقدم ⇒ `0` =
-/// الترتيب الطبيعيّ، وآخرُ طلبٍ فائز لأن `write_state` ذرّية.
+fn clear_priority_override(dir: &std::path::Path) {
+    let _ = std::fs::remove_file(dir.join(PRIORITY_OVERRIDE_FILE));
+}
+
+/// طلبُ الأولوية الحيّ من الحالة قبل كل مقطع (٤-ب): بقي للاختبارات وحدها بعد
+/// نقل الكتابة الحصرية للأولوية إلى `priority.txt` (`F-P1-17`).
+#[cfg(test)]
 fn state_priority_request(st: &serde_json::Value) -> usize {
     st.get("running")
         .and_then(|r| r.get("page_priority"))
@@ -1209,6 +1276,7 @@ fn serve_slice_from(
         "offset": off,
         "data": hex,
         "done": produced && at_end,
+        "produced": produced,
     }))
 }
 
@@ -1228,8 +1296,9 @@ fn apply_priority(
         return Err("لا يوجد صوت صفحة بعد لأولويته".to_string());
     }
     let n = st
-        .get("last")
-        .and_then(|l| l.get("page_segments"))
+        .get("running")
+        .and_then(|r| r.get("page_segments"))
+        .or_else(|| st.get("last").and_then(|l| l.get("page_segments")))
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
     let mut q = crate::segqueue::SegmentQueue::new(n);
@@ -1244,14 +1313,16 @@ fn apply_priority(
     Ok((out, order))
 }
 
-/// اليد الحاملة للحالة داخل [`apply_priority`]: تقرأ وتكتب عبر المساعدين
-/// القائمين (الكتابة ذرّية)، وتكتب ملف الأولوية المستقل لتفادي الكتابة فوقها.
+/// اليد الحاملة للأولوية داخل `--native-host` (`F-P1-17`): تقرأ `bridge_state.json`
+/// للتحقق فقط **ولا تكتبه أبداً** (التطبيق الرئيسي هو الكاتب الوحيد لـ`bridge_state.json`)،
+/// وتكتب `priority.txt` ذرّياً عند `seg >= 1` وتمسحه عند `seg == 0`.
 fn set_page_priority(seg: usize) -> Result<Vec<usize>, String> {
     let st = read_state();
-    let (next, order) = apply_priority(&st, seg)?;
-    write_state(&next);
+    let (_next, order) = apply_priority(&st, seg)?;
     if seg >= 1 {
         write_priority_override(&page_audio_dir(), seg);
+    } else {
+        clear_priority_override(&page_audio_dir());
     }
     Ok(order)
 }
@@ -1580,6 +1651,7 @@ struct LastJob<'a> {
     /// إن انحدر إصدار الوحدات (٤أ/٣): سببٌ معلَن — والملف الكامل هو
     /// المُسلَّم. غيابه يعني أن الوحدات سلَّمت أو لم تُصدر أصلًا.
     page_units_degraded: Option<&'a str>,
+    page_segments: usize,
 }
 
 /// حِمل `last` لمهمّة ناجحة — **دالّة نقيّة** (تُختبر وحدها، بلا I/O).
@@ -1610,6 +1682,7 @@ fn last_ok_payload(job: &LastJob<'_>) -> serde_json::Value {
         mode,
         url,
         page_units_degraded,
+        page_segments,
     } = *job;
     serde_json::json!({
         "name": name,
@@ -1622,6 +1695,7 @@ fn last_ok_payload(job: &LastJob<'_>) -> serde_json::Value {
         // ٤، غير مشحونة) يكتب `false` مبكراً ويقلبه هنا؛ حتى ذلك الحين كل
         // ملف يُسجَّل مكتمل فتظل خدمة الشرائح كما كانت (توافق خلفي).
         "page_audio_done": true,
+        "page_segments": page_segments,
         "kept": served_kept,
         // خريطة مسار clip وحدها: في مسار الأغنية يصف `kept` صوت الصفحة أصلاً.
         "page_kept": if matches!(mode, Mode::Clip) { served_kept.to_vec() } else { Vec::new() },
@@ -1833,9 +1907,14 @@ fn dispatch_file(path: &Path, ctx: &DispatchCtx) {
     let t = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match t {
         "cancel" => {
-            // IMMEDIATE: flip the flag — the running job aborts at its
-            // next progress checkpoint (download or separation).
-            cancel_flag().store(true, Ordering::SeqCst);
+            // `F-P1-13c`: رفع جيل الإلغاء وإلغاء كل مهام `"bridge"` المسجّلة في
+            // `slots` (بما يضبط `CancelToken` ويقتل شجرة `yt-dlp`/`ffmpeg` فوراً).
+            CANCEL_EPOCH.fetch_add(1, Ordering::SeqCst);
+            for j in slots::active_jobs() {
+                if j.label == "bridge" {
+                    slots::cancel_job(j.id);
+                }
+            }
             // Drain the queue: "cancel" must stop EVERYTHING queued, not
             // just the current item — otherwise the worker grabs the next
             // URL at once and starts another 20-minute job.
@@ -1878,11 +1957,23 @@ fn dispatch_file(path: &Path, ctx: &DispatchCtx) {
                 return;
             };
             if seen_before(&url) {
-                tracing::warn!(target: "bridge", "طلب مكرر لنفس الرابط — تخطي: {url}");
-                write_state(&serde_json::json!({
-                    "running": null,
-                    "last": err_last(E_DUPLICATE_LINK, &url, "هذا الرابط طُلب من قبل في هذه الجلسة — تخطي المكرر")
-                }));
+                // `F-P1-16`: عند وجود مهمة نشطة (`running.is_some()`), لا نمسح
+                // `running` ولا نكتب `E_DUPLICATE_LINK` في `last` حتى لا ينقلب
+                // `watch_media_disallowed` على مشاهدة جارية.
+                let running_active = read_state()
+                    .get("running")
+                    .map(|r| !r.is_null())
+                    .unwrap_or(false);
+                tracing::warn!(
+                    target: "bridge",
+                    "طلب مكرر لنفس الرابط — تخطي (مهمة جارية: {running_active}): {url}"
+                );
+                if !running_active {
+                    write_state(&serde_json::json!({
+                        "running": null,
+                        "last": err_last(E_DUPLICATE_LINK, &url, "هذا الرابط طُلب من قبل في هذه الجلسة — تخطي المكرر")
+                    }));
+                }
                 return;
             }
             ctx.pending.fetch_add(1, Ordering::SeqCst);
@@ -1957,11 +2048,11 @@ fn bridge_loop(app: tauri::AppHandle, settings: Arc<Mutex<Settings>>, dir: PathB
             .spawn(move || loop {
                 // Hold the lock only around a short recv_timeout so the
                 // cancel branch can grab the same mutex to drain the queue.
-                let job = {
+                let (job, cancel_epoch) = {
                     let guard = worker_rx.lock().unwrap_or_else(|p| p.into_inner());
                     match guard.recv_timeout(Duration::from_millis(200)) {
-                        Ok(job) => Some(job),
-                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Ok(job) => (Some(job), CANCEL_EPOCH.load(Ordering::SeqCst)),
+                        Err(mpsc::RecvTimeoutError::Timeout) => (None, 0),
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                 };
@@ -1970,7 +2061,15 @@ fn bridge_loop(app: tauri::AppHandle, settings: Arc<Mutex<Settings>>, dir: PathB
                     // sample tripping DSP) must not kill this thread forever
                     // and wedge every later request — survive it loudly.
                     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        handle_request(&worker_app, &worker_settings, &job.url, job.watch, job.mode, &worker_pending);
+                        handle_request(
+                            &worker_app,
+                            &worker_settings,
+                            &job.url,
+                            job.watch,
+                            job.mode,
+                            &worker_pending,
+                            cancel_epoch,
+                        );
                     }));
                     if r.is_err() {
                         tracing::error!(target: "bridge", "نجا العامل من عطل في مهمة — راجع سجل الانهيار؛ الطابور مستمر");
@@ -2094,11 +2193,19 @@ fn handle_request(
     watch: bool,
     mode_choice: Option<Mode>,
     pending: &Arc<AtomicUsize>,
+    cancel_epoch: u64,
 ) {
     use tauri::Emitter;
 
     tracing::info!(target: "bridge", "طلب من المتصفح: {url}");
-    cancel_flag().store(false, Ordering::SeqCst);
+    // `F-P1-13c`: تسجيل المهمّة مبكّراً في `slots` برمز إلغاء مستقل (بلا تصفير
+    // علم عام قد يبتلع إلغاءً سبق بدء المهمّة).
+    let early_job = slots::register_early("bridge", Some(url));
+    if CANCEL_EPOCH.load(Ordering::SeqCst) != cancel_epoch {
+        slots::cancel_job(early_job.id());
+    }
+    let job_token = early_job.token();
+    let dl_cancel = early_job.cancel_flag();
 
     let (s, notify_enabled) = {
         let s = settings.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -2169,27 +2276,32 @@ fn handle_request(
         serde_json::json!({ "name": name_label, "queue": queued }),
     );
 
+    let early_job_id = early_job.id();
     let dl_progress = |p: f32| {
-        let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
+        let _ = app.emit(
+            "dl-progress",
+            serde_json::json!({ "pct": p.clamp(0.0, 1.0), "source": "bridge", "jobId": early_job_id }),
+        );
         write_state_throttled(&serde_json::json!({
             "running": running_payload(&name_label, "download", p.clamp(0.0, 1.0), &url_label, watch, eff_mode),
             "queue": queued,
             "last": prev_last.clone()
         }));
-        !cancel_flag().load(Ordering::SeqCst)
+        !job_token.is_cancelled()
     };
     if watch {
         tracing::info!(target: "bridge", "watch-temp request: audio-only into {}", out_dir.display());
     }
-    // بداية أي مهمّة جديدة (مشاهدة أم حفظ): أفرغ بقايا page-audio فوراً قبل التنزيل
-    // حتى لا يرث الفيديو الجديد وحداتٍ أو وسائط من فيديو سابق أثناء التنزيل أو الحفظ.
+    // بداية أي مهمّة جديدة (مشاهدة أم حفظ): أفرغ بقايا page-audio والأولوية فوراً قبل التنزيل
+    // حتى لا يرث الفيديو الجديد وحداتٍ أو وسائط أو أولوية من فيديو سابق أثناء التنزيل أو الحفظ.
     reset_page_audio_for_job(&page_audio_dir(), &url_label, watch);
+    clear_priority_override(&page_audio_dir());
     let downloaded = if watch {
         crate::yt_dlp::download_audio(
             url,
             &out_dir,
             &dl_progress,
-            &cancel_flag(),
+            &dl_cancel,
             crate::yt_dlp::Source::Local,
         )
     } else {
@@ -2197,7 +2309,7 @@ fn handle_request(
             url,
             &out_dir,
             &dl_progress,
-            &cancel_flag(),
+            &dl_cancel,
             crate::yt_dlp::Source::Local,
         )
     };
@@ -2224,28 +2336,24 @@ fn handle_request(
             }
             let pa_dir = page_audio_dir();
             let units_enabled = watch;
-            let mut unit_encoder = crate::unit_sink::ProductionUnitEncoder {
+            let unit_encoder = crate::unit_sink::ProductionUnitEncoder {
                 dir: pa_dir.clone(),
                 sr: 44_100, // معدّل العمل الذي عُرِّفت عليه شبكة demix كلّها
             };
-            let units =
-                crate::unit_sink::UnitSink::new(crate::segments::DEMIX_STEP, &mut unit_encoder);
+            let units = crate::unit_sink::UnitSink::new(crate::segments::DEMIX_STEP, unit_encoder);
             let units_reader = units.reader();
 
-            let mut clip_encoder = crate::unit_sink::ProductionClipChunkEncoder {
+            let clip_encoder = crate::unit_sink::ProductionClipChunkEncoder {
                 dir: pa_dir.clone(),
             };
-            let clip_chunks = crate::unit_sink::ClipChunkSink::new(
-                &mut clip_encoder,
+            let clip_chunks = crate::unit_sink::AsyncClipChunkSink::new(
+                clip_encoder,
                 Some(pa_dir.join(crate::unit_sink::CLIP_CHUNKS_MANIFEST)),
             );
             let clip_reader = clip_chunks.reader();
 
             let priority_dir = pa_dir.clone();
-            let priority_reader = move || {
-                read_priority_override(&priority_dir)
-                    .unwrap_or_else(|| state_priority_request(&read_state()))
-            };
+            let priority_reader = move || read_priority_override(&priority_dir).unwrap_or(0);
             let active_sink: Option<&dyn crate::separator::SegmentSink> = if units_enabled {
                 match mode {
                     Mode::Song => Some(&units),
@@ -2254,42 +2362,50 @@ fn handle_request(
             } else {
                 None
             };
-            // م١: المدخل الواحد — الطلب القادم من المتصفح يأخذ فتحة جهاز.
-            let res = slots::run_separation(
-                "bridge",
+            // `F-P1-13c`: نقل نفس التسجيل المبكر إلى الفصل (لا مهمتان ولا رمز ثانٍ).
+            early_job.set_path(&file.to_string_lossy());
+            let res = slots::run_separation_registered(
+                early_job,
                 &file,
                 &out_dir,
-                mode,
-                if watch {
-                    OutKind::Audio {
-                        fmt: if matches!(mode, Mode::Clip) {
-                            crate::pipeline::OutFormat::Wav
-                        } else {
-                            crate::pipeline::OutFormat::Mp3
-                        },
-                    }
-                } else {
-                    OutKind::Video { max_height: None }
+                slots::SeparateOptions {
+                    mode,
+                    kind: if watch {
+                        OutKind::Audio {
+                            fmt: if matches!(mode, Mode::Clip) {
+                                crate::pipeline::OutFormat::Wav
+                            } else {
+                                crate::pipeline::OutFormat::Mp3
+                            },
+                        }
+                    } else {
+                        OutKind::Video { max_height: None }
+                    },
+                    keep_instrumental: if watch { false } else { s.keep_instrumental },
+                    keep_vocals: true,
+                    use_cuda: s.cuda,
                 },
-                if watch { false } else { s.keep_instrumental },
-                true,
-                s.cuda,
-                &|p| {
-                    let _ = app.emit("sep-progress", p.clamp(0.0, 1.0));
-                    !cancel_flag().load(Ordering::SeqCst)
-                },
-                &|stage, p| {
-                    write_state_throttled(&serde_json::json!({
-                        "running": running_payload(&file_label, stage, p.clamp(0.0, 1.0), &url_label, watch, eff_mode),
-                        "queue": queued,
-                        "last": prev_last.clone()
-                    }));
-                },
-                active_sink,
-                if units_enabled {
-                    Some(&priority_reader as &dyn Fn() -> usize)
-                } else {
-                    None
+                slots::SeparateHooks {
+                    progress: &|p| {
+                        let _ = app.emit(
+                            "sep-progress",
+                            serde_json::json!({ "pct": p.clamp(0.0, 1.0), "source": "bridge", "jobId": early_job_id }),
+                        );
+                        !job_token.is_cancelled()
+                    },
+                    stage: &|stage, p| {
+                        write_state_throttled(&serde_json::json!({
+                            "running": running_payload(&file_label, stage, p.clamp(0.0, 1.0), &url_label, watch, eff_mode),
+                            "queue": queued,
+                            "last": prev_last.clone()
+                        }));
+                    },
+                    sink: active_sink,
+                    priority: if units_enabled {
+                        Some(&priority_reader as &dyn Fn() -> usize)
+                    } else {
+                        None
+                    },
                 },
             );
             if units_enabled {
@@ -2346,6 +2462,15 @@ fn handle_request(
                     }
                     let served_kept: &[(f64, f64)] =
                         page.as_ref().map(|p| p.kept.as_slice()).unwrap_or(&[]);
+                    let page_segments = if o.seconds.is_finite() && o.seconds > 0.0 {
+                        let chunk_secs = (crate::segments::STREAM_CHUNK_STEPS
+                            * crate::segments::DEMIX_STEP)
+                            as f32
+                            / 44_100.0f32;
+                        ((o.seconds / chunk_secs).ceil() as usize).max(1)
+                    } else {
+                        0
+                    };
                     write_state(&serde_json::json!({
                         "running": null,
                         "queue": 0,
@@ -2359,6 +2484,7 @@ fn handle_request(
                             mode,
                             url,
                             page_units_degraded: units_degraded.as_deref(),
+                            page_segments,
                         })
                     }));
                     let _ = app.emit(
@@ -2401,54 +2527,63 @@ fn handle_request(
                     }
                 }
                 Err(e) => {
-                    let cancelled = cancel_flag().load(Ordering::SeqCst);
+                    let cancelled = job_token.is_cancelled()
+                        || e == crate::pipeline::CANCELLED_BY_USER
+                        || e == crate::proc::CANCELLED;
                     tracing::warn!(target: "bridge", "فشل طلب المتصفح: {}: {e}", file_label);
                     if watch {
                         reset_page_audio_for_job(&page_audio_dir(), &url_label, false);
                     }
+                    clear_priority_override(&page_audio_dir());
                     // Audit: a failed job must be retryable in this session
                     forget_seen(url);
+                    let last_payload = if cancelled {
+                        err_last(
+                            E_CANCELLED_BY_USER,
+                            &file_label,
+                            "أُلغيت المعالجة من قبل المستخدم",
+                        )
+                    } else {
+                        err_last(E_ENGINE, &file_label, &e.to_string())
+                    };
                     write_state(&serde_json::json!({
                         "running": null,
                         "queue": 0,
-                        "last": if cancelled {
-                            err_last(E_CANCELLED_BY_USER, &file_label, "أُلغيت المعالجة من قبل المستخدم")
-                        } else {
-                            err_last(E_ENGINE, &file_label, &e.to_string())
-                        }
+                        "last": last_payload.clone()
                     }));
-                    let _ = app.emit(
-                        "bridge-done",
-                        // حدث واجهة التطبيق أيضاً يحمل الرمز مع النصّ كما هو:
-                        // `src/integration.ts` يعرض `error` خاماً (نفس صنف العطل
-                        // في واجهة التطبيق)، والرمز هو ما يسمح بترجمته هناك.
-                        err_last(E_ENGINE, &file_label, &e.to_string()),
-                    );
+                    // `F-P1-13c`: حدث واجهة التطبيق يحمل نفس رمز الإلغاء الصحيح لا `E_ENGINE`.
+                    let _ = app.emit("bridge-done", last_payload);
                 }
             }
         }
         Err(e) => {
-            let cancelled = cancel_flag().load(Ordering::SeqCst);
+            let err_text = e.to_string();
+            let cancelled = job_token.is_cancelled()
+                || err_text == crate::proc::CANCELLED
+                || err_text.contains("أُلغي التنزيل");
             tracing::warn!(target: "bridge", "فشل تنزيل رابط المتصفح: {e}");
             if watch {
                 reset_page_audio_for_job(&page_audio_dir(), &url_label, false);
             }
+            clear_priority_override(&page_audio_dir());
             // Audit: a failed download must be retryable in this session
             forget_seen(url);
+            let last_payload = if cancelled {
+                err_last(
+                    E_DOWNLOAD_CANCELLED,
+                    &name_label,
+                    "أُلغي التنزيل من قبل المستخدم",
+                )
+            } else {
+                err_last(E_ENGINE, &name_label, &err_text)
+            };
             write_state(&serde_json::json!({
                 "running": null,
                 "queue": 0,
-                "last": if cancelled {
-                    err_last(E_DOWNLOAD_CANCELLED, &name_label, "أُلغي التنزيل من قبل المستخدم")
-                } else {
-                    err_last(E_ENGINE, &name_label, &e.to_string())
-                }
+                "last": last_payload.clone()
             }));
-            let _ = app.emit(
-                "bridge-done",
-                // كما في الفرع السابق: الرمز مع النصّ الخام نفسه.
-                err_last(E_ENGINE, &name_label, &e.to_string()),
-            );
+            // `F-P1-13c`: حدث واجهة التطبيق يحمل نفس رمز الإلغاء الصحيح لا `E_ENGINE`.
+            let _ = app.emit("bridge-done", last_payload);
         }
     }
     // Saturating: a cancel zeroes `pending` while the running job is still
@@ -3038,7 +3173,6 @@ mod tests {
 
     fn teardown(base: &Path) {
         std::env::remove_var("HARAMLITE_DATA_DIR");
-        cancel_flag().store(false, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -3932,6 +4066,39 @@ mod tests {
         let _ = std::fs::remove_dir(&dir);
     }
 
+    /// ملف مكتمل أكبر من شريحة واحدة: علم `produced` يميّز الاكتمال من أول شريحة
+    /// حتى لو لم تبلغ `at_end` بعد ⇒ العميل يختار مسار Blob الكامل (`full`) بدل
+    /// اعتباره ملفاً نامياً وفتح `MediaSource`.
+    #[test]
+    fn a_produced_multislice_page_audio_reports_produced_true_before_eof() {
+        let lock = test_serial();
+        let _g = lock.lock().unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("hl_serve_produced_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("page.mp3");
+        let bytes = vec![0x33u8; 2500];
+        std::fs::write(&path, &bytes).unwrap();
+
+        let first = serve_slice_from(&path, true, 0, 1000).unwrap();
+        assert_eq!(first["total"], 2500);
+        assert_eq!(first["offset"], 0);
+        assert_eq!(first["done"], false);
+        assert_eq!(first["produced"], true);
+
+        let last = serve_slice_from(&path, true, 2000, 1000).unwrap();
+        assert_eq!(last["total"], 2500);
+        assert_eq!(last["offset"], 2000);
+        assert_eq!(last["done"], true);
+        assert_eq!(last["produced"], true);
+
+        let growing = serve_slice_from(&path, false, 0, 1000).unwrap();
+        assert_eq!(growing["done"], false);
+        assert_eq!(growing["produced"], false);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     /// ملف موجود بلا بايتات (الكاتب فتحه ولم يكتب) ⇒ مقطع فارغ بعلم الإنتاج،
     /// لا `engine_error`: الفشل «قبل أول بايت» هو غياب المسار وحده — والنصّ
     /// المعروف نفسه يقيسه حارس الإضافة الحيّ (RUST_NO_PAGE_AUDIO_MSG).
@@ -4251,6 +4418,7 @@ mod tests {
                 mode,
                 url: "https://youtu.be/x",
                 page_units_degraded: None,
+                page_segments: 1,
             })
         };
         let song = mk(&song_map, Mode::Song);
@@ -4382,8 +4550,21 @@ mod tests {
     /// مُهمَل في التشغيل العادي (يحتاج `bin/ffmpeg`) كبقيّة اختبارات الـe2e؛
     /// يُشغَّل بـ`cargo test -- --ignored`.
     #[test]
-    #[ignore = "يحتاج ffmpeg (bin/) — يُشغَّل يدوياً كبقيّة اختبارات e2e"]
     fn e2e_clip_page_audio_is_cut_and_the_map_describes_the_cut_file() {
+        if crate::media::resolve_tool("ffmpeg").is_err()
+            || crate::media::resolve_tool("ffprobe").is_err()
+        {
+            if std::env::var_os("CI").is_some() {
+                panic!(
+                    "bin/ffmpeg.exe أو bin/ffprobe.exe مفقود في CI — يجب جلبه قبل تشغيل اختبارات Rust (node scripts/fetch-resources.cjs --only=model,ffmpeg,ffprobe)"
+                );
+            }
+            eprintln!(
+                "تخطٍّ محلي: bin/ffmpeg.exe أو bin/ffprobe.exe غير موجود — شغّل `pnpm fetch:resources` لتشغيل هذا الاختبار"
+            );
+            return;
+        }
+        let _serial = crate::paths::serial_guard();
         let dir = std::env::temp_dir().join(format!("hl_page_cut_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -4712,6 +4893,140 @@ mod tests {
             tail(&out)
         );
     }
+
+    /// `F-P1-16`: نقر رابط مكرر أثناء تشغيل watch لا يمسح `running` ولا يكتب
+    /// `E_DUPLICATE_LINK` في `last` (فلا ينقلب `watch_media_disallowed`).
+    #[test]
+    fn f_p1_16_duplicate_link_while_running_preserves_running_and_last() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("fp1_16");
+        let (ctx, pending) = ctx_with();
+        let url = format!("https://www.youtube.com/watch?v=dup{}", nanos());
+
+        let p1 = write_req(
+            "req_first.json",
+            &format!(r#"{{"type":"link","url":"{url}"}}"#),
+        );
+        dispatch_file(&p1, &ctx);
+        assert_eq!(pending.load(Ordering::SeqCst), 1);
+
+        // محاكاة مهمة مشاهدة جارية في `bridge_state.json`.
+        let active_state = serde_json::json!({
+            "running": {
+                "name": "live.mp4",
+                "stage": "separate",
+                "pct": 0.4,
+                "url": url,
+                "watch": true,
+                "mode": "song",
+            },
+            "queue": 0,
+            "last": { "ok": true, "url": "https://www.youtube.com/watch?v=prev" }
+        });
+        write_state(&active_state);
+
+        // طلب مكرر أثناء التشغيل.
+        let p2 = write_req(
+            "req_dup.json",
+            &format!(r#"{{"type":"link","url":"{url}"}}"#),
+        );
+        dispatch_file(&p2, &ctx);
+
+        let after = read_state();
+        assert_eq!(
+            after, active_state,
+            "الرابط المكرر أثناء تشغيل مهمة يجب ألّا يمسح running أو يكتب E_DUPLICATE_LINK في last"
+        );
+        assert_eq!(
+            pending.load(Ordering::SeqCst),
+            1,
+            "الرابط المكرر لا يُضاف للطابور"
+        );
+
+        forget_seen(&url);
+        teardown(&base);
+    }
+
+    /// `F-P1-17`: `set_page_priority` لا يكتب `bridge_state.json` إطلاقاً، يكتب
+    /// `priority.txt` ذرّياً عند `seg >= 1`، ويمسحه عند `seg == 0`.
+    #[test]
+    fn f_p1_17_set_page_priority_never_writes_bridge_state_and_clears_on_zero() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("fp1_17");
+        let state_before = serde_json::json!({
+            "running": {
+                "name": "live.mp4",
+                "stage": "separate",
+                "pct": 0.25,
+                "url": "https://www.youtube.com/watch?v=prio",
+                "watch": true,
+                "mode": "song"
+            },
+            "last": {
+                "ok": true,
+                "page_audio": "x.mp3",
+                "page_segments": 5
+            }
+        });
+        write_state(&state_before);
+        let raw_before = std::fs::read(state_path()).unwrap();
+
+        let order = set_page_priority(3).expect("أولوية المقطع 3");
+        assert_eq!(order[0], 3);
+        assert_eq!(read_priority_override(&page_audio_dir()), Some(3));
+        assert_eq!(
+            std::fs::read(state_path()).unwrap(),
+            raw_before,
+            "set_page_priority يجب ألّا يكتب bridge_state.json"
+        );
+
+        let order_reset = set_page_priority(0).expect("إعادة الترتيب الطبيعي");
+        assert_eq!(order_reset, vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            read_priority_override(&page_audio_dir()),
+            None,
+            "seg == 0 يجب أن يمسح priority.txt"
+        );
+        assert!(
+            !page_audio_dir().join(PRIORITY_OVERRIDE_FILE).exists(),
+            "ملف priority.txt يجب أن يُحذف عند 0"
+        );
+        assert_eq!(
+            std::fs::read(state_path()).unwrap(),
+            raw_before,
+            "bridge_state.json يبقى دون لمس بعد المسح أيضاً"
+        );
+
+        teardown(&base);
+    }
+
+    /// `F-P1-13c`: رسالة `"cancel"` تلغي مهمّة `"bridge"` المسجّلة في `slots` فوراً.
+    #[test]
+    fn f_p1_13c_cancel_request_cancels_registered_bridge_job() {
+        let _serial = crate::paths::test_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let base = isolated_base("fp1_13c");
+        let (ctx, _pending) = ctx_with();
+
+        let early = slots::register_early("bridge", Some("https://example.invalid/live"));
+        let token = early.token();
+        assert!(!token.is_cancelled());
+
+        let p = write_req("req_cancel.json", r#"{"type":"cancel"}"#);
+        dispatch_file(&p, &ctx);
+
+        assert!(
+            token.is_cancelled(),
+            "أمر cancel في الجسر يجب أن يلغي مهمة bridge المسجّلة في slots"
+        );
+        drop(early);
+        teardown(&base);
+    }
 }
 
 /// ── **مسبار الجاسوس المستقلّ (م٦-ب)** — اختبارات فقط، ولا سطر إنتاجي واحد ──
@@ -4772,6 +5087,7 @@ mod m6b_spy_probe {
                 mode,
                 url: "https://youtu.be/x",
                 page_units_degraded: None,
+                page_segments: 1,
             })
         };
         let song = mk(&song_map, Mode::Song);
@@ -5154,6 +5470,71 @@ mod m6b_spy_probe {
 
         reset_page_audio_for_job(&dir, "https://www.youtube.com/watch?v=savejob", false);
         assert!(read_page_units_owner(&dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clip_chunk_request_ownership_blocks_foreign_save_and_failed_runs() {
+        let dir = tmp_dir("clip_chunk_ownership");
+        // Active watch job owns vidA.
+        let watch_state = serde_json::json!({
+            "running": {
+                "name": "a.mp3",
+                "stage": "separate",
+                "pct": 0.5,
+                "url": "https://www.youtube.com/watch?v=vidA",
+                "watch": true,
+                "mode": "clip"
+            },
+            "last": null
+        });
+        assert!(
+            !clip_chunk_request_is_foreign(&watch_state, &dir, Some("https://youtu.be/vidA")),
+            "same video id must be allowed"
+        );
+        assert!(
+            clip_chunk_request_is_foreign(
+                &watch_state,
+                &dir,
+                Some("https://www.youtube.com/watch?v=vidB")
+            ),
+            "different video id must be foreign"
+        );
+
+        // Save job (watch: false) must block clip chunk serving.
+        let save_state = serde_json::json!({
+            "running": {
+                "name": "a.mp4",
+                "stage": "separate",
+                "pct": 0.5,
+                "url": "https://www.youtube.com/watch?v=vidA",
+                "watch": false,
+                "mode": "song"
+            },
+            "last": null
+        });
+        assert!(
+            clip_chunk_request_is_foreign(
+                &save_state,
+                &dir,
+                Some("https://www.youtube.com/watch?v=vidA")
+            ),
+            "save job must disallow clip chunks"
+        );
+
+        // Failed last job must block clip chunk serving.
+        let failed_state = serde_json::json!({
+            "running": null,
+            "last": { "ok": false, "url": "https://www.youtube.com/watch?v=vidA" }
+        });
+        assert!(
+            clip_chunk_request_is_foreign(
+                &failed_state,
+                &dir,
+                Some("https://www.youtube.com/watch?v=vidA")
+            ),
+            "failed last job must disallow clip chunks"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

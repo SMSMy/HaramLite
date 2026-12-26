@@ -12,15 +12,15 @@
 //! حالة جسر، حالة تحديث) لا من مسار معالجة الوسائط.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-/// الاسم المؤقت المستعمل: `<dest>.<tag>.<nanos>-<thread>.tmp` بجانب الهدف
-/// (المجلد نفسه ⇒ الـ`rename` على نفس الوحدة، وهو شرط الذرّية في ويندوز).
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// الاسم المؤقت المستعمل: `<dest>.<tag>.<pid>-<nanos>-<seq>-<thread>.tmp` بجانب
+/// الهدف (المجلد نفسه ⇒ الـ`rename` على نفس الوحدة، وهو شرط الذرّية في ويندوز).
 ///
-/// م٢/ب7: اللاحقة **فريدة** (نانو ثانية + معرّف الخيط) — كاتبان متوازيان
-/// على الهدف نفسه لا يتنازعان مؤقّتاً واحداً (كان الاسم الثابت يجعل الكاتب
-/// الثاني يكتب فوق مؤقّت الأول فيُرقّى ملفاً مختلطاً). الوسم الصريح يبقى
-/// فيه، والامتداد الأخير `.tmp` كما كان — فكنس الأدوات (`yt_dlp` ومسار
-/// المراقبة) يصطاده بالحرف.
+/// م٢/ب7 + F-P2-25: اللاحقة **فريدة** (معرّف العملية + نانو ثانية + عدّاد ذرّي
+/// + معرّف الخيط) — كاتبان متوازيان (أو عمليات متوازية) لا يتنازعان مؤقّتاً واحداً.
 pub fn tmp_sibling(dest: &Path, tag: &str) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
     let name = dest
@@ -32,7 +32,9 @@ pub fn tmp_sibling(dest: &Path, tag: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or_default();
     let tid = std::thread::current().id();
-    dest.with_file_name(format!("{name}.{tag}.{nanos:x}-{tid:?}.tmp"))
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    dest.with_file_name(format!("{name}.{tag}.{pid}-{nanos:x}-{seq:x}-{tid:?}.tmp"))
 }
 
 /// اكتب `bytes` إلى `dest` ذرّياً: مؤقت بجانبه ← `sync_all` ← `rename`.
@@ -51,7 +53,10 @@ pub fn write_atomic(dest: &Path, bytes: &[u8], tag: &str) -> std::io::Result<()>
 
     let tmp = tmp_sibling(dest, tag);
     let written = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         // Durability, not just atomicity: without this the rename can land
         // before the data does and a power cut loses the LAST write — the one
@@ -105,14 +110,17 @@ mod tests {
     fn no_temporary_file_survives_a_successful_write() {
         let root = tmp("no_tmp");
         let dest = root.join("state.json");
-        let temp = tmp_sibling(&dest, "json");
         write_atomic_str(&dest, "{}", "json").unwrap();
-        assert!(!temp.exists(), "المؤقت لم يُنقل: {}", temp.display());
-        assert_eq!(
-            std::fs::read_dir(&root).unwrap().count(),
-            1,
-            "المجلد يجب أن يحوي الملف النهائي وحده"
+        let entries: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1, "المجلد يجب أن يحوي الملف النهائي وحده");
+        assert!(
+            !entries[0].file_name().to_string_lossy().ends_with(".tmp"),
+            "لم يبق أي ملف مؤقت بعد النجاح"
         );
+        assert!(dest.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -134,7 +142,15 @@ mod tests {
             "old",
             "الملف القديم سليم"
         );
-        assert!(!tmp_sibling(&as_dir, "json").exists(), "لا مؤقت بعد الفشل");
+        let tmp_leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            tmp_leftovers.is_empty(),
+            "لا مؤقت بعد الفشل: {tmp_leftovers:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

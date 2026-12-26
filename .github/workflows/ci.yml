@@ -2,8 +2,8 @@ name: Quality gate
 
 # Wave 1 (1.5) — one workflow that runs the four checks from the release gate
 # (ARCHIVE/ROADMAP.md §6.1): cargo test, cargo clippy (errors only), tsc, and the five
-# site guards. No `-D warnings`: 11 clippy warnings remain, each a documented
-# exception in docs/AUDIT.md (NaN-deliberate comparisons and two deferred refactors);
+# site guards. `-D warnings` is enforced automatically by `check-rust-baselines.cjs`
+# once `qa/rust-baselines.json` pins `clippy_unique_warnings: 0` (PR-4A / F-P2-46).
 #
 # Cost note: windows-latest runners bill at 2× minutes. This workflow does NOT
 # build the installer (~650MB uploads) — it compiles the test/profile targets
@@ -22,6 +22,9 @@ on:
   pull_request:
     branches:
       - main
+
+permissions:
+  contents: read
 
 # حِزام على مستوى السير (2026-09-25): بلا هذا المفتاح تتراكم تشغيلات مكرّرة — مقيس في
 # السجلّ: أربعة تشغيلات بدأت في الثانية نفسها (2026-09-22T14:25) على فرعين (push وPR
@@ -93,7 +96,7 @@ jobs:
     # لخطوة `Rust baseline gate` على العدّاء في run `37455359233`) ⇒ تبقى ٤٥.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Node 20 كان دون أرضية أدوات الاختبار: `jsdom@30` يعلن `engines: ^22.22.2 || ^24.15.0 || >=26`
       # و`undici@8` يطلب `>=22.19.0`، فكانت خطوة `vitest` تفشل بـ
@@ -101,22 +104,22 @@ jobs:
       # توصيل البوّابة (2026-09-17) لا قبلها. (وعلى جهاز المالك Node 25 فالاختبارات تمرّ.)
       # (وهنا لِـ`pnpm run` وحده — لا vitest.)
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: clippy
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
@@ -156,7 +159,7 @@ jobs:
       # والأسماء هنا **مفاتيح المكوّنات** لا أسماء الملفات: `model` · `ffmpeg` · `ffprobe`
       # (‏`ffmpeg-lgpl.exe` اسم أصل على الخادم لا مفتاحاً في هذا السكربت ⇒ يُرفض).
       - name: Fetch the separation model and the media tools (verified against pinned digests)
-        run: node scripts/fetch-resources.cjs --only=model,ffmpeg,ffprobe
+        run: node scripts/fetch-resources.cjs --only=model,ffmpeg,ffprobe,yt-dlp
 
       # النطاق هنا **مقصود**، وقد فُرض بالقياس لا بالرأي: هذه المهمّة تجلب **النموذج وحده**
       # (‏`bin/` يبقى stubs)، فطلب التحقّق من ffmpeg/ffprobe/yt-dlp و16 ملف CUDA فيها
@@ -165,7 +168,10 @@ jobs:
       # ويبقى `pnpm verify:resources` **كاملاً** أمرَ المطوّر حيث `bin/` معمورة (وهو ما
       # يجعل سببه الأصلي صحيحاً)، ولا يُدَّعى أنه يعمل في CI بغير هذا النطاق.
       - name: Verify the fetched resources against their pinned digests
-        run: node scripts/fetch-resources.cjs --verify-only --only=UVR-MDX-NET-Voc_FT.onnx
+        run: node scripts/fetch-resources.cjs --verify-only --only=model,ffmpeg,ffprobe,yt-dlp
+
+      - name: Fetch-only accumulation guard
+        run: pnpm fetch:only:guard
 
       # **رقمان كانا يُقالان بالعين صارا باباً يُغلق البناء** (تدقيق م٥ · 2026-09-21):
       # `cargo test` كان بلا أي قيد على العدد — فحذف اختبارات يمرّ أخضر و«٣٤٩ ناجحاً» يبقى
@@ -218,16 +224,21 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $ver   = '0.20.2'
           $asset = "cargo-deny-$ver-x86_64-pc-windows-msvc.tar.gz"
+          $want  = '975a22143262fd27476d19ee00c7af67978426e40e1dee94eed6bbade1cf87dc'
           $dir   = Join-Path $env:RUNNER_TEMP 'cargo-deny'
           New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          gh release download $ver --repo EmbarkStudios/cargo-deny -p $asset -p "$asset.sha256" -D $dir --clobber
-          $want = (Get-Content (Join-Path $dir "$asset.sha256") -Raw).Trim().Split()[0].ToLower()
+          gh release download $ver --repo EmbarkStudios/cargo-deny -p $asset -D $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "gh release download cargo-deny failed ($LASTEXITCODE)" }
           $got  = (Get-FileHash (Join-Path $dir $asset) -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $want) { throw "cargo-deny digest mismatch: $got != $want" }
           tar -xzf (Join-Path $dir $asset) -C $dir
+          if ($LASTEXITCODE -ne 0) { throw "tar extract cargo-deny failed ($LASTEXITCODE)" }
           $deny = (Get-ChildItem $dir -Recurse -Filter 'cargo-deny.exe' | Select-Object -First 1).FullName
+          if (-not $deny) { throw 'cargo-deny.exe not found after extraction' }
           & $deny --version
+          if ($LASTEXITCODE -ne 0) { throw "cargo-deny --version failed ($LASTEXITCODE)" }
           & $deny --all-features --manifest-path src-tauri/Cargo.toml --config deny.toml check
+          if ($LASTEXITCODE -ne 0) { throw "cargo-deny check failed ($LASTEXITCODE)" }
 
   # ── حكم الواجهة والحرّاس: tsc · بناء · vitest · layout · وكل الحارسات ──
   # **تُشغَّل دائماً ولو سقط `rust-gate`** — لا `needs` بين المهمّتين.
@@ -239,22 +250,25 @@ jobs:
     # و`ext:mutants` و`site:check` مجموعتها أثقل من صفر.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
       # Node 24 — انظر التعليق في `rust-gate` (‏jsdom/undici engines).
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
 
       - name: Install frontend deps
         run: pnpm install
+
+      - name: Production dependency audit
+        run: pnpm audit --prod --audit-level=high
 
       # إسناد الإصدار (سبرنت 0.2.7 · ب-٢): يولّد `build-info.json` و SBOM بصيغة CycloneDX
       # من الرسم المقيس (‏597 حزمة Cargo + 207 npm). ويفشل — **ولا يكتب شيئاً** — إن اختلف
@@ -345,6 +359,12 @@ jobs:
       - name: Site guards
         run: pnpm site:check
 
+      - name: Documentation commands guard
+        run: pnpm doc:commands
+
+      - name: Documentation facts parity guard
+        run: pnpm docs:facts
+
       # ── بوّابات دَين 0.2.8 التشغيلي (ن-١ · ن-٢ · ن-٥ · ن-٦ — خطة 0.2.9 §١١) ──
       # كلٌّ يقيس ما لا يقيسه غيره، وكلٌّ فيه مُفسَد يُسقطه وضابط يمرّ عليه:
       #   · ن-١ قناة الإصلاح الحيّة: **مسودّة** أو **404** أو **بصمة مخالفة** تُسقط
@@ -396,26 +416,74 @@ jobs:
       - name: Bridge error-code gate (every Rust code carries both translations)
         run: pnpm bridge:codes
 
+      - name: Atomic rename guard
+        run: pnpm atomic:guard
+
+      - name: Duplicate HTML IDs guard
+        run: pnpm ids:guard
+
+      - name: Install Python fonttools and brotli for icon guard
+        run: python -m pip install --disable-pip-version-check fonttools brotli
+
+      - name: Icon subset guard
+        run: pnpm icons:guard
+
+      - name: Third-party notices fidelity guard
+        run: pnpm notices:fidelity
+
+  # ── حكم وسيط تيليجرام (`worker/`): typecheck · vitest (PR-1C · F-P1-47) ──
+  # مستقل عن `rust-gate` و`ui-gate` — لا نموذج ولا ffmpeg ولا ويندوز.
+  worker-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: worker/pnpm-lock.yaml
+
+      - name: Install worker deps
+        run: pnpm --dir worker install --frozen-lockfile
+
+      - name: Worker production dependency audit
+        run: pnpm --dir worker audit --prod --audit-level=high
+
+      - name: Worker TypeScript check
+        run: pnpm --dir worker run typecheck
+
+      - name: Worker tests (vitest)
+        run: pnpm --dir worker test
+
   # ── مُجمِّع `gate` — الاسم القديم لفحص الحالة المطلوب في حماية `main` ──
   #
-  # **لا يكرّر أي فحص** — سطر تحقّق وحيد يفشل إن سقط أيٌّ من المهمّتين.
-  # **ودلالة الفشل كما هي**: فحص الحالة `gate` يحمرّ إن سقط الرست أو الواجهة.
-  # (‏`if: always()` كي يعمل حتى لو سُحبت إحداهما — والنتيجة `cancelled` ≠ `success`
+  # **لا يكرّر أي فحص** — سطر تحقّق وحيد يفشل إن سقط أيٌّ من المهمّات الثلاث.
+  # **ودلالة الفشل كما هي**: فحص الحالة `gate` يحمرّ إن سقط الرست أو الواجهة أو الوسيط.
+  # (‏`if: always()` كي يعمل حتى لو سُحبت إحداها — والنتيجة `cancelled` ≠ `success`
   # فتسقط المُجمِّع أيضاً، وهو الصحيح: لا خضرة على تشغيلٍ أُلغي.)
   #
   # **واسم الخطوة بلا نقطتين عاريتين** — حارس `check-release-parity.cjs` يقرأ `ci.yml`
   # فحصاً نصّياً ويسقط على `": "` في اسم غير مقتبس (درس مقيس من هذه الشجرة نفسها).
   gate:
     name: gate
-    needs: [rust-gate, ui-gate]
+    needs: [rust-gate, ui-gate, worker-gate]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Aggregate rust and ui verdicts (fail if either failed)
+      - name: Aggregate rust, ui, and worker verdicts (fail if any failed)
         run: |
-          echo "rust-gate => ${{ needs.rust-gate.result }}"
-          echo "ui-gate   => ${{ needs.ui-gate.result }}"
+          echo "rust-gate   => ${{ needs.rust-gate.result }}"
+          echo "ui-gate     => ${{ needs.ui-gate.result }}"
+          echo "worker-gate => ${{ needs.worker-gate.result }}"
           if [ "${{ needs.rust-gate.result }}" != "success" ]; then
             echo "::error::rust-gate did not succeed (${{ needs.rust-gate.result }})"
             exit 1
@@ -424,7 +492,11 @@ jobs:
             echo "::error::ui-gate did not succeed (${{ needs.ui-gate.result }})"
             exit 1
           fi
-          echo "both gates green"
+          if [ "${{ needs.worker-gate.result }}" != "success" ]; then
+            echo "::error::worker-gate did not succeed (${{ needs.worker-gate.result }})"
+            exit 1
+          fi
+          echo "all gates green"
 
   # ── Release gate (ARCHIVE/ROADMAP.md §٧.ب بند ٥ · §6) — workflow_dispatch ONLY ──
   #
@@ -441,7 +513,7 @@ jobs:
   # Manual run: Actions → "Quality gate" → Run workflow. The explicit `if`
   # below keeps a *plain* dispatch (no inputs) behaving exactly like `push`.
   e2e-release-gate:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_release_e2e == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_release_e2e }}
     runs-on: windows-latest
     # المهلة الأطول (٦٠): هذه المهمّة وحدها تنزّل النموذج **و** ffmpeg/ffprobe
     # (~٥٠٠ ميغابايت) ثم تُصرّف أهداف الاختبار — أثقل ما في هذا السير.
@@ -452,13 +524,18 @@ jobs:
     # **وفشلٌ واحد امتدّ ١٣٥٫٥ دقيقة** — وهذا الفشل الممتدّ هو بعينه ما تُغلقه المهلة.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
@@ -471,19 +548,15 @@ jobs:
           New-Item -ItemType File -Force -Path src-tauri/vc_redist.x64.exe | Out-Null
 
       # The published tool assets are LGPL-named (ffmpeg-lgpl.exe/ffprobe-lgpl.exe);
-      # they are staged under the names `media::resolve_tool` looks for.
-      - name: Fetch model + ffmpeg/ffprobe
+      # fetch-resources.cjs verifies each component's pinned SHA-256 from repair.rs.
+      - name: Fetch model + ffmpeg/ffprobe (verified against pinned digests)
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          gh release download assets-v1 -R $env:GITHUB_REPOSITORY -p UVR-MDX-NET-Voc_FT.onnx -D models
-          $tools = Join-Path $env:RUNNER_TEMP 'e2e-tools'
-          New-Item -ItemType Directory -Force -Path $tools | Out-Null
-          gh release download assets-v1 -R $env:GITHUB_REPOSITORY -p ffmpeg-lgpl.exe  -O (Join-Path $tools 'ffmpeg.exe')
-          gh release download assets-v1 -R $env:GITHUB_REPOSITORY -p ffprobe-lgpl.exe -O (Join-Path $tools 'ffprobe.exe')
-          Get-ChildItem $tools | ForEach-Object { "$($_.Name): $($_.Length) bytes" }
+          node scripts/fetch-resources.cjs --only=model,ffmpeg,ffprobe
+          if ($LASTEXITCODE -ne 0) { throw "fetch-resources failed ($LASTEXITCODE)" }
+          node scripts/fetch-resources.cjs --verify-only --only=model,ffmpeg,ffprobe
+          if ($LASTEXITCODE -ne 0) { throw "verify-resources failed ($LASTEXITCODE)" }
 
       # Runs BOTH E2E tests: the every-push one (no tools needed) and the
       # ffmpeg-driven full-pipeline one. `--ignored` runs only the ignored set,
@@ -491,7 +564,7 @@ jobs:
       - name: Release E2E (generated sample through the real pipeline)
         working-directory: src-tauri
         env:
-          HARAMLITE_TOOLS_DIR: ${{ runner.temp }}\e2e-tools
+          HARAMLITE_TOOLS_DIR: ${{ github.workspace }}\bin
         run: |
           cargo test --lib e2e_separation_is_measurable_on_generated_sample -- --nocapture
           cargo test --lib e2e_full_pipeline_through_ffmpeg -- --ignored --nocapture

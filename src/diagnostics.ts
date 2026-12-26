@@ -67,17 +67,13 @@ export function startLongtaskWatch(): void {
 export function startStallDetector(): void {
   let lastBeat = Date.now();
   let lastFrame = Date.now();
+  let rafPending = false;
   let bodyVisible = true;
   try {
     new IntersectionObserver((es) => {
       bodyVisible = es.some((e) => e.isIntersecting);
     }).observe(document.body);
   } catch { /* IO unavailable — assume visible */ }
-  const frame = (): void => {
-    lastFrame = Date.now();
-    requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
 
   let badge: HTMLElement | null = null;
   const report = (kind: string, secs: number): void => {
@@ -87,7 +83,7 @@ export function startStallDetector(): void {
       if (!badge) {
         badge = document.createElement('div');
         badge.id = 'stall-badge';
-        badge.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:9999;background:#3a0d0d;color:#ffb4ab;border:1px solid #93000a;border-radius:8px;padding:6px 10px;font-size:12px;direction:ltr;';
+        badge.style.cssText = 'position:fixed;bottom:12px;inset-inline-start:12px;z-index:9999;background:#3a0d0d;color:#ffb4ab;border:1px solid #93000a;border-radius:8px;padding:6px 10px;font-size:12px;direction:ltr;';
         document.body.appendChild(badge);
       }
       badge.textContent = `⚠ ${msg}`;
@@ -103,6 +99,7 @@ export function startStallDetector(): void {
       // Background tab: timers lie (throttled) and rAF sleeps — say nothing.
       lastBeat = now;
       lastFrame = now;
+      rafPending = false;
       return;
     }
     const gap = now - lastBeat;
@@ -111,6 +108,14 @@ export function startStallDetector(): void {
       report('UI thread', Math.round(gap / 1000));
     } else if (bodyVisible && now - lastFrame > 5000 && gap <= 1500) {
       report('Compositor/GPU (frames dead, timers alive)', Math.round((now - lastFrame) / 1000));
+    }
+    // F-P3-03: 1Hz rAF liveness probe instead of a continuous 60fps loop.
+    if (!rafPending) {
+      rafPending = true;
+      requestAnimationFrame(() => {
+        lastFrame = Date.now();
+        rafPending = false;
+      });
     }
   }, 1000);
 }

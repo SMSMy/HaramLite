@@ -1288,6 +1288,36 @@ function selfcheck() {
 
   // الفحص الذاتي الثاني: بوّابة الأثر (لا ائتمان بلا أثر مُعاد إنتاجه).
   const artCases = selfcheckArtifacts(dir);
+  // الفحص الذاتي للتحقق من تطابق إصدارات الترويسة مع المستودع.
+  const verFixture = path.join(dir, 'ver-check');
+  fsMod.mkdirSync(path.join(verFixture, 'qa'), { recursive: true });
+  fsMod.mkdirSync(path.join(verFixture, 'browser-extension'), { recursive: true });
+  fsMod.writeFileSync(path.join(verFixture, 'package.json'), '{"version":"0.3.3"}\n');
+  fsMod.writeFileSync(path.join(verFixture, 'browser-extension', 'manifest.json'), '{"version":"1.1.13"}\n');
+  const verPresent = LAYER_A_ROWS.map(
+    (id) => `| ${id} | بيئة | خطوات | متوقَّع | — · 2026-09-17 · جهاز |`
+  ).concat(BROWSER_FIXTURE_ROWS);
+  const verOk = checkHeaderVersions('> **النسخ المشمولة:** التطبيق **0.3.3** · الإضافة **1.1.13**.', verFixture);
+  if (verOk.problems.length === 0) {
+    process.stdout.write('✅ تحقق ترويسة الإصدار: مطابقة package.json وmanifest.json تمرّ\n');
+  } else {
+    failures.push(`تحقق ترويسة الإصدار الصحيحة: ${verOk.problems.join(' · ')}`);
+  }
+  const verBad = checkHeaderVersions('> **النسخ المشمولة:** التطبيق **0.2.7** · الإضافة **1.1.5**.', verFixture);
+  if (verBad.problems.length >= 2 && verBad.problems[0].includes('0.2.7') && verBad.problems[1].includes('1.1.5')) {
+    process.stdout.write('✅ مُفسَد: ترويسة إصدار متقادمة (0.2.7/1.1.5) تسقط بصوت عالٍ\n');
+  } else {
+    failures.push(`مُفسَد ترويسة الإصدار المتقادمة لم يسقط: ${JSON.stringify(verBad)}`);
+  }
+  const verBadFile = path.join(verFixture, 'qa', 'TEST-MATRIX.md');
+  fsMod.writeFileSync(verBadFile, `${FIXTURE_HEADER}\n| 9.9 **[إلزامي]** | بيئة | خطوات | متوقَّع | ✅ · 2026-09-17 · جهاز · نصّ |\n> **النسخ المشمولة:** التطبيق **0.2.7** · الإضافة **1.1.5**.\n${verPresent.join('\n')}\n`);
+  const rVer = spawnSync(process.execPath, [__filename, `--file=${verBadFile}`, `--repo=${verFixture}`], { encoding: 'utf8', windowsHide: true, cwd: verFixture });
+  const outVer = `${rVer.stdout || ''}${rVer.stderr || ''}`;
+  if (rVer.status === 1 && outVer.includes('تضارب إصدار المصفوفة') && outVer.includes('0.2.7')) {
+    process.stdout.write('✅ مُفسَد تشغيل كامل: مصفوفة بترويسة 0.2.7/1.1.5 ⇒ exit 1 مع تسمية السبب\n');
+  } else {
+    failures.push(`تشغيل كامل على ترويسة متقادمة لم يفشل كما يجب (exit=${rVer.status}): ${outVer}`);
+  }
   for (const c of artCases) {
     if (c.ok) {
       process.stdout.write(`✅ ${c.label}\n`);
@@ -1303,13 +1333,40 @@ function selfcheck() {
     /* مجلد مؤقت: فشل حذفه لا يُسقط الفحص */
   }
 
-  const total = cases.length + artCases.length;
+  const total = cases.length + artCases.length + 3;
   if (failures.length > 0) {
     process.stderr.write(`\n✗ الفحص الذاتي: ${failures.length} حالة فشلت\n`);
     return EXIT.MISUSE;
   }
   process.stdout.write(`\n✓ الفحص الذاتي: ${total} من ${total} حالة سليمة\n`);
   return EXIT.PASS;
+}
+
+function checkHeaderVersions(text, repo) {
+  const pkgPath = path.join(repo, 'package.json');
+  const extPath = path.join(repo, 'browser-extension', 'manifest.json');
+  if (!fs.existsSync(pkgPath) || !fs.existsSync(extPath)) return { checked: false, problems: [] };
+  let appVer, extVer;
+  try { appVer = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version; } catch (e) {
+    return { checked: true, problems: [`تعذّرت قراءة إصدار التطبيق من ${pkgPath}: ${e.message}`] };
+  }
+  try { extVer = JSON.parse(fs.readFileSync(extPath, 'utf8')).version; } catch (e) {
+    return { checked: true, problems: [`تعذّرت قراءة إصدار الإضافة من ${extPath}: ${e.message}`] };
+  }
+  if (typeof appVer !== 'string' || typeof extVer !== 'string') {
+    return { checked: true, problems: ['إصدار التطبيق أو الإضافة مفقود في package.json أو manifest.json'] };
+  }
+  const m = /النسخ المشمولة:[^\n]*التطبيق\s*\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*[^\n]*الإضافة\s*\*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*/.exec(text);
+  if (!m) {
+    return {
+      checked: true,
+      problems: [`ترويسة الإصدار «النسخ المشمولة:» مفقودة أو بصيغة غير مقروءة (المتوقّع التطبيق **${appVer}** والإضافة **${extVer}**)`],
+    };
+  }
+  const problems = [];
+  if (m[1] !== appVer) problems.push(`إصدار التطبيق في المصفوفة (${m[1]}) لا يطابق package.json (${appVer})`);
+  if (m[2] !== extVer) problems.push(`إصدار الإضافة في المصفوفة (${m[2]}) لا يطابق browser-extension/manifest.json (${extVer})`);
+  return { checked: true, problems };
 }
 
 function main(argv) {
@@ -1330,6 +1387,13 @@ function main(argv) {
 
   const rows = parseRows(text);
   const mandatory = rows.filter((r) => r.mandatory);
+  const repo = path.resolve(opts.repo || gitToplevel(path.dirname(file)) || process.cwd());
+  const verCheck = checkHeaderVersions(text, repo);
+  if (verCheck.problems.length > 0) {
+    process.stderr.write(`✗ تضارب إصدار المصفوفة في ${file}:\n`);
+    for (const p of verCheck.problems) process.stderr.write(`   - ${p}\n`);
+    return EXIT.INCOMPLETE;
+  }
 
   // حارس لا يرى ليس حارساً: صفر صفّ إلزامي = بنية الملف تغيّرت ⇒ فشل بصوت عالٍ.
   if (mandatory.length === 0) {
@@ -1375,7 +1439,6 @@ function main(argv) {
     return EXIT.MISUSE;
   }
 
-  const repo = path.resolve(opts.repo || gitToplevel(path.dirname(file)) || process.cwd());
   const evalOut = path.resolve(opts.evalOut || path.join(repo, 'qa', 'eval', 'out'));
   // الطرف الثاني في سلسلة الدليل: الثنائي المُسلَّم الذي تُربط به الآثار.
   const binary = resolveBinary(repo, opts.exe);
@@ -1600,6 +1663,7 @@ module.exports = {
   assessCell,
   findDate,
   splitRow,
+  checkHeaderVersions,
   main,
   selfcheck,
   selfcheckArtifacts,

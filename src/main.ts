@@ -2,12 +2,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import * as dialog from '@tauri-apps/plugin-dialog';
-import { applyLang, wireLang } from './i18n';
+import { applyLang, errText, setLangPersistHook, wireLang } from './i18n';
 import { wireModes } from './modes';
 import { pushLogLine, refresh, wireLogToggle } from './log';
 import type { LogLine } from './types';
 import { startLongtaskWatch, startStallDetector } from './diagnostics';
-import { seedSettings } from './settings';
+import { collectSettings, flushPendingSettings, seedSettings } from './settings';
+import { safePushLog, showToast } from './util';
 import { wireWatchSettings } from './watch';
 import * as session from './session';
 import { outDirOf, setVerdictHtml, verdictHtml } from './media';
@@ -44,6 +45,7 @@ function wireContextMenu(): void {
 }
 
 /* ── wiring ─────────────────────────────────────────────────────────── */
+let inRejectionHandler = false;
 
 
 /* `wireModes` نُقلت إلى `src/modes.ts` (بند د2) كي يقيس اختبار دائم سلوك
@@ -77,7 +79,7 @@ function wireKinds(): void {
         setVerdictHtml(v, verdictHtml(card.dataset.kind === 'video' ? 'video' : 'audio'));
       }
       
-      invoke('push_log', { level: 'info', message: `kind → ${card.dataset.kind}` });
+      safePushLog('info', `kind → ${card.dataset.kind}`);
     });
   });
 }
@@ -128,15 +130,21 @@ function wireOpenFolder(): void {
     try {
       let outDir = session.getCurrentMediaPath() ? outDirOf(session.getCurrentMediaPath()) : '';
       await invoke('open_folder', { path: outDir });
-      invoke('push_log', { level: 'info', message: `Opened folder: ${outDir}` });
+      safePushLog('info', `Opened folder: ${outDir}`);
     } catch (e) {
-      invoke('push_log', { level: 'error', message: `Failed to open folder: ${e}` });
+      safePushLog('error', `Failed to open folder: ${e}`);
     }
   });
 }
 
 
 function wire(): void {
+  setLangPersistHook(async () => {
+    await flushPendingSettings();
+    await invoke('set_settings', { value: collectSettings() }).catch((e) => {
+      showToast(errText(e));
+    });
+  });
   startStallDetector();
   startLongtaskWatch();
   wireContextMenu();
@@ -170,10 +178,16 @@ async function init(): Promise<void> {
   // د14: معالجا error/unhandledrejection أول init() لا داخل wire() — كانا
   // يُسجَّلان بعد seedSettings/applyLang فاستثناءٌ يقع في تلك النافذة يضيع
   // بلا سجل. (و`init` نفسه يُستدعى مع تقييم الوحدة، فهذا أقرب موضع ممكن.)
-  window.addEventListener('error', (ev) =>
-    invoke('push_log', { level: 'error', message: `JS error: ${ev.message}` }));
-  window.addEventListener('unhandledrejection', (ev) =>
-    invoke('push_log', { level: 'error', message: `JS unhandled rejection: ${String(ev.reason)}` }));
+  window.addEventListener('error', (ev) => safePushLog('error', `JS error: ${ev.message}`));
+  window.addEventListener('unhandledrejection', (ev) => {
+    if (inRejectionHandler) return;
+    inRejectionHandler = true;
+    try {
+      safePushLog('error', `JS unhandled rejection: ${String(ev.reason)}`);
+    } finally {
+      inRejectionHandler = false;
+    }
+  });
 
   // Sprint D1: seed localStorage from the Rust settings store (fresh installs)
   await seedSettings();
@@ -216,7 +230,7 @@ async function init(): Promise<void> {
   void refreshProviderLine();
 
   // Audit F-1: live log lines arrive as pushed events — no polling.
-  void listen<LogLine>('log-line', (ev) => pushLogLine(ev.payload));
+  void listen<LogLine>('log-line', (ev) => pushLogLine(ev.payload)).catch(() => {});
 
   await refresh();
 }

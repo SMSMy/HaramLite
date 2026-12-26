@@ -40,6 +40,7 @@ const { execFileSync } = require('child_process');
 
 const SELF = process.argv.includes('--self-check');
 const JSON_OUT = process.argv.includes('--json');
+const ALLOW_MISSING_LOCAL = process.argv.includes('--allow-missing-local') || process.argv.includes('--ci');
 
 const AGENT_DOC = 'AGENT.md';
 
@@ -158,12 +159,17 @@ function main() {
     agentBytes = -1;
   }
   checks.onDisk = agentBytes > 0;
+  checks.onDiskSkipped = false;
   if (!checks.onDisk) {
-    problems.push(
-      agentBytes < 0
-        ? `${AGENT_DOC} is MISSING ON DISK — the contract must stay on the owner's machine`
-        : `${AGENT_DOC} is EMPTY (0 bytes)`,
-    );
+    if (ALLOW_MISSING_LOCAL && agentBytes < 0) {
+      checks.onDiskSkipped = true;
+    } else {
+      problems.push(
+        agentBytes < 0
+          ? `${AGENT_DOC} is MISSING ON DISK — the contract must stay on the owner's machine`
+          : `${AGENT_DOC} is EMPTY (0 bytes)`,
+      );
+    }
   }
 
   // ---- (B) untracked -------------------------------------------------------
@@ -329,7 +335,9 @@ function main() {
   const lines = [
     `${AGENT_DOC} locality guard`,
     `  repo                    : ${repo}`,
-    `  (A) on disk             : ${checks.onDisk ? 'yes' : 'NO'} (${agentBytes} bytes)`,
+    checks.onDiskSkipped
+      ? '  (A) on disk             : skipped (--allow-missing-local)'
+      : `  (A) on disk             : ${checks.onDisk ? 'yes' : 'NO'} (${agentBytes} bytes)`,
     `  (B) untracked           : ${checks.untracked ? 'yes' : 'NO'}`,
     `  (C) ignored             : ${checks.ignored ? 'yes' : 'NO'}  ${ignoreRule || '(no rule)'}`,
     `  (D) live references     : ${live.length === 0 ? 'none' : live.length + ' FOUND'}`,

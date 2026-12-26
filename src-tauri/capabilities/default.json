@@ -5,9 +5,19 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "opener:default",
-    "opener:allow-open-path",
-    "opener:allow-open-url",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/SMSMy/HaramLite" },
+        { "url": "https://github.com/SMSMy/HaramLite/**" },
+        { "url": "https://github.com/Anjok07/ultimatevocalremovergui" },
+        { "url": "https://haram-mute.com" },
+        { "url": "https://haramlite.com" },
+        { "url": "https://haramlite.com/**" },
+        { "url": "https://t.me/**" },
+        { "url": "https://telegram.me/**" }
+      ]
+    },
     "dialog:default",
     "notification:default",
     "updater:default"

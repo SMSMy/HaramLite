@@ -22,7 +22,9 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Rational;
 import android.util.SparseIntArray;
@@ -113,8 +115,8 @@ import com.newtube.mobile.player.Media3DebugInfoManager;
 import com.newtube.mobile.player.Media3PlayerController;
 import com.newtube.mobile.player.Media3PlayerInitializer;
 import com.newtube.mobile.player.Media3SubtitleManager;
+import com.newtube.audioengine.MssAudioListener;
 import com.newtube.audioengine.MssAudioPreferences;
-import com.newtube.audioengine.MssAudioProcessor;
 import com.newtube.audioengine.MssAudioSink;
 import com.newtube.audioengine.MssContextInitializationService;
 import com.newtube.audioengine.MssModelEngine;
@@ -149,6 +151,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Touch player - PLAYER POLISH wave.
@@ -378,11 +382,23 @@ public class MobilePlaybackActivity extends MobileActivity
     private Media3PlayerInitializer mPlayerInitializer;
     private Media3PlayerController mExoPlayerController;
     private ExoPlayer mPlayer;
+    private static final long MSS_PRIME_TIMEOUT_MS = 10_000L;
     @Nullable
     private MssAudioSink mMssAudioSink;
     private boolean mMssPrimePending;
     private boolean mMssResumeAfterPrime;
-    private float mMssRestoreVolume = 1f;
+    private int mMssPrimeGeneration = -1;
+    private int mMssLastResolvedGeneration = -1;
+    private int mMssProbeGeneration;
+    @Nullable
+    private ValueAnimator mMssVolumeAnimator;
+    private final Handler mMssPrimeHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mMssPrimeTimeoutRunnable = this::onMssPrimeTimeout;
+    private final ExecutorService mMssStatusExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mss-player-status");
+        t.setDaemon(true);
+        return t;
+    });
     private boolean mMssInitReceiverRegistered;
     private final BroadcastReceiver mMssInitReceiver = new BroadcastReceiver() {
         @Override
@@ -391,6 +407,8 @@ public class MobilePlaybackActivity extends MobileActivity
                 return;
             }
             if (intent.getBooleanExtra(MssContextInitializationService.EXTRA_SUCCESS, false)) {
+                MssAudioPreferences.setHtpUnsupported(MobilePlaybackActivity.this, false);
+                MssAudioPreferences.setEntryPromptDeclined(MobilePlaybackActivity.this, false);
                 MssAudioPreferences.setAutoStartEnabled(MobilePlaybackActivity.this, true);
                 boolean alreadyCleaned = com.newtube.mobile.downloads.DownloadsBridge
                         .instance(MobilePlaybackActivity.this).isMusicAlreadyRemoved(getVideo());
@@ -402,6 +420,9 @@ public class MobilePlaybackActivity extends MobileActivity
                 showMusicRemovalMessage(R.string.mobile_music_removal_ready_active);
             } else {
                 String error = intent.getStringExtra(MssContextInitializationService.EXTRA_ERROR);
+                if (MssAudioPreferences.isHtpUnsupportedError(error)) {
+                    MssAudioPreferences.setHtpUnsupported(MobilePlaybackActivity.this, true);
+                }
                 com.google.android.material.snackbar.Snackbar.make(
                                 findViewById(android.R.id.content),
                                 getString(R.string.mobile_player_music_removal_setup_failed,
@@ -1298,36 +1319,52 @@ public class MobilePlaybackActivity extends MobileActivity
         mPlayer = mPlayerInitializer.createPlayer(
                 trackSelector, mExoPlayerController.getMediaSourceFactory().getBandwidthMeter());
         mMssAudioSink = mPlayerInitializer.getMssAudioSink();
+        mMssPrimeGeneration = -1;
+        mMssLastResolvedGeneration = -1;
+        clearMssPrimingState();
+        cancelMssVolumeAnimator();
         if (mMssAudioSink != null) {
             final MssAudioSink mssSink = mMssAudioSink;
-            mssSink.setListener(new MssAudioProcessor.Listener() {
+            mssSink.setListener(new MssAudioListener() {
                 @Override
                 public void onFirstOutputAvailable(int generation) {
-                    if (mssSink != mMssAudioSink) {
+                    if (mssSink != mMssAudioSink || generation < mMssPrimeGeneration) {
                         return;
                     }
-                    if (mMssPrimePending && mMssResumeAfterPrime && mPlayer != null) {
-                        mMssPrimePending = false;
-                        mPlayer.setPlayWhenReady(true);
-                        animateMusicRemovalVolume(mMssRestoreVolume);
+                    mMssLastResolvedGeneration = Math.max(mMssLastResolvedGeneration, generation);
+                    if (mMssPrimePending && mPlayer != null) {
+                        completeMssPriming(true);
+                    }
+                }
+
+                @Override
+                public void onPassthroughActive(int generation) {
+                    if (mssSink != mMssAudioSink || generation < mMssPrimeGeneration) {
+                        return;
+                    }
+                    mMssLastResolvedGeneration = Math.max(mMssLastResolvedGeneration, generation);
+                    if (mMssPrimePending) {
+                        completeMssPriming(false);
                     }
                 }
 
                 @Override
                 public void onProcessingFailure(Throwable failure, int generation) {
-                    if (mssSink != mMssAudioSink) {
+                    if (mssSink != mMssAudioSink || generation < mMssPrimeGeneration) {
                         return;
                     }
                     boolean resume = mMssPrimePending ? mMssResumeAfterPrime
                             : mPlayer != null && mPlayer.getPlayWhenReady();
-                    mMssPrimePending = false;
-                    mMssResumeAfterPrime = false;
+                    clearMssPrimingState();
+                    cancelMssVolumeAnimator();
                     if (mPlayer != null && mMssAudioSink != null) {
                         long positionMs = Math.max(0, mPlayer.getCurrentPosition());
                         mPlayer.setPlayWhenReady(false);
                         seekForMusicRemovalTransition(positionMs);
                         mPlayer.setPlayWhenReady(resume);
-                        mPlayer.setVolume(mMssRestoreVolume);
+                    }
+                    if (mExoPlayerController != null) {
+                        mExoPlayerController.setMssVolumeScale(1f);
                     }
                     syncMusicRemovalSlider(true);
                     showMusicRemovalMessage(R.string.mobile_player_music_removal_failed);
@@ -1336,24 +1373,55 @@ public class MobilePlaybackActivity extends MobileActivity
             mssSink.setPlaybackSpeed(mPlayer.getPlaybackParameters().speed);
             boolean alreadyCleanedDownload = com.newtube.mobile.downloads.DownloadsBridge.instance(this)
                     .isMusicAlreadyRemoved(getVideo());
-            boolean autoStart = !alreadyCleanedDownload
-                    && MssAudioPreferences.isAutoStartEnabled(this)
-                    && MssModelEngine.isContextReady(this);
+            boolean wantAutoStart = !alreadyCleanedDownload
+                    && MssAudioPreferences.isAutoStartEnabled(this);
+            boolean autoStart = wantAutoStart && MssModelEngine.instance().isPrepared();
             mssSink.setEnabled(autoStart);
             syncMusicRemovalSlider(false);
-            if (!alreadyCleanedDownload && MssAudioPreferences.isAutoStartEnabled(this)
-                    && !MssModelEngine.isContextReady(this)) {
-                promptMusicRemovalSetupIfNeeded();
-            }
             boolean needsPriming = autoStart && !mssSink.isBypassedForSpeed();
-            mMssPrimePending = needsPriming;
-            mMssResumeAfterPrime = needsPriming;
-            mMssRestoreVolume = mExoPlayerController.getVolume();
             if (needsPriming) {
-                mPlayer.setVolume(0f);
-                if (!MssModelEngine.instance().isPrepared()) {
-                    showMusicRemovalMessage(R.string.mobile_player_music_removal_starting);
-                }
+                beginMssPriming(mssSink, true);
+            }
+            if (wantAutoStart && !autoStart && !mMssStatusExecutor.isShutdown()) {
+                final int probeGen = ++mMssProbeGeneration;
+                final Context appContext = getApplicationContext();
+                mMssStatusExecutor.execute(() -> {
+                    MssModelEngine.EngineStatus status = MssModelEngine.getStatus(appContext);
+                    runOnUiThread(() -> {
+                        if (isFinishing() || isDestroyed()
+                                || probeGen != mMssProbeGeneration
+                                || mssSink != mMssAudioSink
+                                || mPlayer == null) {
+                            return;
+                        }
+                        if (com.newtube.mobile.downloads.DownloadsBridge
+                                .instance(MobilePlaybackActivity.this)
+                                .isMusicAlreadyRemoved(getVideo())
+                                || !MssAudioPreferences.isAutoStartEnabled(MobilePlaybackActivity.this)) {
+                            return;
+                        }
+                        if (status.state == MssModelEngine.EngineState.READY) {
+                            if (mssSink.isEnabled()) {
+                                return;
+                            }
+                            if (mPlayer.getPlaybackState() == Player.STATE_IDLE) {
+                                mssSink.setEnabled(true);
+                                syncMusicRemovalSlider(false);
+                                boolean primeNow = !mssSink.isBypassedForSpeed();
+                                if (primeNow) {
+                                    beginMssPriming(mssSink, true);
+                                    if (!MssModelEngine.instance().isPrepared()) {
+                                        showMusicRemovalMessage(R.string.mobile_player_music_removal_starting);
+                                    }
+                                }
+                            } else {
+                                transitionMusicRemoval(true);
+                            }
+                        } else {
+                            promptMusicRemovalSetupIfNeeded(status);
+                        }
+                    });
+                });
             }
             mPlayer.addListener(new Player.Listener() {
                 @Override
@@ -1373,36 +1441,75 @@ public class MobilePlaybackActivity extends MobileActivity
                 @Override
                 public void onMediaItemTransition(
                         @Nullable androidx.media3.common.MediaItem mediaItem, int reason) {
-                    if (mMssAudioSink == null) {
+                    if (mMssAudioSink == null || mPlayer == null) {
+                        return;
+                    }
+                    if (mediaItem == null) {
+                        clearMssPrimingState();
+                        cancelMssVolumeAnimator();
+                        if (mExoPlayerController != null) {
+                            mExoPlayerController.setMssVolumeScale(1f);
+                        }
                         return;
                     }
                     if (com.newtube.mobile.downloads.DownloadsBridge.instance(MobilePlaybackActivity.this)
                             .isMusicAlreadyRemoved(getVideo())) {
+                        mMssProbeGeneration++;
                         boolean resume = mMssPrimePending ? mMssResumeAfterPrime : mPlayer.getPlayWhenReady();
                         mMssAudioSink.setEnabled(false);
-                        mMssPrimePending = false;
-                        mMssResumeAfterPrime = false;
-                        mPlayer.setVolume(mMssRestoreVolume);
+                        clearMssPrimingState();
+                        cancelMssVolumeAnimator();
+                        if (mExoPlayerController != null) {
+                            mExoPlayerController.setMssVolumeScale(1f);
+                        }
                         if (resume) {
                             mPlayer.setPlayWhenReady(true);
                         }
                         syncMusicRemovalSlider(false);
                         return;
                     }
-                    if (MssAudioPreferences.isAutoStartEnabled(MobilePlaybackActivity.this)
-                            && MssModelEngine.isContextReady(MobilePlaybackActivity.this)) {
-                        mMssAudioSink.setEnabled(true);
+                    if (!mMssAudioSink.isEnabled()
+                            && MssAudioPreferences.isAutoStartEnabled(MobilePlaybackActivity.this)) {
+                        if (MssModelEngine.instance().isPrepared()) {
+                            mMssAudioSink.setEnabled(true);
+                        } else if (!mMssStatusExecutor.isShutdown()) {
+                            final int probeGen = ++mMssProbeGeneration;
+                            final Context appContext = getApplicationContext();
+                            mMssStatusExecutor.execute(() -> {
+                                boolean ready = MssModelEngine.isContextReady(appContext);
+                                runOnUiThread(() -> {
+                                    if (isFinishing() || isDestroyed()
+                                            || probeGen != mMssProbeGeneration
+                                            || mssSink != mMssAudioSink
+                                            || mPlayer == null) {
+                                        return;
+                                    }
+                                    if (com.newtube.mobile.downloads.DownloadsBridge
+                                            .instance(MobilePlaybackActivity.this)
+                                            .isMusicAlreadyRemoved(getVideo())
+                                            || !MssAudioPreferences.isAutoStartEnabled(MobilePlaybackActivity.this)) {
+                                        return;
+                                    }
+                                    if (ready && !mMssAudioSink.isEnabled()) {
+                                        transitionMusicRemoval(true);
+                                    }
+                                });
+                            });
+                        }
                     }
                     syncMusicRemovalSlider(false);
-                    if (!mMssAudioSink.isEnabled() || mMssPrimePending) {
+                    if (!mMssAudioSink.isEnabled()
+                            || mMssAudioSink.isBypassedForSpeed()
+                            || mMssPrimePending) {
                         return;
                     }
-                    boolean resume = mMssPrimePending ? mMssResumeAfterPrime : mPlayer.getPlayWhenReady();
+                    int currentGeneration = mMssAudioSink.generation();
+                    if (currentGeneration <= mMssLastResolvedGeneration) {
+                        return;
+                    }
+                    boolean resume = mPlayer.getPlayWhenReady();
                     if (resume) {
-                        mMssRestoreVolume = mExoPlayerController.getVolume();
-                        mPlayer.setVolume(0f);
-                        mMssPrimePending = true;
-                        mMssResumeAfterPrime = true;
+                        beginMssPriming(mMssAudioSink, true);
                         mPlayer.setPlayWhenReady(false);
                     }
                 }
@@ -1464,6 +1571,9 @@ public class MobilePlaybackActivity extends MobileActivity
         mPlayer.setSeekParameters(MOBILE_SEEK_PARAMETERS);
 
         mExoPlayerController.setPlayer(mPlayer);
+        if (mMssPrimePending) {
+            mExoPlayerController.setMssVolumeScale(0f);
+        }
         mExoPlayerController.attachPreloader(mPlayerInitializer.getPreloadManagerBuilder(),
                 mPlayerInitializer.getPreloadTrackSelector());
         mPlayerView.setPlayer(mPlayer);
@@ -1573,14 +1683,22 @@ public class MobilePlaybackActivity extends MobileActivity
             mBenchTicker = null;
         }
         if (mMssAudioSink != null) {
-            mMssAudioSink.setListener((MssAudioProcessor.Listener) null);
+            mMssAudioSink.setListener((MssAudioListener) null);
             mMssAudioSink = null;
         }
-        mMssPrimePending = false;
-        mMssResumeAfterPrime = false;
+        mMssProbeGeneration++;
+        mMssPrimeGeneration = -1;
+        mMssLastResolvedGeneration = -1;
+        clearMssPrimingState();
+        cancelMssVolumeAnimator();
         mPlayerView.setPlayer(null);
         mExoPlayerController.release();
         mPlayer = null;
+    }
+
+    /** Returns {@code true} while active playback or music-removal priming may use the MSS engine. */
+    public boolean isMusicRemovalBusy() {
+        return isActivelyPlaying() || mMssPrimePending;
     }
 
     private boolean isActivelyPlaying() {
@@ -1916,7 +2034,10 @@ public class MobilePlaybackActivity extends MobileActivity
         MiniPlayerBridge.deactivate();
 
         // Fix situations when the engine wasn't properly destroyed (mirrors PlaybackFragment).
+        clearMssPrimingState();
+        cancelMssVolumeAnimator();
         destroyPlayerObjects();
+        mMssStatusExecutor.shutdownNow();
 
         // The codec is gone (player released above): the session-long surface can die now.
         releaseSessionTexture();
@@ -4277,6 +4398,7 @@ public class MobilePlaybackActivity extends MobileActivity
             syncMusicRemovalSlider(true);
             return;
         }
+        final int probeGen = ++mMssProbeGeneration;
         if (!enabled) {
             if (mMssAudioSink.isEnabled()) {
                 transitionMusicRemoval(false);
@@ -4285,16 +4407,41 @@ public class MobilePlaybackActivity extends MobileActivity
             }
             return;
         }
-        if (!MssModelEngine.isContextReady(this)) {
-            syncMusicRemovalSlider(true);
-            showMusicRemovalSetupDialog();
+        if (MssModelEngine.instance().isPrepared()) {
+            if (!mMssAudioSink.isEnabled()) {
+                transitionMusicRemoval(true);
+            } else {
+                syncMusicRemovalSlider(true);
+            }
             return;
         }
-        if (!mMssAudioSink.isEnabled()) {
-            transitionMusicRemoval(true);
-        } else {
+        if (mMssStatusExecutor.isShutdown()) {
             syncMusicRemovalSlider(true);
+            return;
         }
+        final MssAudioSink targetSink = mMssAudioSink;
+        final Context appContext = getApplicationContext();
+        mMssStatusExecutor.execute(() -> {
+            boolean ready = MssModelEngine.isContextReady(appContext);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()
+                        || probeGen != mMssProbeGeneration
+                        || mMssAudioSink != targetSink
+                        || mMssAudioSink == null) {
+                    return;
+                }
+                if (!ready) {
+                    syncMusicRemovalSlider(true);
+                    showMusicRemovalSetupDialog();
+                    return;
+                }
+                if (!mMssAudioSink.isEnabled()) {
+                    transitionMusicRemoval(true);
+                } else {
+                    syncMusicRemovalSlider(true);
+                }
+            });
+        });
     }
 
     private void syncMusicRemovalSlider(boolean animate) {
@@ -4305,23 +4452,21 @@ public class MobilePlaybackActivity extends MobileActivity
         mMusicRemovalSlider.setChecked(active, animate);
     }
 
-    private void promptMusicRemovalSetupIfNeeded() {
+    private void promptMusicRemovalSetupIfNeeded(MssModelEngine.EngineStatus status) {
+        if (MssAudioPreferences.isEntryPromptDeclined(this)
+                || MssAudioPreferences.isHtpUnsupported(this)) {
+            return;
+        }
+        if (status.state == MssModelEngine.EngineState.FAILED
+                && MssAudioPreferences.isHtpUnsupportedError(status.detail)) {
+            MssAudioPreferences.setHtpUnsupported(this, true);
+            return;
+        }
         if (com.newtube.mobile.ui.browse.MobileBrowseActivity.consumeMusicStartupCheck()) {
-            final Context appContext = getApplicationContext();
-            Thread probe = new Thread(() -> {
-                MssModelEngine.EngineStatus status = MssModelEngine.getStatus(appContext);
-                runOnUiThread(() -> {
-                    if (isFinishing() || isDestroyed()) {
-                        return;
-                    }
-                    if (status.state == MssModelEngine.EngineState.NOT_INITIALIZED
-                            || status.state == MssModelEngine.EngineState.FAILED) {
-                        showMusicRemovalSetupDialog();
-                    }
-                });
-            }, "mss-player-entry-check");
-            probe.setDaemon(true);
-            probe.start();
+            if (status.state == MssModelEngine.EngineState.NOT_INITIALIZED
+                    || status.state == MssModelEngine.EngineState.FAILED) {
+                showMusicRemovalSetupDialog();
+            }
         }
     }
 
@@ -4334,11 +4479,16 @@ public class MobilePlaybackActivity extends MobileActivity
                 .setMessage(R.string.mobile_music_removal_first_run_message)
                 .setPositiveButton(R.string.mobile_music_removal_enable_now,
                         (dialog, which) -> startMusicRemovalInitialization())
-                .setNegativeButton(R.string.mobile_update_later, null)
+                .setNegativeButton(R.string.mobile_update_later,
+                        (dialog, which) -> MssAudioPreferences.setEntryPromptDeclined(this, true))
+                .setOnCancelListener(
+                        dialog -> MssAudioPreferences.setEntryPromptDeclined(this, true))
                 .show();
     }
 
     private void startMusicRemovalInitialization() {
+        MssAudioPreferences.setEntryPromptDeclined(this, false);
+        MssAudioPreferences.setHtpUnsupported(this, false);
         MssAudioPreferences.setAutoStartEnabled(this, true);
         MssAudioPreferences.setRemoveMusicFromDownloadsEnabled(this, true);
         try {
@@ -4366,9 +4516,7 @@ public class MobilePlaybackActivity extends MobileActivity
             return;
         }
         boolean resume = mMssPrimePending ? mMssResumeAfterPrime : mPlayer.getPlayWhenReady();
-        float volume = mExoPlayerController.getVolume();
-        mMssRestoreVolume = volume;
-        fadeMusicRemovalVolume(volume, 0f, () -> {
+        fadeMusicRemovalVolumeScale(1f, 0f, () -> {
             if (mPlayer == null || mMssAudioSink == null) {
                 return;
             }
@@ -4378,17 +4526,17 @@ public class MobilePlaybackActivity extends MobileActivity
             long currentPositionMs = Math.max(0, mPlayer.getCurrentPosition());
             seekForMusicRemovalTransition(currentPositionMs);
             boolean needsPriming = enabled && !mMssAudioSink.isBypassedForSpeed() && resume;
-            mMssPrimePending = needsPriming;
-            mMssResumeAfterPrime = needsPriming;
-            if (!needsPriming) {
+            if (needsPriming) {
+                beginMssPriming(mMssAudioSink, true);
+                showMusicRemovalMessage(R.string.mobile_player_music_removal_starting);
+            } else {
+                clearMssPrimingState();
                 mPlayer.setPlayWhenReady(resume);
                 if (!enabled && resume) {
-                    fadeMusicRemovalVolume(0f, volume, null);
-                } else {
-                    mPlayer.setVolume(volume);
+                    fadeMusicRemovalVolumeScale(0f, 1f, null);
+                } else if (mExoPlayerController != null) {
+                    mExoPlayerController.setMssVolumeScale(1f);
                 }
-            } else {
-                showMusicRemovalMessage(R.string.mobile_player_music_removal_starting);
             }
         });
     }
@@ -4397,10 +4545,8 @@ public class MobilePlaybackActivity extends MobileActivity
         if (mPlayer == null || mMssAudioSink == null) {
             return;
         }
-        boolean resume = mPlayer.getPlayWhenReady();
-        float volume = mExoPlayerController.getVolume();
-        mMssRestoreVolume = volume;
-        fadeMusicRemovalVolume(volume, 0f, () -> {
+        boolean resume = mMssPrimePending ? mMssResumeAfterPrime : mPlayer.getPlayWhenReady();
+        fadeMusicRemovalVolumeScale(1f, 0f, () -> {
             if (mPlayer == null || mMssAudioSink == null) {
                 return;
             }
@@ -4409,13 +4555,71 @@ public class MobilePlaybackActivity extends MobileActivity
             seekForMusicRemovalTransition(currentPositionMs);
             boolean needsPriming = mMssAudioSink.isEnabled()
                     && !mMssAudioSink.isBypassedForSpeed() && resume;
-            mMssPrimePending = needsPriming;
-            mMssResumeAfterPrime = needsPriming;
-            if (!needsPriming) {
+            if (needsPriming) {
+                beginMssPriming(mMssAudioSink, true);
+            } else {
+                clearMssPrimingState();
                 mPlayer.setPlayWhenReady(resume);
-                mPlayer.setVolume(volume);
+                if (mExoPlayerController != null) {
+                    mExoPlayerController.setMssVolumeScale(1f);
+                }
             }
         });
+    }
+
+    private void beginMssPriming(MssAudioSink sink, boolean resumeWhenReady) {
+        mMssPrimeGeneration = sink.generation();
+        mMssPrimePending = true;
+        mMssResumeAfterPrime = resumeWhenReady;
+        cancelMssVolumeAnimator();
+        if (mExoPlayerController != null) {
+            mExoPlayerController.setMssVolumeScale(0f);
+        }
+        scheduleMssPrimeTimeout();
+    }
+
+    private void completeMssPriming(boolean animateFadeIn) {
+        boolean resume = mMssPrimePending && mMssResumeAfterPrime;
+        clearMssPrimingState();
+        if (mPlayer != null) {
+            if (resume) {
+                mPlayer.setPlayWhenReady(true);
+            }
+            if (animateFadeIn) {
+                animateMusicRemovalVolumeScale();
+            } else if (mExoPlayerController != null) {
+                cancelMssVolumeAnimator();
+                mExoPlayerController.setMssVolumeScale(1f);
+            }
+        } else if (mExoPlayerController != null) {
+            cancelMssVolumeAnimator();
+            mExoPlayerController.setMssVolumeScale(1f);
+        }
+    }
+
+    private void clearMssPrimingState() {
+        mMssPrimeHandler.removeCallbacks(mMssPrimeTimeoutRunnable);
+        mMssPrimePending = false;
+        mMssResumeAfterPrime = false;
+    }
+
+    private void scheduleMssPrimeTimeout() {
+        mMssPrimeHandler.removeCallbacks(mMssPrimeTimeoutRunnable);
+        mMssPrimeHandler.postDelayed(mMssPrimeTimeoutRunnable, MSS_PRIME_TIMEOUT_MS);
+    }
+
+    private void onMssPrimeTimeout() {
+        if (!mMssPrimePending) {
+            return;
+        }
+        completeMssPriming(false);
+    }
+
+    private void cancelMssVolumeAnimator() {
+        if (mMssVolumeAnimator != null) {
+            mMssVolumeAnimator.cancel();
+            mMssVolumeAnimator = null;
+        }
     }
 
     /**
@@ -4443,35 +4647,44 @@ public class MobilePlaybackActivity extends MobileActivity
         mPlayer.setSeekParameters(MOBILE_SEEK_PARAMETERS);
     }
 
-    private void fadeMusicRemovalVolume(float from, float to, @Nullable Runnable endAction) {
-        if (mPlayer == null) {
+    private void fadeMusicRemovalVolumeScale(float from, float to, @Nullable Runnable endAction) {
+        cancelMssVolumeAnimator();
+        if (mPlayer == null || mExoPlayerController == null) {
             if (endAction != null) {
                 endAction.run();
             }
             return;
         }
+        boolean[] cancelled = {false};
         ValueAnimator animator = ValueAnimator.ofFloat(from, to);
+        mMssVolumeAnimator = animator;
         animator.setDuration(12);
         animator.addUpdateListener(value -> {
-            if (mPlayer != null) {
-                mPlayer.setVolume((float) value.getAnimatedValue());
+            if (mExoPlayerController != null) {
+                mExoPlayerController.setMssVolumeScale((float) value.getAnimatedValue());
             }
         });
-        if (endAction != null) {
-            animator.addListener(new AnimatorListenerAdapter() {
-                @Override
-                public void onAnimationEnd(Animator animation) {
-                    if (endAction != null) {
-                        endAction.run();
-                    }
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled[0] = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (mMssVolumeAnimator == animation) {
+                    mMssVolumeAnimator = null;
                 }
-            });
-        }
+                if (!cancelled[0] && endAction != null) {
+                    endAction.run();
+                }
+            }
+        });
         animator.start();
     }
 
-    private void animateMusicRemovalVolume(float target) {
-        fadeMusicRemovalVolume(0f, target, null);
+    private void animateMusicRemovalVolumeScale() {
+        fadeMusicRemovalVolumeScale(0f, 1f, null);
     }
 
     private void showMusicRemovalMessage(int messageRes) {

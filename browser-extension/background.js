@@ -140,10 +140,13 @@ chrome.runtime.onInstalled.addListener(buildMenus);
 function readLang(cb) {
   try {
     if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) { cb(null); return; }
-    chrome.storage.local.get(['hl.lang'], (got) => cb(storedLang(got && got['hl.lang'])));
+    chrome.storage.local.get(['hl.lang'], (got) => {
+      if (chrome.runtime && chrome.runtime.lastError) { cb(null); return; }
+      cb(storedLang(got && got['hl.lang']));
+    });
   } catch (e) { cb(null); }
 }
-readLang((l) => { if (l) { LANG = l; buildMenus(); } });
+readLang((l) => { if (l && l !== LANG) { LANG = l; buildMenus(); } });
 try {
   if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes) => {
@@ -234,7 +237,6 @@ function sendNative(message) {
         // (إن وصل) يُتجاهل بالعلم، والمنفذ يُقتل فيبدأ الطلب التالي نظيفاً.
         entry.timer = setTimeout(() => {
           if (!pending.delete(id)) return; // حُلّ أو رُفض قبلها — لا شيء
-          reject(new Error('host reply timeout'));
           p.dead = true;
           if (port === p) {
             try {
@@ -244,6 +246,15 @@ function sendNative(message) {
             }
             port = null;
           }
+          // F-P2-34: reject every other pending request queued on the dead port
+          // so concurrent callers do not hang until their own 10s timers.
+          for (const other of [...pending.values()]) {
+            if (other.port !== p) continue;
+            clearTimeout(other.timer);
+            pending.delete(other.id);
+            other.reject(new Error('host reply timeout'));
+          }
+          reject(new Error('host reply timeout'));
         }, 10000);
         pending.set(id, entry);
         try {
@@ -296,7 +307,29 @@ chrome.contextMenus.onClicked.addListener((info) => {
  * مصنوع من الصفحة كأمر). غير `http(s)` ⇒ بلا رابط ⇒ لا إرسال — ولا سقوطٌ إلى
  * مرشّح آخر (srcUrl غير ويب في مسار الفيديو لا يعيد pageUrl). */
 function httpUrl(raw) {
-  return (typeof raw === 'string' && /^https?:\/\/\S/i.test(raw)) ? raw : null;
+  if (typeof raw !== 'string') return null;
+  // F-P2-03: reject backslashes, whitespace/control chars, and '@' (userinfo)
+  // before WHATWG URL parsing, which otherwise normalizes '\' to '/'.
+  if (/[\\@\s\u0000-\u001F\u007F]/.test(raw)) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (!u.hostname || u.username || u.password) return null;
+    return u.href;
+  } catch {
+    return null;
+  }
+}
+
+function isYoutubeUrl(raw) {
+  const url = httpUrl(raw);
+  if (!url) return false;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && /(^|\.)youtube\.com$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function urlFor(info) {
@@ -315,6 +348,7 @@ function urlFor(info) {
  * (بلا `externally_connectable` لا تصل أصلاً — وهذا تثبيتٌ للعقد لا افتراضه). */
 function senderAllowed(sender) {
   if (!sender) return false;
+  if (sender.frameId !== undefined && sender.frameId !== 0) return false;
   if (sender.id !== chrome.runtime.id) return false;
   const url = sender.url || '';
   if (url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
@@ -322,14 +356,47 @@ function senderAllowed(sender) {
     return true;
   }
   if (sender.tab) {
-    return /^https?:\/\/([a-z0-9-]+\.)*youtube\.com\//i.test(url);
+    return /^https:\/\/([a-z0-9-]+\.)*youtube\.com\//i.test(url);
   }
   return false;
+}
+
+/* F-P2-03: separate allowlists for content scripts (YouTube) and extension pages
+ * (popup). Content scripts can never call open_folder/open_file, and their link
+ * payloads are restricted to YouTube URLs. */
+const CONTENT_TYPES = new Set([
+  'ping', 'link', 'status', 'cancel', 'log', 'result_file',
+  'page_units', 'page_unit', 'page_clip_chunks', 'page_clip_chunk',
+  'prioritize_page_audio',
+]);
+const EXTENSION_TYPES = new Set(['ping', 'status', 'link', 'cancel', 'open_folder']);
+
+function isExtensionPage(sender) {
+  const url = (sender && sender.url) || '';
+  return url.indexOf('chrome-extension://' + chrome.runtime.id + '/') === 0
+    || url.indexOf('moz-extension://') === 0;
+}
+
+function nativeAllowed(sender, inner) {
+  if (!senderAllowed(sender) || !inner || typeof inner.type !== 'string') return false;
+  const fromExt = isExtensionPage(sender);
+  const allowed = fromExt ? EXTENSION_TYPES : CONTENT_TYPES;
+  if (!allowed.has(inner.type)) return false;
+  if (inner.type === 'link') {
+    const url = httpUrl(inner.url);
+    if (!url) return false;
+    if (!fromExt && !isYoutubeUrl(url)) return false;
+  }
+  return true;
 }
 
 // The popup asks whether the desktop bridge is reachable.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg && msg.type === 'status') {
+    if (!senderAllowed(_sender)) {
+      sendResponse({ ok: false, error: 'foreign sender' });
+      return undefined;
+    }
     // إ10 (فرضية 1): إرسال طلب الحالة الفعلي وتمرير `{ state, provider }` عبر
     // `resp` ليتمكن المنبثق عند الإقلاع من استئناف مهمّة جارية أو بطاقة اكتمال.
     sendNative({ type: 'status' })
@@ -338,11 +405,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // keep the channel open for the async reply
   }
   if (msg && msg.type === 'send') {
+    if (!senderAllowed(_sender)) {
+      sendResponse({ ok: false, error: 'foreign sender' });
+      return undefined;
+    }
     // م3 / إ3: فحص المخطط قبل الإرسال للمضيف (لا يقتصر على قوائم السياق).
     const url = httpUrl(msg.url);
     if (!url) {
       sendResponse({ ok: false, error: 'unsupported url scheme' });
       return undefined;
+    }
+    // F-P1-16/F-P1-17: debounce duplicate popup sends of the same URL+mode.
+    const modeKey = (msg.mode === 'song' || msg.mode === 'clip') ? msg.mode : '';
+    const sendKey = `send|${url}|${modeKey}`;
+    const now = Date.now();
+    if (now - (lastSend.get(sendKey) || 0) < 1500) {
+      sendResponse({ ok: true, reply: { ok: true, duplicate: true } });
+      return undefined;
+    }
+    lastSend.set(sendKey, now);
+    if (lastSend.size > LAST_SEND_CAP) {
+      lastSend.delete(lastSend.keys().next().value);
     }
     // The popup may state a per-request mode (song/clip). Only those two travel:
     // anything else — absent, garbage — lets the app keep its own setting.
@@ -364,6 +447,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     if (inner.type === 'link' && !httpUrl(inner.url)) {
       sendResponse({ ok: false, error: 'unsupported url scheme' });
+      return undefined;
+    }
+    if (!nativeAllowed(_sender, inner)) {
+      sendResponse({ ok: false, error: 'unsupported message type' });
       return undefined;
     }
     sendNative(inner)

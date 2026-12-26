@@ -23,6 +23,8 @@ import android.os.Looper;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -61,7 +63,7 @@ public final class MssAudioSinkTest {
 
         MssAudioSink sink = new MssAudioSink(delegate, slowModel);
         sink.setWakeupCallback(wakeupCount::incrementAndGet);
-        sink.setListener(new MssAudioProcessor.Listener() {
+        sink.setListener(new MssAudioListener() {
             @Override
             public void onFirstOutputAvailable(int generation) {
                 firstOutputCount.incrementAndGet();
@@ -340,7 +342,7 @@ public final class MssAudioSinkTest {
         AtomicInteger firstOutputGeneration = new AtomicInteger(-1);
         CountDownLatch firstOutputLatch = new CountDownLatch(1);
         MssAudioSink sink = new MssAudioSink(delegate, countingModel(inferenceCount));
-        sink.setListener(new MssAudioProcessor.Listener() {
+        sink.setListener(new MssAudioListener() {
             @Override
             public void onFirstOutputAvailable(int generation) {
                 firstOutputGeneration.set(generation);
@@ -427,6 +429,145 @@ public final class MssAudioSinkTest {
             assertTrue(sink.isEnded());
             assertTrue(inferenceCount.get() > afterSecondStream);
             assertEquals((long) thirdStreamFrames * FRAME_BYTES, delegate.totalWrittenBytes);
+        } finally {
+            sink.release();
+        }
+    }
+
+    @Test
+    public void audioSinkDefersSuperConfigureUntilDrainAndEndOfStream() throws Exception {
+        FakeAudioSink delegate = new FakeAudioSink(400);
+        AtomicInteger inferenceCount = new AtomicInteger();
+        MssAudioSink sink = new MssAudioSink(delegate, countingModel(inferenceCount));
+        try {
+            Format pcm48k = pcmFormat(48_000, 2);
+            Format pcm44k = pcmFormat(44_100, 2);
+            sink.setEnabled(true);
+            sink.configure(pcm48k, 0, null);
+            assertEquals(1, delegate.configuredRates.size());
+            assertEquals(Integer.valueOf(48_000), delegate.configuredRates.get(0));
+            sink.play();
+
+            // Feed 3 seconds of 48 kHz stereo audio so activeFiltering is running.
+            int firstStreamFrames = 48_000 * 3;
+            feedFrames(sink, firstStreamFrames, 0L, 48_000);
+
+            // Request mid-stream format switch to 44.1 kHz without flush().
+            // super.configure(pcm44k) MUST be deferred until all 48 kHz chunks drain and delegate ends.
+            sink.configure(pcm44k, 0, null);
+            assertEquals("super.configure must be deferred while old stream is active",
+                    1, delegate.configuredRates.size());
+            assertFalse("sink.isEnded() must be false while pending format switch is active",
+                    sink.isEnded());
+
+            // Submitting 44.1 kHz input before old stream drains & ends must return false.
+            ByteBuffer newStreamProbe = zeroPcmBuffer(960);
+            assertFalse(sink.handleBuffer(newStreamProbe, 0L, 1));
+            assertEquals(960 * FRAME_BYTES, newStreamProbe.remaining());
+
+            // Drain until worker finishes and delegate receives playToEndOfStream(), while keeping
+            // delegate AudioTrack buffered (do NOT advance playback to 0 yet).
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!delegate.eosSignaled && System.nanoTime() < deadline) {
+                sink.drainOutput();
+                delegate.advancePlaybackMs(20);
+                Thread.sleep(2);
+            }
+            assertTrue("Expected playToEndOfStream on delegate before switching format",
+                    delegate.eosSignaled);
+            assertEquals("All 48 kHz frames must be written before format switch",
+                    (long) firstStreamFrames * FRAME_BYTES, delegate.totalWrittenBytes);
+
+            // Even if EOS was signaled, if delegate still has buffered audio (!delegate.isEnded()),
+            // super.configure(pcm44k) must wait until delegate.isEnded() becomes true.
+            if (!delegate.isEnded()) {
+                assertEquals("super.configure must wait until delegate.isEnded()",
+                        1, delegate.configuredRates.size());
+            }
+
+            // Now let delegate finish playing out the remaining buffered 48 kHz audio.
+            while (delegate.configuredRates.size() < 2 && System.nanoTime() < deadline) {
+                delegate.advancePlaybackMs(100);
+                sink.drainOutput();
+                Thread.sleep(2);
+            }
+
+            assertEquals("Expected deferred super.configure(44100) after drain + EOS",
+                    2, delegate.configuredRates.size());
+            assertEquals(Integer.valueOf(44_100), delegate.configuredRates.get(1));
+
+            // Verify strict event ordering: configure(48k) -> playToEndOfStream -> configure(44.1k).
+            int idxConfigure48k = delegate.events.indexOf("configure:48000");
+            int idxEos = delegate.events.indexOf("playToEndOfStream");
+            int idxConfigure44k = delegate.events.indexOf("configure:44100");
+            assertTrue("Missing configure:48000", idxConfigure48k >= 0);
+            assertTrue("Missing playToEndOfStream", idxEos > idxConfigure48k);
+            assertTrue("configure:44100 must occur AFTER playToEndOfStream, events=" + delegate.events,
+                    idxConfigure44k > idxEos);
+
+            // Verify new 44.1 kHz stream now flows cleanly through the reconfigured sink.
+            int secondStreamFrames = 44_100 * 3;
+            int beforeSecondInferences = inferenceCount.get();
+            feedFrames(sink, secondStreamFrames, 0L, 44_100);
+            sink.playToEndOfStream();
+            drainUntilEnded(sink, delegate);
+            assertTrue(sink.isEnded());
+            assertTrue(inferenceCount.get() > beforeSecondInferences);
+            assertEquals((long) (firstStreamFrames + secondStreamFrames) * FRAME_BYTES,
+                    delegate.totalWrittenBytes);
+        } finally {
+            sink.release();
+        }
+    }
+
+    @Test
+    public void onPassthroughActiveEmittedForUnsupportedFormats() throws Exception {
+        FakeAudioSink delegate = new FakeAudioSink(400);
+        List<Integer> passthroughGens = new ArrayList<>();
+        MssAudioSink sink = new MssAudioSink(delegate, new SilentModel());
+        sink.setListener(new MssAudioListener() {
+            @Override
+            public void onFirstOutputAvailable(int generation) {
+            }
+
+            @Override
+            public void onProcessingFailure(Throwable failure, int generation) {
+                throw new AssertionError("Unexpected failure", failure);
+            }
+
+            @Override
+            public void onPassthroughActive(int generation) {
+                passthroughGens.add(generation);
+            }
+        });
+        try {
+            sink.setEnabled(true);
+
+            // Mono (channels != 2) triggers onPassthroughActive once for this generation.
+            sink.configure(pcmFormat(48_000, 1), 0, null);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, passthroughGens.size());
+            assertEquals(Integer.valueOf(sink.generation()), passthroughGens.get(0));
+
+            // 5.1 surround on next generation triggers onPassthroughActive again.
+            sink.flush();
+            sink.configure(pcmFormat(48_000, 6), 0, null);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(2, passthroughGens.size());
+            assertEquals(Integer.valueOf(sink.generation()), passthroughGens.get(1));
+
+            // Unsupported 96 kHz stereo on next generation triggers onPassthroughActive.
+            sink.flush();
+            sink.configure(pcmFormat(96_000, 2), 0, null);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(3, passthroughGens.size());
+            assertEquals(Integer.valueOf(sink.generation()), passthroughGens.get(2));
+
+            // Supported 48 kHz stereo does NOT trigger onPassthroughActive.
+            sink.flush();
+            sink.configure(pcmFormat(48_000, 2), 0, null);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(3, passthroughGens.size());
         } finally {
             sink.release();
         }
@@ -520,6 +661,8 @@ public final class MssAudioSinkTest {
         long totalWrittenBytes;
         int underrunCount;
         int discontinuityCount;
+        final List<Integer> configuredRates = new ArrayList<>();
+        final List<String> events = new ArrayList<>();
         @Nullable
         ByteBuffer heldBuffer;
         @Nullable
@@ -573,6 +716,14 @@ public final class MssAudioSinkTest {
             this.sampleRate = inputFormat.sampleRate > 0 ? inputFormat.sampleRate : SAMPLE_RATE;
             this.capacityBytes = Math.max(FRAME_BYTES,
                     ((this.sampleRate * bufferMs) / 1000) * FRAME_BYTES);
+            this.configuredRates.add(this.sampleRate);
+            this.events.add("configure:" + this.sampleRate);
+            if (eosSignaled && bufferedBytes == 0 && heldBuffer == null) {
+                eosSignaled = false;
+                hasWritten = false;
+                submittedBytes = 0;
+                startPtsUs = 0;
+            }
         }
 
         @Override
@@ -632,6 +783,9 @@ public final class MssAudioSinkTest {
 
         @Override
         public void playToEndOfStream() {
+            if (!eosSignaled) {
+                events.add("playToEndOfStream");
+            }
             eosSignaled = true;
         }
 

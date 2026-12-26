@@ -37,6 +37,7 @@ const el = {
   completedActions: $('card-completed-actions'),
   watch: $('btn-watch'),
   openFolder: $('btn-open-folder'),
+  sendAnother: $('btn-send-another'),
   ytNotice: $('card-yt-notice'),
   langAr: $('lang-ar'),
   langEn: $('lang-en'),
@@ -132,6 +133,7 @@ const I18N = {
     'done.failed': 'فشلت المعالجة: {e}',
     'done.watch': '▶ تشغيل المشاهدة المفلترة',
     'done.results': '📂 النتائج',
+    'done.sendAnother': 'إرسال الصفحة الحالية',
     // المشاهدة المفلترة
     'watch.started': '▶ بدأت المشاهدة المفلترة في الصفحة',
     'watch.needPlayer': 'افتح الفيديو في يوتيوب ثم اضغط «شاهد مفلتراً» في المشغّل',
@@ -224,6 +226,7 @@ const I18N = {
     'done.failed': 'Processing failed: {e}',
     'done.watch': '▶ Start filtered watching',
     'done.results': '📂 Results',
+    'done.sendAnother': 'Send current page',
     'watch.started': '▶ Filtered watching started in the page',
     'watch.needPlayer': 'Open the video on YouTube, then press “Watch filtered” in the player',
     'yt.title': 'Note:',
@@ -398,7 +401,17 @@ function setLang(next, persist) {
   paintMode();
   if (OUTDATED_VIEW !== null) renderOutdated(OUTDATED_VIEW.outdated, OUTDATED_VIEW.version);
   if (DONE_VIEW) renderCompleted(DONE_VIEW.last, DONE_VIEW.provider);
-  if (HINT_VIEW) showHint(HINT_VIEW.key, HINT_VIEW.ok);
+  if (HINT_VIEW) {
+    if (HINT_VIEW.raw) {
+      showRawHint(
+        HINT_VIEW.err ? errText(HINT_VIEW.err, t('send.failed')) : HINT_VIEW.text,
+        HINT_VIEW.ok,
+        HINT_VIEW.err,
+      );
+    } else {
+      showHint(HINT_VIEW.key, HINT_VIEW.ok);
+    }
+  }
   if (persist) {
     try {
       if (chrome.storage && chrome.storage.local) chrome.storage.local.set({ [LANG_KEY]: LANG });
@@ -647,18 +660,21 @@ el.modeSong.addEventListener('click', () => chooseMode('song'));
 let activeTab = null;
 
 function loadTarget() {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    activeTab = (tabs && tabs[0]) || null;
-    const url = activeTab && activeTab.url ? activeTab.url : '';
-    const sendable = /^https?:/i.test(url);
-    TAB_SENDABLE = sendable;
-    el.targetTitle.textContent = (activeTab && activeTab.title) || '—';
-    el.targetUrl.textContent = url || '';
-    if (STATE !== 'disconnected' && STATE !== 'disabled') el.send.disabled = !TAB_SENDABLE;
-    if (!sendable) {
-      el.send.disabled = true;
-      showHint('send.unsendable', false);
-    }
+  return new Promise((resolve) => {
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      activeTab = (tabs && tabs[0]) || null;
+      const url = activeTab && activeTab.url ? activeTab.url : '';
+      const sendable = /^https?:/i.test(url);
+      TAB_SENDABLE = sendable;
+      el.targetTitle.textContent = (activeTab && activeTab.title) || '—';
+      el.targetUrl.textContent = url || '';
+      if (STATE !== 'disconnected' && STATE !== 'disabled') el.send.disabled = !TAB_SENDABLE;
+      if (!sendable) {
+        el.send.disabled = true;
+        showHint('send.unsendable', false);
+      }
+      resolve();
+    });
   });
 }
 
@@ -677,8 +693,15 @@ let HINT_VIEW = null;
 function showHint(key, ok) {
   const say = HINT_TEXT[key];
   if (!say) return;
-  HINT_VIEW = { key, ok: !!ok };
+  HINT_VIEW = { key, ok: !!ok, raw: false };
   el.sendResult.textContent = say();
+  el.sendResult.className = 'action-hint ' + (ok ? 'ok' : 'bad');
+  show(el.sendResult, true);
+}
+
+function showRawHint(text, ok, err) {
+  HINT_VIEW = { raw: true, text, ok: !!ok, err };
+  el.sendResult.textContent = text;
   el.sendResult.className = 'action-hint ' + (ok ? 'ok' : 'bad');
   show(el.sendResult, true);
 }
@@ -734,13 +757,12 @@ function renderCompleted(last, provider) {
   el.jobHw.textContent = provider ? String(provider) : '';
   // لا معنى لزر المشاهدة إن فشلت المعالجة، ولا لفتح مجلد نتائج فارغ.
   show(el.watch, !!last.ok);
-  if (!last.ok) { el.watch.disabled = true; }
+  el.watch.disabled = !last.ok;
 }
 
 function pollProgress(sentUrl, initialSawRunning) {
-  // هـ6 (1.1.10): نداء `stopPoll()` الافتتاحي كان مكرراً فحُذف — آلية الحالة
-  // تضمن فارغَ المؤقّت عند نداء هذه الدالة؛ مع جيل استطلاع `POLL_SEQ` لعزل
-  // الردود الطائرة بعد الإلغاء، ومطابقة `sentUrl` للمهمات السريعة (فرضية 7).
+  // هـ6 (1.1.10) + F-P1-37e: always cancel any prior poll timer first.
+  stopPoll();
   setState('processing');
   const seq = ++POLL_SEQ;
   let done = false;
@@ -792,7 +814,7 @@ el.send.addEventListener('click', () => {
         setState('disabled', '');
         showHint('send.disabled', false);
       } else {
-        showHint('send.failed', false);
+        showRawHint(errText(resp.reply, t('send.failed')), false, resp.reply);
       }
       return;
     }
@@ -813,14 +835,29 @@ el.openFolder.addEventListener('click', () => {
   native({ type: 'open_folder' }).catch(() => {});
 });
 
+el.sendAnother?.addEventListener('click', () => {
+  DONE_VIEW = null;
+  setState('ready');
+});
+
 el.watch.addEventListener('click', () => {
   // المشغّل داخل الصفحة هو من يعرف الفيديو؛ نطلب منه تشغيل المشاهدة المفلترة.
   if (!activeTab || !activeTab.id) return;
-  chrome.tabs.sendMessage(activeTab.id, { type: 'watch-toggle' }, (resp) => {
-    const ok = !chrome.runtime.lastError && resp && resp.ok;
-    showHint(ok ? 'watch.started' : 'watch.needPlayer', !!ok);
-    if (ok) window.close();
-  });
+  el.watch.disabled = true;
+  try {
+    chrome.tabs.sendMessage(activeTab.id, { type: 'watch-toggle' }, (resp) => {
+      try {
+        const ok = !chrome.runtime.lastError && resp && resp.ok;
+        showHint(ok ? 'watch.started' : 'watch.needPlayer', !!ok);
+        if (ok) window.close();
+      } finally {
+        el.watch.disabled = false;
+      }
+    });
+  } catch (e) {
+    el.watch.disabled = false;
+    showHint('watch.needPlayer', false);
+  }
 });
 
 // ── الإقلاع ────────────────────────────────────────────────────────────────
@@ -849,32 +886,36 @@ function boot(got) {
   } catch (e) { /* ignore */ }
   paintMode();
 
-  loadTarget();
-  status().then((r) => {
-    const outdated = typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION;
-    renderOutdated(outdated, r.version || '');
-    if (r && r.bridge_enabled === false) {
-      setState('disabled', r.version || '');
-      return;
-    }
-    const st = (r && r.state) || {};
-    if (st.running) {
-      renderProgress(st, r.provider);
-      pollProgress(st.running.url || '', true);
-      return;
-    }
-    if (st.last && st.last.ok) {
-      renderCompleted(st.last, r.provider);
-      return;
-    }
-    setState('ready');
-  }).catch((e) => setState('disconnected', e));
+  loadTarget().then(() => {
+    status().then((r) => {
+      const outdated = typeof r.protocol_version !== 'number' || r.protocol_version < MIN_PROTOCOL_VERSION;
+      renderOutdated(outdated, r.version || '');
+      if (r && r.bridge_enabled === false) {
+        setState('disabled', r.version || '');
+        return;
+      }
+      const st = (r && r.state) || {};
+      if (st.running) {
+        renderProgress(st, r.provider);
+        pollProgress(st.running.url || '', true);
+        return;
+      }
+      if (st.last && st.last.ok && (!st.last.url || (activeTab && activeTab.url && sameVideoUrl(activeTab.url, st.last.url)))) {
+        renderCompleted(st.last, r.provider);
+        return;
+      }
+      setState('ready');
+    }).catch((e) => setState('disconnected', e));
+  });
 }
 
 function readPrefs(keys, cb) {
   try {
     if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) { cb({}); return; }
-    chrome.storage.local.get(keys, (got) => cb(got || {}));
+    chrome.storage.local.get(keys, (got) => {
+      if (chrome.runtime && chrome.runtime.lastError) { cb({}); return; }
+      cb(got || {});
+    });
   } catch (e) {
     cb({});
   }

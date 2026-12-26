@@ -4,6 +4,7 @@ mod bridge;
 pub use bridge::FIREFOX_EXT_ID;
 mod calibrate;
 mod cli;
+mod commands;
 mod cuda_runtime;
 mod decide;
 mod dynamics;
@@ -68,9 +69,6 @@ extern "C" {}
 
 use std::path::{Path, PathBuf};
 use tauri::Manager;
-
-use logging::LogLine;
-use pipeline::Mode;
 
 /// Release builds use windows_subsystem="windows" (no console). When the user
 /// runs the exe from a terminal with CLI args, attach to that parent console
@@ -358,444 +356,46 @@ pub fn register_native_host_cli() -> i32 {
     }
 }
 
-/// M5: download media from a URL via yt-dlp with live progress events.
-///
-/// P1 ROOT CAUSE (proven from tauri 2.11.5 source, owner-verified): SYNC
-/// commands run INLINE on the main loop thread (on_message →
-/// run_invoke_handler, no automatic transfer in 2.11.5) — the old comment
-/// claiming an automatic spawn_blocking pool was WRONG and is corrected
-/// here. A minutes-long body wedges paint+input (black + Not Responding)
-/// while renderer timers keep ticking (hence the silent detector). Heavy
-/// commands therefore go async + INTERNAL spawn_blocking; emits and cancel
-/// flags keep working from the worker (AppHandle/Arc are shareable). The
-/// frontend promise contract is unchanged.
-#[tauri::command]
-async fn download_media_cmd(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    url: String,
-    out_dir: String,
-) -> Result<String, String> {
-    let cancel = state.cancel_flag.clone();
-    let downloaded = state.downloaded.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
+pub(crate) use commands::media::{
+    launch_default_open, open_in_explorer, results_dir, validate_open_file_target,
+    validate_open_folder_target,
+};
+pub(crate) use commands::settings::redact_settings_value;
 
-        let final_out_dir = if out_dir.trim().is_empty() {
-            dirs::video_dir().unwrap_or_else(|| PathBuf::from("."))
-                .join("HaramLite")
-        } else {
-            PathBuf::from(out_dir)
-        };
+#[cfg(test)]
+use commands::bridge::{classify_host_recency, HOST_NOW_SECS, HOST_PRESENCE_SECS};
+#[cfg(all(test, target_os = "windows"))]
+use commands::media::is_explorer_option;
+#[cfg(test)]
+use commands::media::{
+    cuda_status, cuda_status_payload, default_open_plan, open_file, remember_downloaded,
+    take_tracked_download,
+};
+#[cfg(test)]
+use commands::player::{read_normalized_mix, PLAYER_SCRATCH_SEQ};
+#[cfg(test)]
+use commands::settings::{
+    clear_managed_if_manual_token_changed, persist_then_publish, uninstall_entry_dead,
+};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
-        let path = yt_dlp::download_media(&url, &final_out_dir, &|p| {
-            // P1: ≤4Hz channel — source rate is whatever yt-dlp does on this
-            // pipe (measured 1.4 lines/s slow, unknowable fast); the UI paints
-            // per frame at most, so anything above 4Hz was pure IPC load.
-            if throttle::emit_4hz().allow("dl-progress") {
-                let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
-            }
-            true
-        }, &cancel, yt_dlp::Source::Local)
-        .map_err(|e| e.to_string())?;
-        tracing::info!(target: "ytdlp", "program-path download finished ({})", throttle::emit_4hz().report("dl-progress"));
-        // P2: remember auto-fetched sources so a later successful separation can
-        // drop them (bridge rule, literally). User files never enter this set.
-        remember_downloaded(&downloaded, &path);
-        Ok(path.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("download worker failed: {e}"))?
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+pub(crate) struct AppState {
+    settings: Arc<Mutex<settings::Settings>>,
+    downloaded: Arc<Mutex<HashSet<PathBuf>>>,
+    player_sessions: Arc<Mutex<player::PlayerStore>>,
 }
 
-/// مالك 2026-11-24/٩ — سردُ قائمة تشغيل لنافذة التأكيد: عدّ المدخلات
-/// (وبلا تنزيل أي بايت وسائط). استطلاعٌ سريع (socket-timeout 20) قابل
-/// للقتل مثل بقية الاستطلاعات، وسياسة الرابط تتبع المصدر كالتنزيل.
-#[tauri::command]
-async fn playlist_count_cmd(
-    state: tauri::State<'_, AppState>,
-    url: String,
-) -> Result<serde_json::Value, String> {
-    let cancel = state.cancel_flag.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let entries = yt_dlp::playlist_listing(&url, &cancel, yt_dlp::Source::Local)
-            .map_err(|e| e.to_string())?;
-        Ok(serde_json::json!({
-            "count": entries.len(),
-            "first_title": entries.first().map(|e| e.title.clone()).unwrap_or_default(),
-        }))
-    })
-    .await
-    .map_err(|e| format!("playlist listing worker failed: {e}"))?
-}
-
-/// مالك 2026-11-24/٩ — تنزيل **مدخلٍ واحد** من قائمة التشغيل: خطّ
-/// `download_media_cmd` بالحرف (تقدّم 4Hz · خانة آمنة · إعادة عابرة ·
-/// مصدر مؤقت مُتتبَّع يُحذف بعد نجاح معالجته) مع `--playlist-items index`.
-/// والعائد **علم إلغاء صريح لا نصّ**: الحلقة الأمامية تتوقف على
-/// `cancelled` بلا قراءة رسائل ولا مطابقة نصوص (درس m1/د5).
-#[tauri::command]
-async fn download_playlist_item_cmd(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    url: String,
-    index: u32,
-    out_dir: String,
-) -> Result<serde_json::Value, String> {
-    // Reset cancel flag before starting (separate_file's convention) — a
-    // stale flag from an earlier cancel must not kill this item instantly.
-    state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel = state.cancel_flag.clone();
-    let downloaded = state.downloaded.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
-
-        let final_out_dir = if out_dir.trim().is_empty() {
-            dirs::video_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("HaramLite")
-        } else {
-            PathBuf::from(out_dir)
-        };
-        let result = yt_dlp::download_playlist_item(
-            &url,
-            index,
-            &final_out_dir,
-            &|p| {
-                if throttle::emit_4hz().allow("dl-progress") {
-                    let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
-                }
-                true
-            },
-            &cancel,
-            yt_dlp::Source::Local,
-        );
-        // الإلغاء يُقرأ من العلم نفسه (ضُبط أثناء هذا المدخل) — لا نصّاً.
-        let cancelled = cancel.load(Ordering::SeqCst);
-        match result {
-            Ok(path) => {
-                remember_downloaded(&downloaded, &path);
-                Ok(serde_json::json!({
-                    "file": path.to_string_lossy(),
-                    "cancelled": cancelled,
-                }))
-            }
-            Err(e) => {
-                if cancelled {
-                    Ok(serde_json::json!({ "file": null, "cancelled": true }))
-                } else {
-                    Err(e.to_string())
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("playlist item worker failed: {e}"))?
-}
-
-/// M5: manual/forced yt-dlp update check. Async + internal spawn_blocking
-/// (P1: network + subprocess wait must never sit on the main loop thread).
-#[tauri::command]
-async fn update_ytdlp(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
-        let outcome = yt_dlp::ensure_updated(true, &|p| {
-            let _ = app.emit("dl-progress", p.clamp(0.0, 1.0));
-        });
-        // ط-٤/البند ٣: `code` هو ما تُترجمه الواجهة (مفاتيح `u.*`)، و`detail` هو
-        // النصّ الخام كما كان — و`message` يبقى الحقل القديم بعينه فلا ينكسر
-        // قارئ أقدم (ولا يُحذف حقل من حمولة قائمة بلا داع).
-        Ok(serde_json::json!({
-            "updated": outcome.updated,
-            "code": outcome.code,
-            "detail": outcome.detail,
-            "message": outcome.detail,
-        }))
-    })
-    .await
-    .map_err(|e| format!("update worker failed: {e}"))?
-}
-
-/// ق-١: إصدار yt-dlp المحلي، من `local_version()` نفسها التي يحكم بها
-/// `ensure_updated` على «محدّث بالفعل» — فلا يظهر في الإعدادات رقم يخالف ما
-/// يقرّره المحدِّث. `None` تعني: لا نسخة محلية (تُشرح في الواجهة) أو تعذّر
-/// تشغيل `--version`؛ والواجهة لا تدّعي إصداراً في الحالتين.
-#[tauri::command]
-fn ytdlp_local_version() -> Option<String> {
-    yt_dlp::local_version()
-}
-
-#[tauri::command]
-fn is_portable() -> bool {
-    paths::is_portable()
-}
-
-/// هـ.١/هـ.٤: فحص الإصدار من `releases/latest` على GitHub (بلا توقيع وبلا
-/// `latest.json`). إصدار التطبيق الحالي يُقرأ من الحزمة نفسها —
-/// `package_info().version`، أي `tauri.conf.json` — لا من سلسلة مكتوبة بيد،
-/// فإصدار مُزوَّر في الإعداد يكفي لاختبار «إصدار أقدم يكتشف الأحدث» (هـ.٣).
-/// `force=true` (زرّ الإعدادات) ينادي GitHub دائماً، و`force=false` (الإقلاع)
-/// يقرأ كاش ٢٤ ساعة أولاً فلا نداء لكل إقلاع. Async + spawn_blocking كبقية
-/// أوامر الشبكة (P1: نداء الشبكة لا يجلس على خيط الحلقة الرئيسية).
-#[tauri::command]
-async fn check_update(
-    app: tauri::AppHandle,
-    force: bool,
-) -> Result<update_check::UpdateStatus, String> {
-    let current = app.package_info().version.to_string();
-    let status = tauri::async_runtime::spawn_blocking(move || update_check::check(&current, force))
-        .await
-        .map_err(|e| format!("update worker failed: {e}"))?;
-    if status.update_available {
-        tray::set_update_available(&app, status.latest.as_deref());
-    } else if status.error.is_none() {
-        tray::set_update_available(&app, None);
-    }
-    Ok(status)
-}
-
-#[tauri::command]
-fn prepare_for_update() {
-    clear_crash_marker();
-}
-
-#[tauri::command]
-fn relaunch_app(app: tauri::AppHandle) {
-    clear_crash_marker();
-    app.restart();
-}
-
-/// Sprint B2: system notification for completion events. On Windows this
-/// needs an AUMID + Start Menu shortcut (NSIS creates them; portable runs
-/// may fail silently) — the frontend falls back to an in-app toast + sound.
-#[tauri::command]
-fn notify_done(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
-    use tauri_plugin_notification::NotificationExt;
-    app.notification()
-        .builder()
-        .title(&title)
-        .body(&body)
-        .show()
-        .map_err(|e| e.to_string())
-}
-
-/// Sprint C1: full component health (ffmpeg/ffprobe/yt-dlp/model) for the
-/// first-run setup / self-repair wizard.
-#[tauri::command]
-fn health_check_cmd() -> Vec<repair::HealthRow> {
-    repair::health_rows()
-}
-
-/// Sprint C1: download + SHA-256 verify + atomically install one missing
-/// component from the `assets-v1` GitHub release. Async + internal
-/// spawn_blocking (P1: big download must never sit on the main loop thread).
-#[tauri::command]
-async fn repair_component(app: tauri::AppHandle, key: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
-        let path = repair::repair(&key, &|p| {
-            let _ = app.emit("repair-progress", p.clamp(0.0, 1.0));
-        })?;
-        Ok(path.display().to_string())
-    })
-    .await
-    .map_err(|e| format!("repair worker failed: {e}"))?
-}
-
-#[tauri::command]
-async fn probe_media(path: String) -> Result<media::MediaInfo, String> {
-    // P1: ffprobe subprocess wait leaves the main loop thread.
-    tauri::async_runtime::spawn_blocking(move || {
-        media::probe(Path::new(&path)).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("probe worker failed: {e}"))?
-}
-
-/// B1/B2 support: frontend-side existence validation without ffprobe.
-#[tauri::command]
-fn path_exists(path: String) -> bool {
-    Path::new(&path).exists()
-}
-
-#[tauri::command]
-fn path_is_dir(path: String) -> bool {
-    Path::new(&path).is_dir()
-}
-
-#[tauri::command]
-async fn extract_audio(path: String, format: String, out_dir: String) -> Result<String, String> {
-    // P1: ffmpeg subprocess wait leaves the main loop thread.
-    tauri::async_runtime::spawn_blocking(move || {
-        let out = media::extract_audio(Path::new(&path), &format, Path::new(&out_dir))
-            .map_err(|e| e.to_string())?;
-        tracing::info!(target: "media", "extracted {format}: {}", out.display());
-        Ok(out.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("extract worker failed: {e}"))?
-}
-
-#[tauri::command]
-async fn remux_to_mp4(
-    video: String,
-    audio_wav: String,
-    out_path: String,
-) -> Result<String, String> {
-    // P1: ffmpeg subprocess wait leaves the main loop thread.
-    tauri::async_runtime::spawn_blocking(move || {
-        let out = media::remux_video_with_audio(
-            Path::new(&video),
-            Path::new(&audio_wav),
-            Path::new(&out_path),
-        )
-        .map_err(|e| e.to_string())?;
-        tracing::info!(target: "media", "remuxed mp4: {}", out.display());
-        Ok(out.to_string_lossy().into_owned())
-    })
-    .await
-    .map_err(|e| format!("remux worker failed: {e}"))?
-}
-
-/// M2: full separation pipeline — normalize any input → MDX-Net stems.
-/// **د5 (0.3.0) — غلاف خطأ `separate_file` المرمَّز**: الإلغاء يصل **برمزٍ
-/// صريح** (`cancelled_by_user`) فيصنّفه `isCancellation` في الواجهة
-/// **بالرمز أولاً** والنصّ احتياطاً — فلا يُخمَن الإلغاء من نصٍّ يحمل
-/// «إلغاء» بغيره (فشلٌ مسارُه في مجلدٍ اسمه «إلغاء» كان يُصنَّف إلغاءً
-/// كذباً بالقاعدة النصّية الواسعة). والفشل يصل **نصّاً كما كان بالحرف**:
-/// `serde(untagged)` يسطّح الصنف الأول إلى سلسلة، فلا يتغيّر شكله عند
-/// `errText` ولا عند أي فحص قائم (توافق خلفي كامل).
-#[derive(Debug, serde::Serialize)]
-#[serde(untagged)]
-enum SeparateCmdError {
-    /// فشل عادي: النصّ الخام كما هو.
-    Plain(String),
-    /// إلغاء المستخدم: الرمز + جملة الإلغاء الواحدة.
-    Cancelled {
-        /// رمز ثابت تعرفه الواجهة (`code.cancelled_by_user` في `i18n.ts`).
-        code: &'static str,
-        /// متن الجملة كما يبنيه الرست.
-        error: String,
-    },
-}
-
-/// **د5: تصنيف خطأ الفصل إلى الغلاف المرمَّز** — نقية للاختبار.
-///
-/// الإلغاء بعينه هو ما متنُه **جملة الإلغاء الواحدة بعينها** (`CANCELLED_BY_USER`
-/// — كل مسارات `cancel_err` في pipeline تُخرجها، و`sep_err`/`media_err`/`dsp_err`
-/// تمرّرها كما هي عبر `run_separation`) — وسواه فشلٌ نصّي كما كان، ولو حمل
-/// «إلغاء» في متنه (مسار مجلدٍ باسمها مثلاً).
-fn separate_cmd_error(e: String) -> SeparateCmdError {
-    if e == crate::pipeline::CANCELLED_BY_USER {
-        SeparateCmdError::Cancelled {
-            code: "cancelled_by_user",
-            error: e,
-        }
-    } else {
-        SeparateCmdError::Plain(e)
-    }
-}
-
-/// Thin wrapper over pipeline::process_file (shared with CLI).
-///
-/// P1 ROOT CAUSE (same as download_media_cmd): this body runs 3–20 minutes
-/// (ONNX + FFmpeg) and as a SYNC command sat INLINE on the main loop thread
-/// — every click during a run queued behind it (black + Not Responding) while
-/// renderer timers kept ticking. Now async + INTERNAL spawn_blocking; the
-/// cancel flag is reset up front on the fast path, and emits keep flowing
-/// from the worker. Frontend promise contract unchanged.
-///
-/// د5: الخطأ يعبر الآن الغلاف المرمَّز [`SeparateCmdError`] — الإلغاء برمزٍ،
-/// والفشل نصّاً كما كان بالحرف.
-#[tauri::command]
-async fn separate_file(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    path: String,
-    out_dir: String,
-    mode: Option<String>,
-    kind: Option<String>,
-    quality: Option<u32>,
-    format: Option<String>,
-    keep_instrumental: Option<bool>,
-    use_cuda: Option<bool>,
-) -> Result<serde_json::Value, SeparateCmdError> {
-    // Reset cancel flag before starting (fast path — never blocked).
-    state.cancel_flag.store(false, Ordering::SeqCst);
-    let cancel = state.cancel_flag.clone();
-    let downloaded = state.downloaded.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        use tauri::Emitter;
-
-        let mode = mode.as_deref().and_then(Mode::parse).unwrap_or(Mode::Song);
-        let keep_inst = keep_instrumental.unwrap_or(false);
-        let cuda_enabled = use_cuda.unwrap_or(false);
-
-        let kind = match kind.as_deref() {
-            Some("video") => pipeline::OutKind::Video { max_height: quality },
-            _ => {
-                let fmt = format
-                    .as_deref()
-                    .and_then(pipeline::OutFormat::parse)
-                    .unwrap_or(pipeline::OutFormat::Mp3); // simple default: MP3
-                pipeline::OutKind::Audio { fmt }
-            }
-        };
-
-        // م١: الفصل يمرّ بالمدخل الواحد `slots::run_separation` فيأخذ فتحة جهاز
-        // (والوسم "gui" يظهر في سِجلّ المهامّ)، وإلا بقي هذا المدخل خارج المحدِّد.
-        let out = slots::run_separation("gui", Path::new(&path), Path::new(&out_dir), mode, kind, keep_inst, true, cuda_enabled, &|p| {
-            if throttle::emit_4hz().allow("sep-progress") {
-                let _ = app.emit("sep-progress", p.clamp(0.0, 1.0));
-            }
-            !cancel.load(Ordering::SeqCst)
-        }, &|stage, p| {
-            // Sprint C2: visible pipeline stages for the UI
-            if throttle::emit_4hz().allow("sep-stage") {
-                let _ = app.emit("sep-stage", serde_json::json!({ "stage": stage, "pct": p.clamp(0.0, 1.0) }));
-            }
-        }, None, None).map_err(separate_cmd_error)?;
-        tracing::info!(target: "pipe", "program-path separate finished ({}; {})",
-            throttle::emit_4hz().report("sep-progress"), throttle::emit_4hz().report("sep-stage"));
-
-        // P2: drop auto-fetched sources after SUCCESS only — the bridge rule,
-        // literally: same folder + real outputs exist + no output IS the source.
-        // User files are never tracked, so they can never match.
-        let mut outs: Vec<PathBuf> = Vec::new();
-        for p in [&out.vocals, &out.instrumental, &out.video].into_iter().flatten() {
-            outs.push(p.clone());
-        }
-        let src = Path::new(&path);
-        if take_tracked_download(&downloaded, src)
-            && bridge::should_remove_bridge_source(src, Path::new(&out_dir), &outs)
-        {
-            match std::fs::remove_file(src) {
-                Ok(()) => tracing::info!(target: "app", "حُذف المصدر المنزّل بعد نجاح المعالجة: {}", src.display()),
-                Err(e) => tracing::warn!(target: "app", "تعذر حذف المصدر المنزّل {}: {e}", src.display()),
-            }
-        }
-
-        Ok(serde_json::json!({
-            "vocals": out.vocals.as_ref().map(|p| p.to_string_lossy()),
-            "instrumental": out.instrumental.as_ref().map(|p| p.to_string_lossy()),
-            "video": out.video.as_ref().map(|p| p.to_string_lossy()),
-            "seconds": out.seconds,
-        }))
-    })
-    .await
-    .map_err(|e| SeparateCmdError::Plain(format!("separate worker failed: {e}")))?
-}
-
-/// د5: عقد الغلاف المرمَّز — الإلغاء برمزٍ والفشل نصّاً كما كان **ولو حمل
-/// «إلغاء» في متنه** (مجلدٌ باسمها — قبول د5 حرفياً)، والترميز نفسه كما
-/// تعاقدت الواجهة عليه (`untagged`: نصٌّ مسطَّح للفشل، وكائن بالرمز للإلغاء).
 #[cfg(test)]
 mod separate_cmd_error_tests {
     use super::*;
+    use commands::media::{separate_cmd_error, SeparateCmdError};
 
     #[test]
     fn d5_cancellation_travels_as_a_code_and_failures_stay_plain_strings() {
-        // الإلغاء: الجملة الواحدة ⇒ رمز + متنها.
         let e = separate_cmd_error(crate::pipeline::CANCELLED_BY_USER.to_string());
         match e {
             SeparateCmdError::Cancelled { code, error } => {
@@ -808,18 +408,15 @@ mod separate_cmd_error_tests {
             }
             SeparateCmdError::Plain(_) => panic!("الإلغاء وصل نصّاً بلا رمز"),
         }
-        // فشل في مجلد «إلغاء»: نصّه يحمل الكلمة ولا هو إلغاءً ⇒ نصّي كما كان.
         let e = separate_cmd_error("فشل كتابة المخرج في C:\\out\\إلغاء\\x.mp3".into());
         assert!(
             matches!(e, SeparateCmdError::Plain(_)),
             "فشلٌ يحمل «إلغاء» في مساره مرّ إلغاءً"
         );
-        // وفشل عادي نصّي كما كان.
         assert!(matches!(
             separate_cmd_error("ffmpeg exited with code 1".into()),
             SeparateCmdError::Plain(_)
         ));
-        // والترميز: نصٌّ مسطَّح للفشل، وكائن {code, error} للإلغاء.
         let plain = serde_json::to_value(separate_cmd_error("boom".into())).unwrap();
         assert_eq!(plain, serde_json::json!("boom"));
         let coded = serde_json::to_value(separate_cmd_error(
@@ -836,581 +433,65 @@ mod separate_cmd_error_tests {
     }
 }
 
-/// v1 player surface (songs scope): session queue truth. All instant
-/// (pure engine calls, no I/O) except `player_prepare`, which runs the real
-/// decode→map→decide path once per file. Audio output wiring is the
-/// end-to-end prototype slice — not here.
-#[tauri::command]
-fn player_open(state: tauri::State<'_, AppState>, total_secs: f64, chunk_secs: f64) -> u64 {
-    state
-        .player_sessions
-        .lock()
-        .map(|mut s| s.open(total_secs, chunk_secs))
-        .unwrap_or(u64::MAX)
+/// Crash forensics: a marker written at boot and removed on graceful exit.
+fn crash_marker_path() -> Option<PathBuf> {
+    Some(paths::data_dir().join("session.lock"))
 }
 
-#[tauri::command]
-fn player_status(
-    state: tauri::State<'_, AppState>,
-    id: u64,
-    pos: f64,
-) -> Result<serde_json::Value, String> {
-    let sessions = state.player_sessions.lock().map_err(|e| e.to_string())?;
-    let e = sessions
-        .get(id)
-        .ok_or_else(|| "unknown player session".to_string())?;
-    Ok(serde_json::json!({
-        "chunks": e.chunk_count(),
-        "chunk": e.chunk_of(pos),
-        "states": e.states_snapshot(),
-        "can_start": e.can_start(),
-        "frozen": e.exhausted(pos),
-        "next_needed": e.next_needed(pos),
-    }))
+fn note_previous_crash() {
+    if let Some(marker) = crash_marker_path() {
+        if marker.is_file() {
+            let prev = std::fs::read_to_string(&marker).unwrap_or_default();
+            tracing::warn!(
+                target: "app",
+                "⚠ الجلسة السابقة انتهت فجأة دون إغلاق رشيق{} — راجع نهاية السجل السابق",
+                if prev.trim().is_empty() { String::new() } else { format!(" (بدأت: {})", prev.trim()) }
+            );
+        }
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = std::fs::write(&marker, started.to_string());
+    }
 }
 
-#[tauri::command]
-fn player_advance(state: tauri::State<'_, AppState>, id: u64, pos: f64) -> Result<usize, String> {
-    let mut sessions = state.player_sessions.lock().map_err(|e| e.to_string())?;
-    let e = sessions
-        .get_mut(id)
-        .ok_or_else(|| "unknown player session".to_string())?;
-    Ok(e.consume_through(pos))
+pub(crate) fn clear_crash_marker() {
+    if let Some(marker) = crash_marker_path() {
+        let _ = std::fs::remove_file(marker);
+    }
 }
 
-#[tauri::command]
-fn player_seek(
-    state: tauri::State<'_, AppState>,
-    id: u64,
-    pos: f64,
-) -> Result<player::SeekAction, String> {
-    let sessions = state.player_sessions.lock().map_err(|e| e.to_string())?;
-    let e = sessions
-        .get(id)
-        .ok_or_else(|| "unknown player session".to_string())?;
-    Ok(e.seek(pos))
-}
-
-#[tauri::command]
-fn player_close(state: tauri::State<'_, AppState>, id: u64) -> bool {
-    state
-        .player_sessions
-        .lock()
-        .map(|mut s| s.close(id))
-        .unwrap_or(false)
-}
-
-/// Decode `input` into the per-process scratch dir and read the stereo mix.
-///
-/// Audit 2026-09-15 (٤.ب.٦): the scratch dir is now owned by a drop guard, so
-/// BOTH `?` below (normalize, read) can no longer skip the cleanup and leave
-/// `%TEMP%\hl_player_<pid>` behind for the next run to inherit.
-fn read_normalized_mix(input: &Path) -> Result<(Vec<f32>, Vec<f32>, u32), String> {
-    let work = std::env::temp_dir().join(format!("hl_player_{}", std::process::id()));
-    let _scratch = crate::scratch::ScratchGuard::new(&work);
-    let normalized = media::normalize_for_engine(input, &work).map_err(|e| e.to_string())?;
-    separator::read_wav_stereo(&normalized).map_err(|e| e.to_string())
-}
-
-/// Precompute the real position map of a file (decode + silence map +
-/// decision over every chunk). Async + worker (ffmpeg + full scan); returns
-/// absolute mute/duck ranges plus the per-minute cost evidence.
-/// Marks every chunk of session `id` Ready on success, so `player_status`
-/// stops reporting the stale "waiting for chunks" freeze after the map is
-/// built (field defect 3: status must reflect reality).
-#[tauri::command]
-async fn player_prepare(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    id: u64,
-    path: String,
-    chunk_secs: f64,
-) -> Result<serde_json::Value, String> {
-    // Fail fast on an unknown session — never run ffmpeg for a dead id.
-    let store = state.player_sessions.clone();
-    {
-        let sessions = store.lock().map_err(|e| e.to_string())?;
-        if sessions.get(id).is_none() {
-            return Err("unknown player session".to_string());
+/// Functional gap: kill-mid-run staging files (`*.download` next to binaries/tools).
+fn cleanup_crash_leftovers() {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            roots.push(parent.join("bin"));
+            roots.push(parent.join("models"));
         }
     }
-    let handed = path.clone();
-    let rep = tauri::async_runtime::spawn_blocking(move || {
-        let input = PathBuf::from(&path);
-        let (l, r, sr) = read_normalized_mix(&input)?;
-        let rep =
-            v1proto::build_position_map(&l, &r, sr, chunk_secs, &decide::DecideConfig::default());
-        Ok::<_, String>(serde_json::json!({
-            "total_secs": rep.total_audio_secs,
-            "chunks": rep.chunks,
-            "muted_fraction": rep.muted_fraction,
-            "ducked_fraction": rep.ducked_fraction,
-            "minute_cost_ms": rep.minute_cost_ms,
-        }))
-    })
-    .await
-    .map_err(|e| format!("prepare worker failed: {e}"))??;
-    // و-١: النطاق الثابت في `tauri.conf.json` فارغ، فالسماح هنا **زمني**
-    // ولهذا الملف وحده: الواجهة تستعمل بروتوكول الأصول مرة واحدة
-    // (`src/player.ts:308`) على `plPath` — وهو نفس المسار الذي نجح الخلف
-    // للتوّ في فكّ ترميزه وقراءته. مسار لم ينجح لا يُسمح له بشيء.
-    // و-١ ب: وللمنح نافذة (الأقدم يُسحب بـ`forbid_file`)، فالمرجع الوحيد الذي
-    // يمكن أن يفشل هو إعادة منح مسار أُبطل — ولا يُسقط ذلك الخريطة التي حُسبت
-    // للتوّ: تُسجَّل الحالة بصوت عالٍ ويُعاد التقرير (أسوأ حاله ألا يشتغل الصوت
-    // لهذا الملف، ولا فشل صامت).
-    if let Err(e) = ipc_guard::allow_asset_for_frontend(&app, Path::new(&handed)) {
-        tracing::error!(target: "app", "نطاق الأصول: {e}");
-    }
-    // The map covers the whole file — every queued chunk is now inspectable.
-    let marked = {
-        let mut sessions = store.lock().map_err(|e| e.to_string())?;
-        match sessions.get_mut(id) {
-            Some(e) => {
-                e.mark_all_ready();
-                e.chunk_count()
-            }
-            None => return Err("unknown player session".to_string()),
-        }
-    };
-    let mut out = rep;
-    if let Some(obj) = out.as_object_mut() {
-        obj.insert("marked_ready".to_string(), serde_json::json!(marked));
-    }
-    Ok(out)
-}
-
-#[tauri::command]
-fn ping() -> serde_json::Value {
-    serde_json::json!({
-        "app": "HaramLite",
-        "version": env!("CARGO_PKG_VERSION"),
-        "rust": rustc_version(),
-    })
-}
-
-fn rustc_version() -> String {
-    // Compile-time stamp of the toolchain that built us.
-    option_env!("RUSTC_VERSION")
-        .unwrap_or(env!("CARGO_PKG_RUST_VERSION"))
-        .to_string()
-}
-
-#[tauri::command]
-fn get_recent_logs(limit: usize) -> Vec<LogLine> {
-    logging::recent_logs(limit)
-}
-
-#[tauri::command]
-fn push_log(level: String, message: String) {
-    logging::push_line(&level, &message);
-}
-
-/// Where the app writes its results (downloads + processed outputs).
-pub(crate) fn results_dir() -> PathBuf {
-    dirs::video_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("HaramLite")
-}
-
-/// Reveal a folder in the OS file manager. Shared by the `open_folder` command
-/// and the tray menu (Sprint T2) so both behave identically.
-pub(crate) fn open_in_explorer(target: &Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer")
-            .arg(target)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open")
-            .arg(target)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
-    let target = if path.trim().is_empty() {
-        results_dir()
-    } else {
-        PathBuf::from(path)
-    };
-
-    if !target.exists() {
-        let _ = std::fs::create_dir_all(&target);
-    }
-
-    open_in_explorer(&target)
-}
-
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-
-struct AppState {
-    cancel_flag: Arc<AtomicBool>,
-    settings: Arc<Mutex<settings::Settings>>,
-    /// P2: sources fetched via download_media_cmd this session (canonicalized
-    /// when possible). ONLY these may be auto-removed after a successful
-    /// separation — user files never enter this set, by construction.
-    downloaded: Arc<Mutex<HashSet<PathBuf>>>,
-    /// v1 player surfaces: queue truth per opened file (maps live in the
-    /// worker; the store keeps engines only).
-    player_sessions: Arc<Mutex<player::PlayerStore>>,
-}
-
-/// Canonicalize for set identity; fall back to the raw path (deleted or
-/// not-yet-existing files must still match).
-fn download_key(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
-fn remember_downloaded(set: &Mutex<HashSet<PathBuf>>, path: &Path) {
-    if let Ok(mut s) = set.lock() {
-        s.insert(download_key(path));
-    }
-}
-
-/// Take-once: true only for a tracked auto-download (removes it so a later
-/// manual re-process of the same path is treated as a user file).
-fn take_tracked_download(set: &Mutex<HashSet<PathBuf>>, path: &Path) -> bool {
-    set.lock()
-        .map(|mut s| s.remove(&download_key(path)))
-        .unwrap_or(false)
-}
-
-/// مالك 2026-11-24/١٣ — نقية (مُختبرة): هل **مدخل الإزالة ميت**؟
-/// `UninstallString` يشير إلى ملفٍ غير موجود ⇒ المثبّت القادم يجري مُزيله
-/// المفقود فيفشل بـ"Unable to uninstall!" (قياس على جهاز المالك: مدخل
-/// 0.2.8 بمجلدٍ مفقود عملاً بكل تثبيت قادم). القراءة: القسم الأول بين
-/// علامتَي اقتباس هو الملف (المثبّتون يقتبسون ثم تلحق وسائط مثل `_?=`)،
-/// وبلا اقتباس حتى أول مسافة. الصمت في الحالات الغامضة (بلا سطر/مسار
-/// فارغ) — لا حكم بلا معرفة.
-fn uninstall_entry_dead(uninstall_string: &str, exe_exists: &dyn Fn(&Path) -> bool) -> bool {
-    let raw = uninstall_string.trim();
-    if raw.is_empty() {
-        return false;
-    }
-    let path_str = if let Some(stripped) = raw.strip_prefix('"') {
-        stripped.split('"').next().unwrap_or("").trim()
-    } else {
-        raw.split_whitespace().next().unwrap_or("")
-    };
-    if path_str.is_empty() {
-        return false;
-    }
-    !exe_exists(Path::new(path_str))
-}
-
-/// مالك 2026-11-24/١٣ — الإصلاح الذاتي عند الإقلاع: مدخلُ إزالةٍ **لمنتجنا**
-/// (DisplayName = "HaramLite" حصراً — لا نمسّ منتجات الغير) يشير إلى
-/// `uninstall.exe` مفقود يُصافى من HKCU كي لا يفشل التثبيت القادم. والعائد
-/// عدد ما صُفّي (0 في غير ويندوز).
-fn clean_dead_uninstall_entry() -> usize {
-    #[cfg(target_os = "windows")]
-    {
-        use winreg::enums::{HKEY_CURRENT_USER, KEY_READ};
-        use winreg::RegKey;
-        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        let uninstall_root = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-        let key = match hkcu.open_subkey_with_flags(uninstall_root, KEY_READ) {
-            Ok(k) => k,
-            Err(_) => return 0,
+    roots.push(paths::data_dir().join("tools"));
+    let mut stack = roots;
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
         };
-        let mut cleaned = 0;
-        for sub in key.enum_keys().flatten() {
-            let sk = match key.open_subkey_with_flags(&sub, KEY_READ) {
-                Ok(k) => k,
-                Err(_) => continue,
+        for e in rd.flatten() {
+            let p = e.path();
+            let Ok(ft) = e.file_type() else {
+                continue;
             };
-            let display: String = sk.get_value("DisplayName").unwrap_or_default();
-            if display != "HaramLite" {
+            if ft.is_dir() {
+                stack.push(p);
                 continue;
             }
-            let us: String = sk.get_value("UninstallString").unwrap_or_default();
-            if uninstall_entry_dead(&us, &|p| p.is_file()) {
-                let full = format!("{uninstall_root}\\{sub}");
-                match hkcu.delete_subkey(&full) {
-                    Ok(()) => {
-                        cleaned += 1;
-                        tracing::info!(
-                            target: "app",
-                            "صُفّي مدخل إزالة ميت (مزيله مفقود) لكي لا يفشل التثبيت القادم: {full}"
-                        );
-                    }
-                    Err(e) => {
-                        tracing::warn!(target: "app", "تعذر تصفية مدخل الإزالة الميت {full}: {e}")
-                    }
-                }
-            }
-        }
-        cleaned
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        0
-    }
-}
-
-fn redact_settings_value(mut v: serde_json::Value) -> serde_json::Value {
-    v["telegram_rotate_token"] = serde_json::Value::Null;
-    v
-}
-
-fn clear_managed_if_manual_token_changed(
-    current: &settings::Settings,
-    new: &mut settings::Settings,
-    explicit_token_change: bool,
-) {
-    if current.telegram_managed && explicit_token_change {
-        new.telegram_managed = false;
-        new.telegram_managed_bot_id.clear();
-        new.telegram_rotate_token.clear();
-    }
-}
-
-/// Sprint D1: read the unified settings (Rust-backed single source of truth).
-#[tauri::command]
-fn get_settings(state: tauri::State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    let v = serde_json::to_value(&*s).map_err(|e| e.to_string())?;
-    Ok(redact_settings_value(v))
-}
-
-/// Audit 2026-09-15 (٤.ب.١): the file is the source of truth, so publish to
-/// memory only **after** the write succeeded. Publishing first left a failed
-/// write with the running app ahead of the disk (new values in memory, old
-/// file on disk) and the error only reached `console.error` in the UI.
-fn persist_then_publish(
-    mem: &Mutex<settings::Settings>,
-    new: &settings::Settings,
-    save: impl FnOnce(&settings::Settings) -> Result<(), String>,
-) -> Result<(), String> {
-    save(new)?;
-    let mut cur = mem.lock().map_err(|e| e.to_string())?;
-    *cur = new.clone();
-    Ok(())
-}
-
-/// Sprint D1/D2: persist settings, notify the UI, and apply watch-folder
-/// changes immediately (start/stop/restart the watcher thread).
-///
-/// **ب4 (0.3.0) — أمرٌ غير متزامن والعمل الحاجب في `spawn_blocking`**: كان
-/// الأمر متزامناً على خيط الواجهة، والحفظ (قرص) وتطبيق الخدمات (كان ينضم
-/// لخيط مراقبة في وسط مهمّة DSP) يُمسِكان الواجهة كلها. الآن: التحقق
-/// والقصّ متزامنان (رخيص)، والحفظ والتطبيق في `spawn_blocking` بالترتيب
-/// نفسه — **والقبول النهائي (<100ms على خيط مشغول) من القياس الحي
-/// للإقفال (§٧-5)**، وآلية عدم الامساك نفسها مقيسة في `watch_service::b4_*`.
-#[tauri::command]
-async fn set_settings(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    value: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    // The UI no longer keeps the bot secrets in localStorage (a second
-    // plaintext copy at rest, and it defeated sealing). So on any unrelated
-    // settings push it cannot resend them: `null` (or a missing key) means
-    // "unchanged", an empty string means "clear" — explicit, never guessed.
-    let mut value = value;
-    if !value.is_object() {
-        return Err("settings payload must be an object".into());
-    }
-    let current = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let explicit_token_change = value
-        .get("telegram_token")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim() != current.telegram_token.trim())
-        .unwrap_or(false);
-    for (key, existing) in [
-        ("telegram_token", current.telegram_token.clone()),
-        ("telegram_api_hash", current.telegram_api_hash.clone()),
-        (
-            "telegram_rotate_token",
-            current.telegram_rotate_token.clone(),
-        ),
-    ] {
-        let unchanged = value.get(key).map(|v| v.is_null()).unwrap_or(true);
-        if unchanged {
-            value[key] = serde_json::Value::String(existing);
-        }
-    }
-    // **ج2 (0.3.0) — بوابة حفظ عنوان خادم تيليجرام المحلي**: تُحكَم عند
-    // **التغيّر** فقط (كل حفظٍ عَرَضيٍّ يمرّ بالعنوان القائم كما هو)،
-    // وعلم التأكيد يُقرأ من الحمولة الخام قبل استهلاكها — رفضٌ هنا يعني
-    // **لا حفظاً ولا `bot{token}`** يُرسل إلى العنوان (البوابة قبل
-    // `persist_then_publish` والبقاء على الإعداد القائم).
-    let local_url_confirmed = value
-        .get("telegram_local_url_confirmed")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    // م١: القصّ قبل الحفظ والنشر — `from_value` لا يمرّ بـ`settings::load`،
-    // فبدون هذا السطر يُحفظ سقف 7 ويُعرض في الواجهة ويُرسل ثانيةً.
-    let mut new: settings::Settings = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    new.normalize();
-    clear_managed_if_manual_token_changed(&current, &mut new, explicit_token_change);
-    {
-        let old_local = current.telegram_local_url.trim().to_string();
-        let new_local = new.telegram_local_url.trim().to_string();
-        if !new_local.is_empty() && new_local != old_local {
-            match telegram::telegram_local_url_gate(&new.telegram_local_url, local_url_confirmed) {
-                telegram::LocalUrlGate::Allow { warning } => {
-                    if let Some(w) = warning {
-                        tracing::warn!(target: "telegram", "{w}");
-                        crate::logging::push_line("warn", &w);
-                    }
-                }
-                telegram::LocalUrlGate::Refuse(reason) => {
-                    return Err(reason);
-                }
+            if ft.is_file() && p.extension().and_then(|x| x.to_str()) == Some("download") {
+                let _ = std::fs::remove_file(&p);
             }
         }
     }
-    let mem = state.settings.clone();
-    let app_data = paths::data_dir();
-    let new_for_apply = new.clone();
-    // ب4: القرص وتطبيق الخدمات عمْلٌ حاجب — خارج خيط الواجهة، **بالترتيب
-    // نفسه** (النشر في الذاكرة بعد نجاح الكتابة فقط — ٤.ب.١).
-    tauri::async_runtime::spawn_blocking(move || {
-        persist_then_publish(&mem, &new_for_apply, |s| {
-            settings::save(&app_data, s).map_err(|e| e.to_string())
-        })?;
-        watch_service::apply_settings(&new_for_apply);
-        telegram::apply_settings(&new_for_apply);
-        Ok::<(), String>(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    // م١: سقف الفتحات إعداد حيّ — يُطبَّق على المهامّ **الجديدة** بلا إعادة
-    // تشغيل، ولا يُقاطع المهامّ الجارية (وهو المضمون المقيس في `slots.rs`).
-    slots::set_limit(new.max_concurrent_jobs);
-    // Tray labels follow the app language (no-op when nothing moved).
-    tray::refresh_lang(&app, &new.lang);
-    use tauri::Emitter;
-    let v = redact_settings_value(serde_json::to_value(&new).map_err(|e| e.to_string())?);
-    let _ = app.emit("settings-changed", v.clone());
-    Ok(v)
 }
-
-fn set_bridge_enabled_setting(
-    app: &tauri::AppHandle,
-    state: &AppState,
-    enabled: bool,
-) -> Result<(), String> {
-    use tauri::Emitter;
-    let mut next = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    next.bridge_enabled = enabled;
-    next.bridge_auto_asked = true;
-    let app_data = paths::data_dir();
-    persist_then_publish(&state.settings, &next, |s| {
-        settings::save(&app_data, s).map_err(|e| e.to_string())
-    })?;
-    if let Ok(v) = serde_json::to_value(&next) {
-        let _ = app.emit("settings-changed", redact_settings_value(v));
-    }
-    Ok(())
-}
-
-/// Sprint E2: register HaramLite as a Native Messaging host for the given
-/// browser (writes the host manifest + HKCU registry keys) and persist
-/// `bridge_enabled = true`.
-#[tauri::command]
-fn register_native_host(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-    browser: String,
-) -> Result<String, String> {
-    let msg = bridge::register(&app, &browser)?;
-    set_bridge_enabled_setting(&app, &state, true)?;
-    Ok(msg)
-}
-
-/// Sprint E3: live integration status for the persistent checkbox —
-/// ground truth is manifest + registry, never the cached setting.
-///
-/// **١-ب (2026-10-05)**: «الآن» = **دقائق** لا شهر. كان `MONTH_SECS = 30 يوم`
-/// يُعدّ أي اتصال خلال شهر «متصل الآن» ⇒ شارة خضراء كاذبة. والقاعدة
-/// الموثّقة باقية: **لا يُستنتج الغياب من سجلّ قديم** (إضافة أُزيلت تترك
-/// آخر اتصالها خلفها) — فالتصنيف الآن ثلاثي: `extension_now` (دقائق) ·
-/// `extension_seen` (وجود في السجلّ) · غياب. والإصلاح **في العرض لا التسجيل**
-/// — `host_seen` و`seen_within` لم يُمَسا.
-///
-/// **التصنيف دالة نقية** ([`classify_host_recency`]) كي يُقاس بلا AppHandle
-/// — ومُفسِد «أعِد الشهر» يُسقط اختبارها.
-#[tauri::command]
-fn bridge_status(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> serde_json::Value {
-    let setting_enabled = state
-        .settings
-        .lock()
-        .map(|s| s.bridge_enabled)
-        .unwrap_or(true);
-    // هل اتصل متصفح بهذا التطبيق من قبل؟ لا يمكن لتطبيق مكتبي أن يعدّ إضافات
-    // المتصفح المثبَّتة، لكن المضيف يُسجّل أصل كل إضافة تتصل به — وسجلّ حديث
-    // يعني أن الإضافة موجودة، وسجلّ غائب أو قديم يعني «لا نعرف» فيُوجَّه
-    // المستخدم إلى صفحة الإضافة بدل أن يُترك يخمّن.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let (
-        extension_now,
-        extension_seen,
-        extension_minutes_ago,
-        extension_days_ago,
-        extension_origin,
-    ) = match bridge::host_seen() {
-        Some((ts, origin)) => {
-            let (is_now, is_seen) = classify_host_recency(ts, now);
-            (
-                is_now,
-                is_seen,
-                Some(now.saturating_sub(ts) / 60),
-                Some(now.saturating_sub(ts) / 86_400),
-                origin,
-            )
-        }
-        None => (false, false, None, None, String::new()),
-    };
-    serde_json::json!({
-        "enabled": setting_enabled && bridge::is_registered(&app),
-        "extension_now": extension_now,
-        "extension_seen": extension_seen,
-        "extension_minutes_ago": extension_minutes_ago,
-        "extension_days_ago": extension_days_ago,
-        "extension_origin": extension_origin,
-    })
-}
-
-/// «الآن» = **دقائق** (١-ب) — لا شهر. اتصال خلال [`HOST_NOW_SECS`] ⇒
-/// `(now=true, seen=true)`؛ وخلال [`HOST_PRESENCE_SECS`] فقط ⇒
-/// `(now=false, seen=true)` («آخر اتصال قبل …» بلا ادّعاء «الآن»)؛ وما
-/// بعده ⇒ `(false, false)` — **ولا يُستنتج الغياب** (قاعدة `host_seen`).
-///
-/// **نقي** (`seen_within` نفسه) كي يُقاس بلا AppHandle — ومُفسِد «أعِد
-/// الحدّ إلى 30 يوماً» يُسقط اختبارها.
-fn classify_host_recency(ts: u64, now: u64) -> (bool, bool) {
-    (
-        bridge::seen_within(ts, now, HOST_NOW_SECS),
-        bridge::seen_within(ts, now, HOST_PRESENCE_SECS),
-    )
-}
-
-/// «الآن» = 5 دقائق — **دقائق لا شهر** (١-ب). لو صار 30 يوماً سقط اختبار
-/// `host_recency_now_is_minutes_not_a_month`.
-const HOST_NOW_SECS: u64 = 5 * 60;
-/// وجود في السجلّ (30 يوم) — **ليس** «متصل الآن»؛ يُستعمل لعرض
-/// «آخر اتصال قبل …» فقط. ولا يُستنتج الغياب بعده.
-const HOST_PRESENCE_SECS: u64 = 30 * 24 * 3600;
 
 /// **١-ب — قياس تصنيف الحداثة** (كانت الاختبارات تمرّر `extension_now`
 /// جاهزاً فمُفسِد «أعِد الشهر» لا يُسقط شيئاً). الحدود المطلوبة حرفياً:
@@ -1486,449 +567,6 @@ mod host_recency_tests {
         );
     }
 }
-/// هل يشغّل ويندوز البرنامج مع الإقلاع؟ (يُقرأ من الريجستري مباشرة)
-#[tauri::command]
-fn autostart_status() -> serde_json::Value {
-    serde_json::json!({ "enabled": autostart::is_enabled() })
-}
-
-/// تفعيل/إلغاء التشغيل مع النظام. عند التفعيل يُكتب سطر الأمر مع
-/// `--hidden-start` فيقلع البرنامج في الخلفية (بوت تيليجرام وتكامل
-/// المتصفح) بلا فتح نافذة.
-#[tauri::command]
-fn set_autostart(on: bool) -> Result<serde_json::Value, String> {
-    autostart::set_enabled(on)?;
-    Ok(serde_json::json!({ "enabled": autostart::is_enabled() }))
-}
-
-/// Sprint E3: checkbox-off path — keep Native Messaging host manifests/keys
-/// registered so the extension can still tell "installed, integration off"
-/// from "not installed", while persisting `bridge_enabled = false`.
-#[tauri::command]
-fn unregister_native_host(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<String, String> {
-    bridge::ensure_registered();
-    set_bridge_enabled_setting(&app, &state, false)?;
-    Ok("أُوقف التكامل مع المتصفح ✓".into())
-}
-
-/// Sprint T1: live Telegram worker state for the settings panel (running,
-/// last error, queue, paired id, whether a pairing code is live).
-#[tauri::command]
-fn telegram_status() -> serde_json::Value {
-    telegram::status_json()
-}
-
-/// Sprint T1: the one-time pairing code shown in the panel. `force` mints a new
-/// one (the previous code is invalidated); otherwise the live code is returned,
-/// or a fresh one is minted when none is live.
-#[tauri::command]
-fn telegram_pairing_code(force: bool) -> serde_json::Value {
-    telegram::pairing_code(force)
-}
-
-/// م٥: «📊 إحصاءات» للمالك — الاسم · الـID · عدد الملفات · الحجم، **من الملف
-/// وحده** (‏`<data_dir>/telegram/stats/<id>.json`) ولا يُحصي شيئاً آخر.
-#[tauri::command]
-fn telegram_stats(state: tauri::State<'_, AppState>) -> serde_json::Value {
-    let owner = state
-        .settings
-        .lock()
-        .map(|s| s.telegram_user_id.trim().parse::<i64>().ok())
-        .unwrap_or(None);
-    let id = owner.unwrap_or(0);
-    let data = paths::data_dir();
-    let rec = tg_stats::load(&data, id);
-    serde_json::json!({
-        "id": id,
-        "name": rec.as_ref().map(|r| r.name.clone()).unwrap_or_default(),
-        "files": rec.as_ref().map(|r| r.files).unwrap_or(0),
-        "bytes": rec.as_ref().map(|r| r.bytes).unwrap_or(0),
-        "known": rec.is_some(),
-        "text": tg_stats::text_for(id, rec.as_ref()),
-    })
-}
-
-/// م٥: «استخدم اسم HaramLite وصورته للبوت» — نداء صريح بنتيجة صريحة: نجح
-/// (‏وأي اسم سابق خُزِّن) أو **فشل مُسمّى بالسبب**، ولا ادّعاء قبل نجاح النداء.
-#[tauri::command]
-fn telegram_set_bot_identity(enabled: bool) -> Result<serde_json::Value, String> {
-    telegram::set_identity_now(enabled).map_err(|e| e.to_string())
-}
-
-/// م٥: «اضبط الأوامر» — `setMyCommands` بنطاق محادثة المالك و`deleteMyCommands`
-/// للنطاق الافتراضي (صفر أوامر عامة)، بنتيجة صريحة.
-#[tauri::command]
-fn telegram_set_commands() -> Result<serde_json::Value, String> {
-    telegram::set_commands_now().map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn telegram_managed_pair_start() -> Result<serde_json::Value, String> {
-    let gen = tg_managed::begin_pair_generation();
-    tauri::async_runtime::spawn_blocking(move || {
-        let started = tg_managed::start_managed_pairing(&tg_managed::broker_url())?;
-        let qr_svg = tg_managed::render_qr_svg(&started.qr_url)?;
-        if !tg_managed::set_active_pair_session_if_current(gen, started.nonce, started.secret) {
-            return Err("أُلغي الربط التلقائي قبل اكتمال البدء".to_string());
-        }
-        Ok(serde_json::json!({
-            "qr_url": started.qr_url,
-            "qr_svg": qr_svg,
-            "expires_in": started.expires_in,
-        }))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-fn telegram_managed_pair_cancel() {
-    tg_managed::clear_active_pair_session();
-}
-
-#[tauri::command]
-async fn telegram_managed_pair_poll(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<serde_json::Value, String> {
-    let mem = state.settings.clone();
-    let (res, changed_settings) = tauri::async_runtime::spawn_blocking(move || -> Result<(serde_json::Value, Option<settings::Settings>), String> {
-        let Some((nonce, secret)) = tg_managed::get_active_pair_session() else {
-            return Ok((serde_json::json!({ "status": "expired" }), None));
-        };
-        let broker = tg_managed::broker_url();
-        match tg_managed::poll_managed_pairing(&broker, &nonce, &secret)? {
-            tg_managed::PollOutcome::AwaitingStart => {
-                Ok((serde_json::json!({ "status": "awaiting_start" }), None))
-            }
-            tg_managed::PollOutcome::Pending => {
-                Ok((serde_json::json!({ "status": "pending" }), None))
-            }
-            tg_managed::PollOutcome::Expired => {
-                tg_managed::clear_active_pair_session();
-                Ok((serde_json::json!({ "status": "expired" }), None))
-            }
-            tg_managed::PollOutcome::Delivered(payload) => {
-                let app_data = paths::data_dir();
-                let mut next = settings::load(&app_data);
-                tg_managed::apply_paired_payload(&mut next, &payload);
-                persist_then_publish(&mem, &next, |s| {
-                    settings::save(&app_data, s).map_err(|e| e.to_string())
-                })?;
-                if let Err(e) = tg_managed::ack_managed_pairing(&broker, &nonce, &secret) {
-                    tracing::warn!(target: "telegram", "تم حفظ الاقتران وتعذّر إرسال ack للوسيط: {e}");
-                }
-                tg_managed::clear_active_pair_session();
-                telegram::apply_settings(&next);
-                let out = serde_json::json!({
-                    "status": "delivered",
-                    "bot_user_id": payload.bot_user_id,
-                    "owner_user_id": payload.owner_user_id,
-                });
-                Ok((out, Some(next)))
-            }
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    if let Some(updated) = changed_settings {
-        use tauri::Emitter;
-        let v = redact_settings_value(serde_json::to_value(&updated).map_err(|e| e.to_string())?);
-        let _ = app.emit("settings-changed", v);
-        let _ = app.emit("telegram-status", telegram::status_json());
-    }
-    Ok(res)
-}
-
-#[tauri::command]
-async fn telegram_managed_rotate(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
-) -> Result<serde_json::Value, String> {
-    let mem = state.settings.clone();
-    let updated = tauri::async_runtime::spawn_blocking(move || {
-        let app_data = paths::data_dir();
-        let broker = tg_managed::broker_url();
-        let next = tg_managed::rotate_managed_bot_and_ack(&app_data, &broker)?;
-        if let Ok(mut g) = mem.lock() {
-            *g = next.clone();
-        }
-        telegram::apply_settings(&next);
-        Ok::<settings::Settings, String>(next)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    use tauri::Emitter;
-    let v = redact_settings_value(serde_json::to_value(&updated).map_err(|e| e.to_string())?);
-    let _ = app.emit("settings-changed", v);
-    let _ = app.emit("telegram-status", telegram::status_json());
-    Ok(serde_json::json!({ "ok": true }))
-}
-
-/// مفتاح حالة CUDA والمزوّد كما تراه الواجهة — دالة **نقية** كي يُختبر العقد بلا
-/// تطبيق Tauri (والاختبار الحيّ عبر IPC في `p2_tests`).
-///
-/// ن-٣: `provider` هو المزوّد الفعّال في **آخر جلسة فصل**، مقروءاً من
-/// `provider.json` (`separator::read_provider`) لا من `ACTIVE_PROVIDER` — ذاك
-/// `OnceLock` فأول جلسة في العملية تفوز، والملف يُكتب في **كل** جلسة، فالملف
-/// أصدق لسؤال «ما الذي عملت عليه آخر جلسة». و`provider_known = false` تعني
-/// «لم تُجرَّ جلسة فصل بعد» (أو ملف تالف) ⇒ **لا «CPU»**: الحقل `null` صريح،
-/// ولا صفر ولا ادّعاء.
-fn cuda_status_payload(nvidia: bool, cuda: bool, provider: Option<String>) -> serde_json::Value {
-    let known = provider.is_some();
-    serde_json::json!({
-        "nvidia": nvidia,
-        "cuda": cuda,
-        "provider": provider,
-        "provider_known": known,
-    })
-}
-
-/// Smart CUDA toggle support: NVIDIA GPU present? runtime DLLs ready?
-/// `cuda: true` means the sixteen runtime files sit in the app's bin folder
-/// (self-downloaded) — the UI offers the one-click install when false.
-/// (ن-٣: ومعه `provider` و`provider_known` — آخر جلسة فصل، أو «لم يُقَس بعد».)
-#[tauri::command]
-fn cuda_status() -> serde_json::Value {
-    cuda_status_payload(
-        cuda_runtime::nvidia_gpu_present(),
-        cuda_runtime::is_available(),
-        separator::read_provider(),
-    )
-}
-
-/// CUDA_RUNTIME_PLAN: download + verify + install the CUDA runtime on first
-/// enable. Progress and completion arrive as `cuda-install` / `cuda-install-done`
-/// events; any failure leaves DirectML untouched (condition 3). The worker's
-/// body is panic-guarded and ALWAYS emits a done event, so the UI can never
-/// hang on the progress bar (audit).
-#[tauri::command]
-async fn install_cuda_runtime(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri::Emitter;
-    let handle = app.clone();
-    std::thread::Builder::new()
-        .name("cuda-install".into())
-        .spawn(move || {
-            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                crate::cuda_runtime::install(&|name, p| {
-                    let _ = handle.emit(
-                        "cuda-install",
-                        serde_json::json!({ "file": name, "pct": p.clamp(0.0, 1.0) }),
-                    );
-                })
-            }));
-            let res = match res {
-                Ok(r) => r,
-                Err(_) => Err("عطل داخلي غير متوقع أثناء التنزيل".to_string()),
-            };
-            let _ = handle.emit(
-                "cuda-install-done",
-                serde_json::json!({ "ok": res.is_ok(), "error": res.err().unwrap_or_default() }),
-            );
-        })
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-fn cancel_process(state: tauri::State<'_, AppState>) {
-    state.cancel_flag.store(true, Ordering::SeqCst);
-    // م١: يوسم أيضاً رمز الإلغاء **لكل مهمّة** في سِجلّ المهامّ. سلوك المستخدم
-    // لم يتغيّر: الإلغاء الفعلي ما زال بالعلم العام أعلاه (لأن `prog` تقرؤه)،
-    // وهذه الرموز يقرؤها بند م٢ حين يقتل شجرة العمليات.
-    let marked = slots::cancel_all();
-    tracing::warn!(target: "app", "تم إرسال أمر الإلغاء... (وُسمت {marked} مهمّة نشطة)");
-}
-
-/// Functional gap: cancel a running BROWSER job from the desktop UI.
-#[tauri::command]
-fn cancel_bridge_job() -> Result<(), String> {
-    bridge::cancel_via_gui()
-}
-
-/// **م٢ — عقد IPC مُجمَّد** (الواجهة تُبنى عليه): المهامّ النشطة الآن.
-///
-/// `JobInfo` أربعة حقول بأسمائها: `id` · `label` · `path` · `started_ms`،
-/// و`path` هو ما تُطابق به الواجهة عنصر الطابور بالمهمّة. ولا يُغيَّر بلا
-/// تصريح (نظيره في `slots.rs`).
-#[tauri::command]
-fn active_jobs() -> Vec<slots::JobInfo> {
-    slots::active_jobs()
-}
-
-/// **م٢**: إلغاء مهمّة واحدة بمعرّفها. `true` = الإلغاء **وقع** (الرمز مضبوط
-/// وشجرة عملياتها قُتلت)، `false` = لا مهمّة بهذا المعرّف (انتهت قبله).
-#[tauri::command]
-fn cancel_job(id: u64) -> bool {
-    slots::cancel_job(id)
-}
-
-/// **م٢**: إلغاء كل المهامّ النشطة — يعيد عدد ما أُلغى فعلاً.
-#[tauri::command]
-fn cancel_all_jobs() -> usize {
-    slots::cancel_all()
-}
-
-/// Functional gap: cancel the file the WATCH folder is processing right now
-/// (the watcher thread itself keeps running).
-#[tauri::command]
-fn cancel_watch_file() {
-    watch_service::cancel_current();
-}
-
-/// الخطة التي يُسلَّم بها ملف إلى مُشغّل النظام الافتراضي — **دالة نقية**:
-/// لا عملية تُنشأ هنا، فيمكن لاختبار الانحدار أن يؤكّد على بناء الأمر بلا أي
-/// إطلاق (واختبار يُطلق `start` يفتح نوافذ، فلا يُكتب).
-///
-/// **العيب الذي تعالجه** (المراجعة الأمنية لـ0.2.7): كان السطر
-/// `Command::new("cmd").args(["/c","start","",&path])`. وRust لا يقتبس الوسيط
-/// إلا إذا حمل مسافة أو علامة تنصيص، و`cmd` يعيد تحليل السطر: فمسار **بلا
-/// مسافة** فيه `&` أو `|` أو `^` يصير **أمراً ثانياً**. والوصول قائم: المسار
-/// مشتقّ من اسم الملف الذي منحه yt-dlp للتنزيل، وهو من **عنوان الفيديو**،
-/// و`sanitize_title` (`yt_dlp.rs:875-883`) لا يستبدل `&` — فعنوان مثل
-/// `a&calc.mp3` يجعل `cmd` يشغّل `calc.mp3`.
-///
-/// الآن لا وسيط تفسيري إطلاقاً: `explorer` / `open` / `xdg-open` يتلقّون
-/// المسار **وسيطاً واحداً** في `CreateProcess` مباشر، و«افتح هذا العنصر
-/// ببرنامجه الافتراضي» هو ما تفعله هذه البرامج بوسيط عادي — السلوك نفسه بلا
-/// لغة أوامر في الوسط.
-pub(crate) fn default_open_plan(target: &Path) -> (&'static str, Vec<std::ffi::OsString>) {
-    #[cfg(target_os = "windows")]
-    let plan = {
-        // `explorer` يقرأ `/e` و`/n` و`/separate` و`/root,<p>` و`/select,<p>`
-        // **خياراً** لا عنصراً. المستدعي يمرّر مساراً مطلقاً (حرف قرص أولاً)
-        // فلا يمكن أن يتحقّق ذلك؛ والحارس يبقى لأن الدالة متاحة داخل الصنف.
-        let arg = if is_explorer_option(target) {
-            let mut safe = std::ffi::OsString::from(".\\");
-            safe.push(target.as_os_str());
-            safe
-        } else {
-            target.as_os_str().to_os_string()
-        };
-        ("explorer", vec![arg])
-    };
-    #[cfg(target_os = "macos")]
-    let plan = ("open", vec![target.as_os_str().to_os_string()]);
-    #[cfg(target_os = "linux")]
-    let plan = ("xdg-open", vec![target.as_os_str().to_os_string()]);
-    plan
-}
-
-/// هل يقرأ `explorer` هذه الوسيطة كخيار من خياراته؟ القائمة منقولة عن
-/// `open-5.4.1/src/windows.rs:59` (حِزمة المُشغّل المستعملة في المنظومة).
-#[cfg(target_os = "windows")]
-fn is_explorer_option(p: &Path) -> bool {
-    let s = p.to_string_lossy().to_ascii_lowercase();
-    matches!(s.as_str(), "/e" | "/n" | "/separate")
-        || s.starts_with("/root,")
-        || s.starts_with("/select,")
-}
-
-/// ينفّذ الخطة: عملية **واحدة**، بلا صدفة، وبـ`CREATE_NO_WINDOW` فلا تومض
-/// نافذة حتى لو صار المُشغّل برنامجاً بطرفية.
-fn launch_default_open(target: &Path) -> Result<(), String> {
-    let (program, args) = default_open_plan(target);
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(&args);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
-    cmd.spawn().map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-#[tauri::command]
-fn open_file(path: String) -> Result<(), String> {
-    let target = PathBuf::from(path);
-    if !target.exists() {
-        return Err("الملف غير موجود".into());
-    }
-    // صيغة مطلقة: `explorer` يقرأ ما يبدأ بـ`/` خياراً، والمسار المطلق لا يمكن
-    // أن يكون خياراً. وبلا `canonicalize` — بادئة `\\?\` تفصيل Win32 لا ينبغي
-    // أن يراه `explorer`.
-    let target = std::path::absolute(&target).unwrap_or(target);
-    launch_default_open(&target)
-}
-
-/// Crash forensics: a marker written at boot and removed on graceful exit.
-/// If it survives to the NEXT boot, the previous session was killed without
-/// a clean shutdown (the user reported random silent crashes — this turns
-/// them into visible evidence).
-fn crash_marker_path() -> Option<PathBuf> {
-    Some(paths::data_dir().join("session.lock"))
-}
-
-fn note_previous_crash() {
-    if let Some(marker) = crash_marker_path() {
-        if marker.is_file() {
-            let prev = std::fs::read_to_string(&marker).unwrap_or_default();
-            tracing::warn!(
-                target: "app",
-                "⚠ الجلسة السابقة انتهت فجأة دون إغلاق رشيق{} — راجع نهاية السجل السابق",
-                if prev.trim().is_empty() { String::new() } else { format!(" (بدأت: {})", prev.trim()) }
-            );
-        }
-        let started = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let _ = std::fs::write(&marker, started.to_string());
-    }
-}
-
-fn clear_crash_marker() {
-    if let Some(marker) = crash_marker_path() {
-        let _ = std::fs::remove_file(marker);
-    }
-}
-
-/// Functional gap: kill-mid-run staging files (`*.download` next to
-/// binaries/tools) were never cleaned and accumulated forever. Live runs
-/// always write-then-rename within one process lifetime, so anything with
-/// this suffix found at boot is by definition an orphan.
-fn cleanup_crash_leftovers() {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            roots.push(parent.join("bin"));
-            roots.push(parent.join("models"));
-        }
-    }
-    if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        roots.push(
-            PathBuf::from(local)
-                .join("com.harammute.haramlite")
-                .join("tools"),
-        );
-    }
-    // NOTE: per-file work dirs (`_haramlite_work/`) live next to user media
-    // in unknown folders, so they cannot be swept globally — instead their
-    // scratch FILES now carry the `_haramlite_` infix (media.rs) so the watch
-    // folder at least never mistakes them for new inputs.
-    let mut stack = roots;
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-                continue;
-            }
-            if p.extension().and_then(|x| x.to_str()) == Some("download") {
-                let _ = std::fs::remove_file(&p);
-            }
-        }
-    }
-}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// **ماذا يفعل طلب الإغلاق؟** — دالّة قرار **واحدة** يقرؤها المعالج ويقيسها
@@ -1960,7 +598,7 @@ pub fn run() {
     // مالك 2026-11-24/١٣: مدخل الإزالة الميت (مزيله مفقود) يجعل كل تثبيتٍ
     // قادم يفشل بـ"Unable to uninstall!" — الإقلاع يصافيه قبل أن يحتاجه
     // المثبّت (منتجنا وحده في HKCU).
-    clean_dead_uninstall_entry();
+    commands::settings::clean_dead_uninstall_entry();
     let show_rx = take_single_instance();
     set_explicit_aumid();
     let shared_settings = Arc::new(Mutex::new(settings::Settings::default()));
@@ -1970,7 +608,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
-            cancel_flag: Arc::new(AtomicBool::new(false)),
             settings: shared_settings.clone(),
             downloaded: Arc::new(Mutex::new(HashSet::new())),
             player_sessions: Arc::new(Mutex::new(player::PlayerStore::default())),
@@ -2028,7 +665,13 @@ pub fn run() {
             // writes (the log folder included).
             let app_data = paths::data_dir();
             let _ = std::fs::create_dir_all(&app_data);
-            let moved = paths::migrate_legacy(&paths::legacy_dir(), &app_data);
+            let data_dir_overridden =
+                paths::is_data_dir_override_active(std::env::var("HARAMLITE_DATA_DIR").ok().as_deref());
+            let moved = if data_dir_overridden {
+                paths::Migration::Nothing
+            } else {
+                paths::migrate_legacy(&paths::legacy_dir(), &app_data)
+            };
             let log_dir = app_data.join("logs");
             let shown = logging::init(log_dir);
             tracing::info!(target: "app", "HaramLite v{} starting — logs in {}", env!("CARGO_PKG_VERSION"), shown.display());
@@ -2053,14 +696,16 @@ pub fn run() {
             // Sprint D1/D2: load persisted settings and (re)start the watch
             // folder service so it survives app restarts.
             let mut loaded = settings::load(&app_data);
-            if !settings::path(&app_data).exists() {
+            if !data_dir_overridden && !settings::path(&app_data).exists() {
                 // A failed migration must never cost the user their settings.
                 loaded = settings::load(&paths::legacy_dir());
             }
             // Upgrade path: a file written before sealing existed holds its
             // secrets in the clear — seal it now, on this boot, rather than
             // waiting for a settings change that may never come.
-            if settings::needs_sealing(&app_data) || settings::needs_sealing(&paths::legacy_dir()) {
+            if settings::needs_sealing(&app_data)
+                || (!data_dir_overridden && settings::needs_sealing(&paths::legacy_dir()))
+            {
                 match settings::save(&app_data, &loaded) {
                     Ok(()) => tracing::info!(target: "app", "شُفّرت أسرار الإعدادات (توكن تيليجرام) عند الإقلاع"),
                     Err(e) => tracing::warn!(target: "app", "تعذر تشفير أسرار الإعدادات: {e}"),
@@ -2087,28 +732,7 @@ pub fn run() {
                     target: "app",
                     "CUDA مطلوبة والمكتبات ناقصة في bin — التنزيل الذاتي يبدأ عند الإقلاع"
                 );
-                let install_handle = app.handle().clone();
-                let _ = std::thread::Builder::new()
-                    .name("cuda-install-startup".into())
-                    .spawn(move || {
-                        use tauri::Emitter;
-                        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            crate::cuda_runtime::install(&|name, p| {
-                                let _ = install_handle.emit(
-                                    "cuda-install",
-                                    serde_json::json!({ "file": name, "pct": p.clamp(0.0, 1.0) }),
-                                );
-                            })
-                        }));
-                        let res = match res {
-                            Ok(r) => r,
-                            Err(_) => Err("عطل داخلي غير متوقع أثناء التنزيل".to_string()),
-                        };
-                        let _ = install_handle.emit(
-                            "cuda-install-done",
-                            serde_json::json!({ "ok": res.is_ok(), "error": res.err().unwrap_or_default() }),
-                        );
-                    });
+                let _ = commands::media::spawn_cuda_install_once(app.handle().clone(), "cuda-install-startup");
             }
             // م١: سقف فتحات الفصل قبل أن تبدأ أي مهمّة (خدمة المراقبة أو غيرها)،
             // وإلا عملت المهامّ الأولى بسقف الذاكرة الافتراضي لا بسقف المستخدم.
@@ -2252,59 +876,56 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            ping,
-            get_recent_logs,
-            push_log,
-            open_folder,
-            open_file,
-            cancel_process,
-            active_jobs,
-            cancel_job,
-            cancel_all_jobs,
-            cancel_bridge_job,
-            cancel_watch_file,
-            probe_media,
-            path_exists,
-            path_is_dir,
-            extract_audio,
-            remux_to_mp4,
-            separate_file,
-            download_media_cmd,
-            playlist_count_cmd,
-            download_playlist_item_cmd,
-            update_ytdlp,
-            ytdlp_local_version,
-            is_portable,
-            check_update,
-            prepare_for_update,
-            relaunch_app,
-            notify_done,
-            health_check_cmd,
-            repair_component,
-            get_settings,
-            set_settings,
-            register_native_host,
-            unregister_native_host,
-            bridge_status,
-            autostart_status,
-            set_autostart,
-            telegram_status,
-            telegram_pairing_code,
-            telegram_stats,
-            telegram_set_bot_identity,
-            telegram_set_commands,
-            telegram_managed_pair_start,
-            telegram_managed_pair_poll,
-            telegram_managed_pair_cancel,
-            telegram_managed_rotate,
-            player_open,
-            player_status,
-            player_advance,
-            player_seek,
-            player_close,
-            player_prepare,
-            cuda_status,
-            install_cuda_runtime
+            commands::updater::ping,
+            commands::updater::get_recent_logs,
+            commands::updater::push_log,
+            commands::media::open_folder,
+            commands::media::open_file,
+            commands::media::active_jobs,
+            commands::media::cancel_job,
+            commands::media::cancel_all_jobs,
+            commands::media::cancel_bridge_job,
+            commands::media::cancel_watch_file,
+            commands::media::probe_media,
+            commands::media::path_exists,
+            commands::media::path_is_dir,
+            commands::media::separate_file,
+            commands::media::download_media_cmd,
+            commands::media::playlist_count_cmd,
+            commands::media::download_playlist_item_cmd,
+            commands::media::update_ytdlp,
+            commands::media::ytdlp_local_version,
+            commands::updater::is_portable,
+            commands::updater::check_update,
+            commands::updater::prepare_for_update,
+            commands::updater::relaunch_app,
+            commands::updater::notify_done,
+            commands::updater::health_check_cmd,
+            commands::updater::repair_component,
+            commands::settings::get_settings,
+            commands::settings::set_settings,
+            commands::bridge::register_native_host,
+            commands::bridge::unregister_native_host,
+            commands::bridge::bridge_status,
+            commands::settings::autostart_status,
+            commands::settings::set_autostart,
+            commands::telegram::telegram_status,
+            commands::telegram::telegram_pairing_code,
+            commands::telegram::telegram_stats,
+            commands::telegram::telegram_set_bot_identity,
+            commands::telegram::telegram_set_commands,
+            commands::telegram::telegram_managed_pair_start,
+            commands::telegram::telegram_managed_pair_poll,
+            commands::telegram::telegram_managed_pair_cancel,
+            commands::telegram::telegram_managed_rotate,
+            commands::player::player_open,
+            commands::player::player_status,
+            commands::player::player_advance,
+            commands::player::player_seek,
+            commands::player::player_close,
+            commands::player::player_prepare,
+            commands::media::cuda_status,
+            commands::media::install_cuda_runtime
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -2479,18 +1100,17 @@ mod p2_tests {
     /// `%TEMP%\hl_player_<pid>` on every failure.
     #[test]
     fn the_player_scratch_dir_survives_no_failure() {
-        let work = std::env::temp_dir().join(format!("hl_player_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&work);
-        // Whatever a failed decode had already written inside it.
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(work.join("_haramlite_normalized_x.wav"), b"partial").unwrap();
-
-        let missing = work.join("does_not_exist.mp4");
-        let failed = read_normalized_mix(&missing);
+        let missing =
+            std::env::temp_dir().join(format!("hl_player_missing_{}.mp4", std::process::id()));
+        let failed = read_normalized_mix(&missing, 42);
         assert!(failed.is_err(), "an undecodable input must fail the decode");
+        let seq = PLAYER_SCRATCH_SEQ.load(Ordering::Relaxed).saturating_sub(1);
+        let work =
+            std::env::temp_dir().join(format!("hl_player_{}_42_{}", std::process::id(), seq));
         assert!(
             !work.exists(),
-            "the scratch dir must be removed on the early return"
+            "the scratch dir must be removed on the early return: {}",
+            work.display()
         );
     }
 
@@ -2972,29 +1592,78 @@ mod open_file_tests {
             vec!["main"],
             "نافذة واحدة في القدرة — لا مسار ثانٍ: {windows:?}"
         );
-        let perms: Vec<&str> = v["permissions"]
-            .as_array()
-            .expect("مصفوفة صلاحيات")
-            .iter()
-            .filter_map(|p| p.as_str())
-            .collect();
+        let perms_arr = v["permissions"].as_array().expect("مصفوفة صلاحيات");
+        let str_perms: Vec<&str> = perms_arr.iter().filter_map(|p| p.as_str()).collect();
         assert_eq!(
-            perms,
+            str_perms,
             vec![
                 "core:default",
-                "opener:default",
-                "opener:allow-open-path",
-                "opener:allow-open-url",
                 "dialog:default",
                 "notification:default",
                 "updater:default"
             ],
-            "توسيع صلاحيات بلا سبب مقيس: {perms:?}"
+            "الصلاحيات النصية يجب أن تبقى محدودة بلا opener:default أو allow-open-path: {str_perms:?}"
         );
         assert!(
-            !perms.iter().any(|p| p.contains("webview:allow-create")),
-            "لا صلاحية إنشاء نوافذ: {perms:?}"
+            !str_perms.iter().any(|p| p.contains("opener:default")
+                || p.contains("opener:allow-open-path")
+                || p.contains("webview:allow-create")),
+            "لا صلاحيات واسعة أو إنشاء نوافذ: {str_perms:?}"
         );
+        let opener_entries: Vec<&serde_json::Value> =
+            perms_arr.iter().filter(|p| p.is_object()).collect();
+        assert_eq!(opener_entries.len(), 1, "صلاحية opener مقيدة واحدة فقط");
+        let entry = opener_entries[0];
+        assert_eq!(entry["identifier"], "opener:allow-open-url");
+        let urls: Vec<&str> = entry["allow"]
+            .as_array()
+            .expect("allow array")
+            .iter()
+            .filter_map(|x| x["url"].as_str())
+            .collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://github.com/SMSMy/HaramLite",
+                "https://github.com/SMSMy/HaramLite/**",
+                "https://github.com/Anjok07/ultimatevocalremovergui",
+                "https://haram-mute.com",
+                "https://haramlite.com",
+                "https://haramlite.com/**",
+                "https://t.me/**",
+                "https://telegram.me/**"
+            ],
+            "نطاق opener:allow-open-url يجب أن يقتصر على HTTPS المسموح: {urls:?}"
+        );
+    }
+
+    #[test]
+    fn open_validators_reject_unc_options_and_non_media_extensions() {
+        assert!(validate_open_folder_target(r"\\server\share").is_err());
+        assert!(validate_open_folder_target("//server/share").is_err());
+        assert!(validate_open_folder_target("-e").is_err());
+        assert!(validate_open_folder_target("/etc").is_err());
+        assert!(validate_open_file_target("").is_err());
+        assert!(validate_open_file_target(r"\\server\share\a.mp3").is_err());
+        assert!(validate_open_file_target("-a.mp3").is_err());
+        assert!(validate_open_file_target("/etc/passwd").is_err());
+
+        let dir = std::env::temp_dir().join(format!("hl_open_validators_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("evil.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        assert!(
+            validate_open_file_target(&exe.to_string_lossy()).is_err(),
+            ".exe must be rejected"
+        );
+        let mp3 = dir.join("song.mp3");
+        std::fs::write(&mp3, b"ID3").unwrap();
+        let ok = validate_open_file_target(&mp3.to_string_lossy()).expect("mp3 allowed");
+        assert!(!ok.to_string_lossy().starts_with(r"\\?\"));
+        let folder = validate_open_folder_target(&dir.to_string_lossy()).expect("dir allowed");
+        assert!(!folder.to_string_lossy().starts_with(r"\\?\"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3009,6 +1678,9 @@ mod open_file_tests {
 
         let ipc_val = redact_settings_value(serde_json::to_value(&current).unwrap());
         assert!(ipc_val["telegram_rotate_token"].is_null());
+        assert_eq!(ipc_val["telegram_token"], serde_json::json!(""));
+        assert_eq!(ipc_val["has_telegram_token"], serde_json::json!(true));
+        assert_eq!(ipc_val["has_telegram_api_hash"], serde_json::json!(false));
 
         // Unrelated setting save preserves managed credentials
         let mut kept = current.clone();

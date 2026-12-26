@@ -31,16 +31,17 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 10
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           # م٣/ز10: كان 20 — والوحدات الاختبارية تموت قبل أول اختبار عليه
           # (jsdom@30 يصرّح engines ^22.22.2 || ^24.15.0 || >=26.0.0 وundici@8
@@ -50,10 +51,12 @@ jobs:
           cache: pnpm
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
 
@@ -70,8 +73,21 @@ jobs:
       - name: Verify bundle resources before the build (digests, no download)
         run: pnpm exec node ./scripts/fetch_redist.js --verify
 
-      - name: Build & publish Tauri release
-        uses: tauri-apps/tauri-action@v0
+      - name: Pre-build gates (version · TypeScript · Vitest · Rust baseline)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm versions:check
+          if ($LASTEXITCODE -ne 0) { throw "versions:check failed ($LASTEXITCODE)" }
+          pnpm exec tsc --noEmit
+          if ($LASTEXITCODE -ne 0) { throw "tsc --noEmit failed ($LASTEXITCODE)" }
+          pnpm test:web
+          if ($LASTEXITCODE -ne 0) { throw "test:web failed ($LASTEXITCODE)" }
+          pnpm rust:gates
+          if ($LASTEXITCODE -ne 0) { throw "rust:gates failed ($LASTEXITCODE)" }
+
+      - name: Build & publish Tauri release (draft-first)
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -80,7 +96,7 @@ jobs:
           tagName: v__VERSION__
           releaseName: 'HaramLite v__VERSION__'
           releaseBody: 'التثبيت عبر NSIS. النسخة المحمولة لا تدعم التحديث الذاتي — استخدم صفحة الإصدارات.'
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           updaterJsonPreferNsis: true
 
@@ -178,34 +194,58 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # 2026-09-15 (ب.١ · ب.٤.أ): the bundled ffmpeg/ffprobe are now the
-          # LGPL build, and they are published under license-stating asset names
-          # (ffmpeg-lgpl.exe / ffprobe-lgpl.exe) — NEVER under the old
-          # `ffmpeg.exe`/`ffprobe.exe` names, which a published 0.2.4 client
-          # still verifies against its embedded GPL hash. A --clobber upload on
-          # those old names would silently break self-repair for every installed
-          # 0.2.4 (it would download fine and then fail the hash check).
-          # Keep these names in sync with src-tauri/src/repair.rs COMPONENTS
-          # (`asset` = remote name, `local` = installed name).
+          $ErrorActionPreference = 'Stop'
+          $repo = $env:GITHUB_REPOSITORY
           $stage = Join-Path $env:RUNNER_TEMP 'repair-assets'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item 'bin/ffmpeg.exe'  (Join-Path $stage 'ffmpeg-lgpl.exe')  -Force
           Copy-Item 'bin/ffprobe.exe' (Join-Path $stage 'ffprobe-lgpl.exe') -Force
-          # yt-dlp_win.zip (onedir) يُرفع مباشرةً إلى assets-v1 مع إبقاء yt-dlp.exe القديم لعملاء 0.3.1.
+          # yt-dlp_win.zip (onedir) يُرفع إلى assets-v1 مع التحقق من بصمته المثبَّتة.
+          $zipPath = Join-Path $stage 'yt-dlp_win.zip'
+          if (-not (Test-Path (Join-Path 'bin' 'yt-dlp_win.zip'))) {
+            gh release download assets-v1 -R $repo -p 'yt-dlp_win.zip' -D $stage --clobber
+            if ($LASTEXITCODE -ne 0) { throw "تعذّر جلب yt-dlp_win.zip من assets-v1 ($LASTEXITCODE)" }
+          } else {
+            Copy-Item 'bin/yt-dlp_win.zip' $zipPath -Force
+          }
+          $manifest = Get-Content 'qa/yt-dlp-manifest.json' -Raw | ConvertFrom-Json
+          $expectedZip = [string]$manifest.archive_sha256
+          $repairSrc = Get-Content 'src-tauri/src/repair.rs' -Raw
+          if ($repairSrc -notmatch [regex]::Escape($expectedZip)) {
+            throw "بصمة yt-dlp_win.zip في qa/yt-dlp-manifest.json ($expectedZip) لا تطابق src-tauri/src/repair.rs"
+          }
+          $actualZip = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          if ($actualZip -ne $expectedZip.ToLower()) {
+            throw "بصمة yt-dlp_win.zip قبل الرفع إلى assets-v1 مخالفة: $actualZip != $expectedZip"
+          }
           $files = @(
             (Join-Path $stage 'ffmpeg-lgpl.exe'),
             (Join-Path $stage 'ffprobe-lgpl.exe'),
+            $zipPath,
             'models/UVR-MDX-NET-Voc_FT.onnx'
           )
-          if (-not (gh release view assets-v1 --json tagName -q .tagName 2>$null)) {
-            gh release create assets-v1 $files --title "Repair assets (stable)" --notes "مصادر معالج الإصلاح الذاتي — لا تحذف هذا الإصدار."
+          gh release view assets-v1 -R $repo --json tagName -q .tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload assets-v1 -R $repo $files --clobber
+            if ($LASTEXITCODE -ne 0) { throw "فشل رفع أصول assets-v1 ($LASTEXITCODE)" }
+          } elseif ($LASTEXITCODE -eq 1) {
+            gh release create assets-v1 -R $repo $files --title "Repair assets (stable)" --notes "مصادر معالج الإصلاح الذاتي — لا تحذف هذا الإصدار."
+            if ($LASTEXITCODE -ne 0) { throw "فشل إنشاء assets-v1 ($LASTEXITCODE)" }
           } else {
-            # Audit 2026-09-15 (٧.أ): «create-or-skip» كان يعني أن إعادة تشغيل
-            # السير لا ترفع شيئاً أبداً — أي أصل ناقص أو تالف يبقى ناقصاً/تالفاً
-            # إلى الأبد. الرفع الآن بـ --clobber: يستبدل الموجود ويضيف الناقص،
-            # والسير يبقى قابلاً لإعادة التشغيل (المعرّف نفسه، لا إصدار جديد).
-            gh release upload assets-v1 $files --clobber
+            throw "gh release view assets-v1 فشل برمز $LASTEXITCODE — رفض إنشاء قناة مشكوكة"
           }
+
+      - name: Publish draft release (after all guards and assets)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = (Get-Content 'src-tauri/tauri.conf.json' -Raw | ConvertFrom-Json).version
+          $tag = "v$ver"
+          gh release edit $tag -R $env:GITHUB_REPOSITORY --draft=false
+          if ($LASTEXITCODE -ne 0) { throw "gh release edit --draft=false فشل ($LASTEXITCODE) — النشرة بقيت مسودّة" }
+          Write-Host "✓ نُشرت النشرة $tag بعد اجتياز البوابات ورفع الأصول"
       # NOTE: CUDA runtime assets are published by the standalone workflow
       # `.github/workflows/cuda-assets.yml` (workflow_dispatch, GITHUB_TOKEN
       # only) — independent of this release's signing secrets.

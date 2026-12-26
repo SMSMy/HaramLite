@@ -29,7 +29,9 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.tv.R;
+import com.newtube.audioengine.MssAudioPreferences;
 import com.newtube.audioengine.MssContextInitializationService;
+import com.newtube.audioengine.MssModelEngine;
 import com.newtube.mobile.ui.common.MobileSnackbar;
 
 import java.util.List;
@@ -163,18 +165,46 @@ public final class SettingsPageFragment extends Fragment implements SettingsAdap
         super.onResume();
         // A sheet or another page may have changed a value; same rows, so they rebind in place.
         rebuild();
+        if (SettingsPages.ROOT.equals(mPageId) || SettingsPages.MUSIC_REMOVAL.equals(mPageId)) {
+            PlayerPages.refreshEngineStatusAsync(requireContext(), () -> {
+                if (isAdded() && getView() != null) {
+                    rebuild();
+                }
+            });
+        }
     }
 
     @Override
     public void onStart() {
         super.onStart();
-        if (!SettingsPages.MUSIC_REMOVAL.equals(mPageId)) {
+        if (!SettingsPages.MUSIC_REMOVAL.equals(mPageId) && !SettingsPages.ROOT.equals(mPageId)) {
             return;
         }
         mMssStatusReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                rebuild();
+                String action = intent.getAction();
+                if (MssContextInitializationService.ACTION_PROGRESS.equals(action)) {
+                    int progress = intent.getIntExtra(
+                            MssContextInitializationService.EXTRA_PROGRESS, 0);
+                    String phase = intent.getStringExtra(
+                            MssContextInitializationService.EXTRA_PHASE);
+                    PlayerPages.updateCachedEngineStatus(
+                            MssModelEngine.EngineStatus.initializing(progress, phase));
+                    rebuild();
+                    return;
+                }
+                if (MssContextInitializationService.ACTION_FINISHED.equals(action)) {
+                    if (intent.getBooleanExtra(
+                            MssContextInitializationService.EXTRA_SUCCESS, false)) {
+                        MssAudioPreferences.setAutoStartEnabled(context, true);
+                    }
+                    PlayerPages.refreshEngineStatusAsync(context, () -> {
+                        if (isAdded() && getView() != null) {
+                            rebuild();
+                        }
+                    });
+                }
             }
         };
         IntentFilter filter = new IntentFilter(MssContextInitializationService.ACTION_PROGRESS);

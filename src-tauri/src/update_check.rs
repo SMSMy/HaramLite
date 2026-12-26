@@ -1,11 +1,10 @@
-//! هـ) نظام التحديث (الخيار ١) — فحص الإصدار من واجهة GitHub العامة.
+//! هـ) فحص تحديث الإصدار من واجهة GitHub العامة ومصدر `latest.json` الموقّع.
 //!
-//! لماذا نداء `releases/latest` ولا مُحدِّث Tauri الموقّع؟ لأن `tauri.conf.json`
-//! يحمل `createUpdaterArtifacts:false` فلا يُنشر `latest.json` أبداً، فنداء
-//! `tauri-plugin-updater` يفشل دائماً — وهو العطل نفسه الذي أُزيل لأجله زرّ
-//! «التحقق من التحديثات» في 0.2.4. هنا: نداء واحد بلا توقيع وبلا ملف وسيط، ثم
-//! مقارنة **دلالية** مع إصدار حزمة التطبيق نفسه (`app.package_info().version`)
-//! لا مع سلسلة مكتوبة بيد — فتغيير الإصدار في `tauri.conf.json` وحده يكفي.
+//! التحديث الذاتي في التطبيق نشط (`plugins.updater.active: true` و`createUpdaterArtifacts: true`
+//! مع توقيع minisign عبر `updater.key.pub`) ويعتمد `tauri_plugin_updater` و`downloadAndInstall`
+//! للنسخ المثبّتة. هنا فحص خفيف بلا توقيع يقرأ `latest.json` أولاً ثم `releases/latest`
+//! احتياطاً، ثم يقارن **دلالياً** مع إصدار حزمة التطبيق (`app.package_info().version`)
+//! ويعرض رابط تنزيل النسخ المحمولة أو الفشل الرشيق.
 //!
 //! هـ.٤ — حدّ المعدّل (60 طلباً/الساعة لكل IP بلا مصادقة): الفحص عند الطلب
 //! (الزرّ) دائماً نداء حقيقي، والفحص الصامت عند الإقلاع خلف **كاش ٢٤ ساعة**
@@ -73,6 +72,9 @@ pub fn parse_semver(raw: &str) -> Option<Semver> {
     let major = parts.next()?.trim().parse::<u64>().ok()?;
     let minor = parts.next()?.trim().parse::<u64>().ok()?;
     let patch = parts.next()?.trim().parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     Some(Semver {
         major,
         minor,
@@ -168,13 +170,15 @@ pub fn status_from_payload(current: &str, body: &str) -> Result<UpdateStatus, St
         .or_else(|| tag.strip_prefix('V'))
         .unwrap_or(tag)
         .to_string();
-    let download_url = v
+    let raw_dl = v
         .get("html_url")
         .and_then(|u| u.as_str())
         .map(str::trim)
         .filter(|u| !u.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("{TAG_PAGE_BASE}/{tag}"));
+    let download_url =
+        validate_release_download_url(&raw_dl).unwrap_or_else(|| RELEASES_PAGE.to_string());
 
     Ok(UpdateStatus::from_latest(
         current,
@@ -222,6 +226,31 @@ fn parse_status_body(current: &str, body: &str) -> Result<UpdateStatus, String> 
     status_from_payload(current, body)
 }
 
+/// Validate a release download URL: must be `https://github.com/SMSMy/HaramLite/...`
+/// without userinfo, backslashes, or control characters (`F-P1-09`).
+pub fn validate_release_download_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(dom)) if dom.eq_ignore_ascii_case("github.com") => {}
+        _ => return None,
+    }
+    let path_lower = parsed.path().to_ascii_lowercase();
+    if !path_lower.starts_with("/smsmy/haramlite/") {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
 // ─────────────────────────────────────────────────────────────────────
 // النداء الوحيد
 // ─────────────────────────────────────────────────────────────────────
@@ -243,16 +272,19 @@ fn http_status_message(code: u16) -> String {
 /// `ureq` بمهلة و`User-Agent`). كل خطأ يعود **رسالة عربية** لا panic.
 fn fetch_body(url: &str, timeout: Duration) -> Result<String, String> {
     let resp = ureq::get(url)
-        .timeout(timeout)
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(timeout))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| match e {
-            ureq::Error::Status(code, _) => http_status_message(code),
-            ureq::Error::Transport(t) => {
+            ureq::Error::StatusCode(code) => http_status_message(code),
+            t => {
                 format!("تعذر الاتصال بـGitHub — تحقق من اتصالك بالإنترنت ثم أعد المحاولة ({t})")
             }
         })?;
-    resp.into_string()
+    resp.into_body()
+        .read_to_string()
         .map_err(|e| format!("تعذر قراءة ردّ GitHub: {e}"))
 }
 
@@ -325,7 +357,9 @@ fn check_with(
                     "فحص التحديث من الكاش (عمره {} ثانية) — بلا نداء لـGitHub",
                     now.saturating_sub(c.checked_at)
                 );
-                return UpdateStatus::from_latest(current, Some(c.latest), &c.download_url, true);
+                let cached_url = validate_release_download_url(&c.download_url)
+                    .unwrap_or_else(|| RELEASES_PAGE.to_string());
+                return UpdateStatus::from_latest(current, Some(c.latest), &cached_url, true);
             }
         }
     }
@@ -508,6 +542,37 @@ mod tests {
             "an empty tag must not claim an update"
         );
         assert!(parse_semver("v0.2.4").is_some() && parse_semver("0.2.4+build.7").is_some());
+        assert!(
+            parse_semver("1.2.3.4").is_none(),
+            "four-part version must be rejected"
+        );
+    }
+
+    #[test]
+    fn release_download_url_rejects_foreign_hosts_and_userinfo() {
+        assert_eq!(
+            validate_release_download_url("https://github.com/SMSMy/HaramLite/releases/tag/v0.3.3")
+                .as_deref(),
+            Some("https://github.com/SMSMy/HaramLite/releases/tag/v0.3.3")
+        );
+        assert!(
+            validate_release_download_url("https://evil.com/SMSMy/HaramLite/releases").is_none()
+        );
+        assert!(
+            validate_release_download_url("http://github.com/SMSMy/HaramLite/releases").is_none()
+        );
+        assert!(
+            validate_release_download_url("https://user@github.com/SMSMy/HaramLite/releases")
+                .is_none()
+        );
+        assert!(
+            validate_release_download_url("https://github.com/SMSMy/HaramLite\\@evil.com")
+                .is_none()
+        );
+        // Tampered html_url in payload must fall back to RELEASES_PAGE.
+        let bad = r#"{"tag_name":"v0.3.3","html_url":"https://evil.example/phish"}"#;
+        let st = status_from_payload("0.3.2", bad).unwrap();
+        assert_eq!(st.download_url, RELEASES_PAGE);
     }
 
     /// هـ.٣ (١): إصدار أقدم صناعياً يكتشف الأحدث من حمولة حقيقية، مع رابط

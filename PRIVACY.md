@@ -1,6 +1,6 @@
 # Privacy Policy — HaramLite Bridge (browser extension)
 
-**Last updated: 2026-12-03**
+**Last updated: 2026-12-26**
 
 HaramLite Bridge is a companion extension for the **HaramLite** desktop application, which the user installs and
 runs on their own computer. The extension exists for one purpose: to hand a video link the user explicitly chose
@@ -32,7 +32,7 @@ the user's own folders on the user's own machine. No part of that data reaches t
 - **`storage`** — to keep the two local preferences above.
 - **`contextMenus`** — to add the right-click entries ("Send link", "Send page", "Send video", "Song mode", "Clip mode").
 - **`activeTab`** — to read the current tab's URL only at the moment the user clicks the extension.
-- **Content script match pattern `*://*.youtube.com/*`** — the content script runs **only** on YouTube and YouTube Music, to place
+- **Content script match pattern `https://*.youtube.com/*`** — the content script runs **only** over HTTPS on YouTube and YouTube Music, to place
   the processing controls in the player bar and to play back audio that the user's own machine produced locally.
   It is inactive on every other site. This pattern is declared under `content_scripts`, not under `host_permissions`:
   **the manifest declares no `host_permissions` at all**, so the extension holds no standing host access beyond that
@@ -47,8 +47,8 @@ travel through **Telegram's servers** like any chat — Telegram is a third part
 and the bot's replies and results come back through the same channel. If you choose the optional
 one-click QR setup (`tg.haramlite.com`), Cloudflare Workers/D1 acts as a short-lived broker to
 provision and rotate the managed bot token (whereas entering a `@BotFather` token manually uses
-no broker at all). The processing itself still happens on your machine. The application policy
-carries the full disclosure (what is stored, the DPAPI-sealed tokens, logs, and broker trust
+no broker at all). The processing itself still happens on your machine. The desktop app also performs 24-hour startup checks against GitHub (`latest.json` signed with `minisign` for app updates, and `yt-dlp` releases, which can be turned off in Settings → Tools & Help). The application policy
+carries the full disclosure (what is stored, the DPAPI-sealed bot token, `telegram_rotate_token`, and `api_hash`, logs, and broker trust
 boundaries); this pointer exists so the extension policy is never read as "nothing ever leaves the
 device, no exceptions" without it.
 
