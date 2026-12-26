@@ -64,6 +64,11 @@ ignore = [
     { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained: merged into zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained: merged into zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained: derives provided by zbus 6.0.0 (no standalone release); reached only via the Linux-gated D-Bus paths of notify-rust/tauri-plugin-opener - measured not compiled for the Windows target." },
+    # 0.4.0 (2026-12-27): `tao 0.35.3` X11 null-display unsoundness — مسار
+    # Linux/BSD فقط (`XOpenDisplay` لا يُجمَّع على `x86_64-pc-windows-msvc`).
+    # والترقية إلى `tao >= 0.37.2` تفرض رفع سلسلة Tauri إلى 2.13.1 مع 281 حزمة
+    # تسحب `cargo-platform 0.3.5` (تتطلب Rust 1.97 > الأداة المثبّتة 1.95.0).
+    { id = "RUSTSEC-2026-0717", reason = "tao X11 XOpenDisplay null-deref unsoundness: Linux/BSD-only code path not compiled on Windows; fixed version >=0.37.2 requires Tauri 2.13 + cargo-platform 0.3.5 (Rust 1.97 > pinned 1.95.0)." },
 ]
 
 [licenses]
