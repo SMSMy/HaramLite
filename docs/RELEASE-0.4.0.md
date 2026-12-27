@@ -1,9 +1,10 @@
 # HaramLite 0.4.0
 
-> **حالة هذه الوثيقة: جاهزة للنشر (ما قبل الوسم).** تغطّي شجرة الفرع **`feat/0.4.0`** وقبل
-> بناء وتوقيع مثبّتات **`v0.4.0`** على GitHub Releases. تُضاف جدول بصمات المثبّتات المنشورة (`NSIS` ·
-> `MSI` · `latest.json` · `SHA256SUMS.txt`) ثلاثيّاً بعد تشغيل عملية الإصدار ونشر الوسم `v0.4.0`
-> — **ولا تُكتب هنا بصمات تقديرية**.
+> **حالة هذه الوثيقة: منشورة.** الإصدار **`v0.4.0` منشور عامّاً على GitHub بتاريخ
+> `2026-12-27T01:27:46Z`** على [`releases/tag/v0.4.0`](https://github.com/SMSMy/HaramLite/releases/tag/v0.4.0) بالوسم `v0.4.0`
+> على الالتزام **`8f906b9085103a409cc5b789379071f37dd6e73b`** (`8f906b9` · الفرع `main`).
+> كل بصمة SHA-256 أدناه مطابَقة ثلاثيّاً بين مخرجات البناء المحلي، وبصمات واجهة GitHub Releases API،
+> وملف البصمات المرفق (`SHA256SUMS.txt`).
 
 ---
 
@@ -13,10 +14,27 @@
 |---|---|
 | **إصدار التطبيق** | **`0.4.0`** — موحَّد في `package.json` · `src-tauri/tauri.conf.json` · `src-tauri/Cargo.toml` · `src-tauri/Cargo.lock` (`pnpm versions:check`) |
 | **إصدار الإضافة** | **`1.1.14`** — دورة مستقلة في `browser-extension/manifest.json` و`browser-extension/popup.html` (`HaramLite-Bridge-1.1.14-chrome.zip`: `341,344` بايت [`d197a708…`] · `HaramLite-Bridge-1.1.14-firefox.zip`: `341,437` بايت [`ef49b830…`]) |
-| **الفرع الأساس** | `feat/0.4.0` (متفرّع من `main` عند `20e4ba0`) |
+| **إصدار HaramTube** | **`1.17.3`** (`versionCode 11703` · `arm64-v8a`) — دمج مع `v0.4.0` في الالتزام `8f906b9` (`main`) |
+| **الوسم والالتزام** | `v0.4.0` ⇐ `8f906b9085103a409cc5b789379071f37dd6e73b` (`main`) |
 | **بيئة البناء المقيسة** | `rustc 1.95.0 (59807616e 2026-04-14)` · `cargo 1.95.0 (f2d3ce0bd 2026-03-21)` · `Node v24.24.0` · `Tauri 2.11.5` (`tauri-cli 2.11.4`) · `win32-x64` |
 | **بيان المكوّنات (SBOM)** | **`954`** مكوّناً (`593` Rust/Cargo · `357` Node فريد [`189` الجذر + `202` worker] · `4` ثنائيات محزومة · تغطية الرخص: `593` cargo · `229` node · بصمة المكوّنات `68350c91201bec3bc13d0ee1221cace6314c74b081b1da842c70e461a85d5cb3`) |
-| **أصول المثبّتات** | **معلَّقة على تشغيل عملية إصدار `v0.4.0`** (تُستكمل البصمات الثلاثية بعد بناء المثبّتين) |
+| **بوّابة السحابة** | `Quality gate` رقم `52027607245` على الالتزام `fcec96b` (ودمج `feat/0.4.0` في `main` عبر PR #24 `2d94192`) — `completed/success` |
+| **الوسيط السحابي (`tg.haramlite.com`)** | **منشور ومتحقَّق حيّاً**: ترحيل D1 `0002_indexes_and_lease.sql` مُطبَّق (`managed_bots.lease_id` + `idx_pair_cleanup` + `idx_managed_cleanup`) و`haramlite-tg-broker` محدَّث (`/tg/health` يعيد `ok: true` مع 3 أسرار و4 محددات معدل وتنبيه دوري `*/15 * * * *`). |
+
+### الأصول المنشورة والتحقّق الثلاثي (`v0.4.0`)
+
+| الملف | المقاس (بايت) | `SHA-256` (محلي = GitHub API = `SHA256SUMS.txt`) |
+|---|---|---|
+| `HaramLite_0.4.0_x64-setup.exe` | `198,549,785` (`189.4 MB`) | `ef21b60c185e2dc83ea810942c1712d9308629d485ad7705aa11e69224a4412a` |
+| `HaramLite_0.4.0_x64_en-US.msi` | `235,081,351` (`224.2 MB`) | `f072b2921db3d682318e62b8c248b7bc5d8c2569c1088e90c009ffdb97a4ddf0` |
+| `HaramLite_0.4.0_x64-setup.exe.sig` | `420` | `94e0a1fb97f17d1a963c5625304557e5cebaa405c4619e77c5932663878fa5c2` |
+| `HaramLite_0.4.0_x64_en-US.msi.sig` | `420` | `41028c13a4d8ed1f9820861c8a37db9426aa6a922b8cb991927ef7d5354b999a` |
+| `latest.json` | `698` | `4e8ae12370c1a780aba180447b1ee49c29fdd0efb5d6e0b235b9292b35bf88aa` |
+| `SHA256SUMS.txt` | `192` | `4b5d2123595e1690c714318d2cfbde01e6bd08a781fe830667fd069e1b9333dd` |
+| `build-info.json` | `4,533` | `d89ccbc5917a49f8d46da8803be4f3b645b3c566f8c364ee36fba95cfd10e7f5` |
+| `sbom.cdx.json` | `520,298` | `f8dd122a39437d42ecef9aaddcb1d93fb72ef95aa80c00947b7f10f84ba9da23` |
+| `HaramTube_1.17.3_arm64-v8a.apk` | `108,952,615` | `2090b1ae1e710189b983942e6ef8c85bf7059358ad8df4c1db102c49bb272aab` |
+| `haramtube.json` | `2,558` | `bd5a178919a69f1731f285fdbecfc646ea08a726ee1a109b337431234f217f29` |
 
 ### أصول الإضافة المحزومة (`1.1.14`)
 
@@ -73,6 +91,5 @@
   - **HaramTube للأندرويد:** `:audioengine:testDebugUnitTest` (`40/40`) · `SourceStashTest` (`10/10`) · اختبار حيّ على **Samsung Galaxy S24 Ultra** (`SM-S928B` · `Qualcomm SM8650 HTP`): `MssModelEngine` وسيط `640ms` (`p95=648ms`), `MssAudioPipe` وسيط `710ms` (`p95=738ms`, `RTF ≈ 0.35×` مقابل ميزانية `2016ms`), `sink_starve=0`, `worker_failed=0`, `sink_fail_open=0`, وانتعاش نظيف بعد `seek/flush` (`gen=2`).
   - **بوّابات المستودع:** `versions:check` · `docs:facts` (`48` فحصاً) · `doc:commands` · `site:check` · `site:latest-trust` · `settings:parity` (`29=29`) · `bridge:codes` (`8` رموز / `25` موضعاً / `44` فحصاً + `selfcheck`) · `atomic:guard` + `selfcheck` · `icons:guard` · `ids:guard` · `notices:fidelity` + `selfcheck` · `cuda:guard` · `redist:guard` · `fetch:only:guard` · `separation:entry` · `matrix:check` · `guards:selfcheck:all`.
 - **ما لم يُقَس آلياً / مؤجَّل:**
-  1. **مثبّتا `v0.4.0` الموقَّعان (`NSIS` و`MSI`) وتجربة الترقية الحية `0.3.3 → 0.4.0` والتشغيل الميداني لإضافة المتاجر `1.1.14`:** تُبنى وتُوقَّع عند تشغيل عملية الإصدار ونشر الوسم `v0.4.0`, وينطبق ما سبق على تحذير SmartScreen وويندوز 10 المستقل وكروت غير NVIDIA.
-  2. **نشر الوسيط السحابي وترحيل D1 (`0002_indexes_and_lease.sql`):** الكود والترحيل والاختبارات المحلية جاهزة (`32/32`)، ويتطلبان تطبيق الترحيل على D1 قبل نشر `worker/` بإذن المالك منفصلاً.
-  3. **المؤجَّل بوعي:** تعدّد حسابات تيليجرام في البوت، ودمج نموذج `tiger_music_dmlfix.onnx`.
+  1. **تجربة الترقية الحية `0.3.3 → 0.4.0` والتشغيل الميداني لإضافة المتاجر `1.1.14`:** بُنيت المثبّتان ووُقّعا ورُفعا في `v0.4.0` ومُبصَّمان ثلاثيّاً، وما يبقى هو التجربة اليدوية الحيّة على أجهزة متنوعة مع تحذير SmartScreen وويندوز 10 المستقل وكروت غير NVIDIA.
+  2. **المؤجَّل بوعي:** تعدّد حسابات تيليجرام في البوت، ودمج نموذج `tiger_music_dmlfix.onnx`.

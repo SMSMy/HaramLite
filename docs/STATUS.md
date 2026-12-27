@@ -3,12 +3,12 @@
 > **صفحة واحدة.** الغرض منها أن يفهم مراجع خارجي حالة المشروع في دقيقة بدل قراءة
 > [`AUDIT.md`](AUDIT.md). كل سطر هنا **صحيح اليوم** و**مقيس**؛ والمصدر المالك لكل رقم
 > مذكور بجانبه. التفاصيل في [`TEST-MATRIX.md`](../qa/TEST-MATRIX.md)
-> و[`THREAT-MODEL.md`](THREAT-MODEL.md) و[`RELEASE-0.3.3.md`](RELEASE-0.3.3.md).
+> و[`THREAT-MODEL.md`](THREAT-MODEL.md) و[`RELEASE-0.4.0.md`](RELEASE-0.4.0.md).
 >
-> **آخر تحديث:** 2026-12-09 · **الإصدار المنشور:** `0.3.3` ([نشرة `v0.3.3`](RELEASE-0.3.3.md) · مثبّت NSIS `938b1dfd…` · مثبّت MSI `a1ab49ed…` · الوسم `v0.3.3` على الالتزام `0cba985` في الفرع `0.3.3`).
+> **آخر تحديث:** 2026-12-27 · **الإصدار المنشور:** `0.4.0` ([نشرة `v0.4.0`](RELEASE-0.4.0.md) · مثبّت NSIS `ef21b60c…` · مثبّت MSI `f072b292…` · الوسم `v0.4.0` على الالتزام `8f906b9` في الفرع `main`).
 
-> **حالة النشر والموقع**: الوسم `v0.3.3` ونشرة GitHub بأصولهما الثمانية منشورة ومدقَّقة البصمات ثلاثيّاً (بما فيها `latest.json` وملفا `.sig`)؛
-> وبوّابة السحابة `Quality gate` على الالتزام `0cba985` خضراء (`48257094123` · `rust-gate 24m39s` · `ui-gate 17m50s` · `gate 2s`)، وتحديث الموقع [`docs/`](.) مُعدّ لدمج `0.3.3` في `main`.
+> **حالة النشر والموقع**: الوسم `v0.4.0` ونشرة GitHub بأصولهما العشرة منشورة ومدقَّقة البصمات ثلاثيّاً (بما فيها `latest.json` وملفا `.sig` وحزمة HaramTube `1.17.3` و`haramtube.json`)؛
+> وبوّابة السحابة `Quality gate` على الالتزام `fcec96b` والدمج في `main` (`2d94192`) خضراء (`52027607245` · `rust-gate` · `ui-gate` · `worker-gate` · `gate`)، والوسيط السحابي `tg.haramlite.com` منشور ومتحقَّق حيّاً مع ترحيل D1 `0002`، وتحديث الموقع [`docs/`](.) منشور على `main`.
 
 ---
 
@@ -16,31 +16,31 @@
 
 | البند | القيمة |
 |---|---|
-| إصدار التطبيق (المشحون) | **0.3.3** — موحَّد في `package.json` · `src-tauri/tauri.conf.json` · `src-tauri/Cargo.toml` · `src-tauri/Cargo.lock` (`pnpm versions:check`) |
-| الإصدار **المنشور** | **0.3.3** — منشور بتاريخ `2026-12-09T08:32:20Z` على [`releases/tag/v0.3.3`](https://github.com/SMSMy/HaramLite/releases/tag/v0.3.3) |
-| وسم الإصدار | `v0.3.3` — على الالتزام `0cba9855ddb41c6db1c992e7c95e113b556fdb78` (`0.3.3`)؛ الأصول مبنيّة محلّياً عبر `pnpm tauri build --ci` ومدقّقة البصمات ثلاثيّاً |
-| إضافة المتصفح | **1.1.13** — دورة إصدار **مستقلة** عن التطبيق (`browser-extension/manifest.json` · `338,552` B Chrome · `338,632` B Firefox) |
-| `HaramLite_0.3.3_x64-setup.exe` | `198,402,064` بايت (`189.2 MB`) · `sha256:938b1dfdeb127574e44b5022c32802ddbbe22684938bd2dae20d58cf8cefc2f3` |
-| `HaramLite_0.3.3_x64_en-US.msi` | `234,872,595` بايت (`224.0 MB`) · `sha256:a1ab49edcb48224196f6f1ef6d85d45960fb11cfa68bb3a7b5fb340173d772f9` |
+| إصدار التطبيق (المشحون) | **0.4.0** — موحَّد في `package.json` · `src-tauri/tauri.conf.json` · `src-tauri/Cargo.toml` · `src-tauri/Cargo.lock` (`pnpm versions:check`) |
+| الإصدار **المنشور** | **0.4.0** — منشور بتاريخ `2026-12-27T01:27:46Z` على [`releases/tag/v0.4.0`](https://github.com/SMSMy/HaramLite/releases/tag/v0.4.0) |
+| وسم الإصدار | `v0.4.0` — على الالتزام `8f906b9085103a409cc5b789379071f37dd6e73b` (`main`)؛ الأصول مبنيّة محلّياً عبر `pnpm tauri build --ci` وموقَّعة ومدقّقة البصمات ثلاثيّاً |
+| إضافة المتصفح | **1.1.14** — دورة إصدار **مستقلة** عن التطبيق (`browser-extension/manifest.json` · `341,344` B Chrome · `341,437` B Firefox) |
+| تطبيق HaramTube للأندرويد | **1.17.3** (`versionCode 11703`) · `HaramTube_1.17.3_arm64-v8a.apk` (`108,952,615` B · `sha256:2090b1ae…`) |
+| `HaramLite_0.4.0_x64-setup.exe` | `198,549,785` بايت (`189.4 MB`) · `sha256:ef21b60c185e2dc83ea810942c1712d9308629d485ad7705aa11e69224a4412a` |
+| `HaramLite_0.4.0_x64_en-US.msi` | `235,081,351` بايت (`224.2 MB`) · `sha256:f072b2921db3d682318e62b8c248b7bc5d8c2569c1088e90c009ffdb97a4ddf0` |
 
-> البصمات مطابَقة ثلاثيّاً بين البناء المحلي (`dist/release-metadata/build-info.json`) وبصمة GitHub API (`gh release view v0.3.3`) وملف `SHA256SUMS.txt` المُنشأ على الأصول.
+> البصمات مطابَقة ثلاثيّاً بين البناء المحلي (`dist/release-metadata/build-info.json`) وبصمة GitHub API (`gh release view v0.4.0`) وملف `SHA256SUMS.txt` المُنشأ على الأصول.
 > **وصفر توقيع كود Authenticode للنظام** (قرار المالك: مؤجَّل حتى يكون مجانياً؛ بينما تحديثات التطبيق الموقَّعة بـ `minisign` عبر `latest.json` مفعّلة منذ `0.3.1`). تحقّق بنفسك: [`WHY-WINDOWS-WARNS.md`](WHY-WINDOWS-WARNS.md).
 
 ## ما يعمل — ومقيس
 
 | ما | الرقم | الأمر الذي قاسه |
 |---|---|---|
-| اختبارات Rust | **604 ناجح · 0 فاشل · 11 مُهمَل** | `pnpm rust:gates` — **مقيس 2026-12-09 على الالتزام `0cba985`** (`clippy 14/14` · `604` ناجح · `0` فاشل · `11` مُهمَل · الجرد `604/604`) |
-| clippy | **0 خطأ** · 14 تحذيراً موثَّقاً (محرَسة بخطّ أساس) | `cargo clippy --all-targets` ضمن بوابة `qa/rust-baselines.json` — **14/14 موضعاً فريداً · 0 خطأ** |
-| حرّاس الواجهة والوسيط | **476 حالة · 39 ملفاً (`src/`) · 0 فاشل** | `pnpm test:web` (`39/476`) و`pnpm exec tsc --noEmit` و`pnpm build:web` — **مقيس 2026-12-09** |
-| حارس الهندسة (تخطيط) | **يمرّ** على 6 حالات نافذة و**30 صندوقاً** عائماً و**246/246** قياس تبويب إعدادات | `node scripts/check-layout.cjs` (على `dist/` المبنية) — **مقيس 2026-12-09**: `measured 30 floating box(es) across 6 window state(s)` · `246/246 tab-id measurement(s) drawn` |
-| حراسة الإضافة ومُفسَداتها | **كل الفحوص ناجحة · 0 فاشل** (`browser:rows 50/0` + `11/11` مُفسَد + `ext:guard` + `ext:mutants`) | `pnpm ext:guard` و`pnpm ext:mutants` و`pnpm browser:rows` و`pnpm browser:rows:selfcheck` — **مقيس 2026-12-09 على شجرة `0.3.3`** |
-| **مُفسَدات رست** | **فحص ذاتي + بوابة 3/3** | `pnpm rust:mutants` (شغّال في CI `rust-gate` رقم `48257094123` بالنجاح) |
-| حارس مدخل الفصل الواحد | **6 مواضع مسموحة · 0 غير مسموح** (`5` مباشرة في الاختبارات · `0` في مسار المنتج · `1` غلاف) | `pnpm separation:entry` — **مقيس 2026-12-09** (`0 غير مسموح`) |
-| بوّابة الحرّاس والاعتماديات | **فحوص ذاتية 37/37 · إشعارات `595` حزمة · تكافؤ `29=29` · ذرّية `17/17`** | `pnpm guards:selfcheck:all` · `pnpm bridge:codes` (`8` رموز / `44` فحصاً) · `pnpm atomic:guard` (`17/17`) · `pnpm settings:parity` (`29=29`) · `pnpm notices:fidelity` (`4 · 16 · 595 · 32 · 11`) · `cargo-deny check` (`ok`) |
-| مُقيِّمات المصفوفة والامتثال | `pnpm matrix:check` (**20 إلزامية · 3/3 صفوف متصفح**) · `pnpm release:parity` **5/5** · `pnpm site:check` **21 صفحة** | `pnpm matrix:check` · `pnpm release:parity` · `pnpm site:check` · `pnpm site:latest-trust` · `pnpm doc:commands` · `pnpm build:info` (`808` مكوّناً) |
-| الأصول والوسيط السحابي | قناة `assets-v1` (تحقّقت في سحابة CI `48257094123`) · 4 موارد محلّية موثّقة (`verify:resources`) | `pnpm verify:resources` + بوابة `Repair channel gate` في السحابة `48257094123` |
-| البناء والتحقّق الموقَّع | ✔ يُبنى ويُوقَّع (`HaramLite.exe` `39,165,440` B · `0` دلّالات ORT · `3` أعلام حيّة) | `pnpm tauri build --ci` + `pnpm release:verify` — مقيس 2026-12-09 على الالتزام `0cba985` ووسم `v0.3.3` |
+| اختبارات Rust | **659 ناجح · 0 فاشل · 9 مُهمَل** | `pnpm rust:gates` — **مقيس 2026-12-27 على شجرة `0.4.0`** (`clippy 0` تحذير · `659` ناجح · `0` فاشل · `9` مُهمَل · الجرد `659/659`) |
+| clippy | **0 خطأ · 0 تحذير** | `cargo clippy --locked --all-targets -- -D warnings` ضمن بوابة `qa/rust-baselines.json` |
+| حرّاس الواجهة والوسيط | **487/487 حالة · 40 ملفاً (`src/`) · 32/32 للوسيط · 0 فاشل** | `pnpm test:web` (`40/487`) و`pnpm build:web` و`pnpm --dir worker run typecheck` و`pnpm --dir worker test` (`32/32`) — **مقيس 2026-12-27** |
+| حراسة الإضافة ومُفسَداتها | **كل الفحوص ناجحة · 0 فاشل** (`browser:rows 50/0` + `11/11` مُفسَد + `ext:guard` + `ext:mutants`) | `pnpm ext:guard` و`pnpm ext:mutants` و`pnpm browser:rows` و`pnpm browser:rows:selfcheck` — **مقيس 2026-12-27 على شجرة `0.4.0`** |
+| **مُفسَدات رست** | **فحص ذاتي + بوابة 3/3** | `pnpm rust:mutants` (شغّال في CI `rust-gate` رقم `52027607245` بالنجاح) |
+| حارس مدخل الفصل الواحد | **6 مواضع مسموحة · 0 غير مسموح** | `pnpm separation:entry` — **مقيس 2026-12-27** (`0 غير مسموح`) |
+| بوّابة الحرّاس والاعتماديات | **فحوص ذاتية 40/40 · إشعارات `954` مكوّناً · تكافؤ `29=29`** | `pnpm guards:selfcheck:all` · `pnpm bridge:codes` (`8` رموز / `44` فحصاً) · `pnpm atomic:guard` · `pnpm settings:parity` (`29=29`) · `pnpm notices:fidelity` · `cargo-deny check` (`advisories · bans · licenses · sources ok`) |
+| مُقيِّمات المصفوفة والامتثال | `pnpm matrix:check` (**20 إلزامية · 3/3 صفوف متصفح**) · `pnpm release:parity` **5/5** · `pnpm site:check` **21 صفحة** | `pnpm matrix:check` · `pnpm release:parity` · `pnpm site:check` · `pnpm site:latest-trust` · `pnpm doc:commands` · `pnpm build:info` (`954` مكوّناً) |
+| الأصول والوسيط السحابي | قناة `assets-v1` · 4 موارد محلّية موثّقة (`verify:resources`) · `tg.haramlite.com` محدَّث ومتحقَّق `/tg/health` | `pnpm verify:resources` + `haramlite-tg-broker` + D1 `0002_indexes_and_lease.sql` |
+| البناء والتحقّق الموقَّع | ✔ يُبنى ويُوقَّع (`HaramLite.exe` `39,680,512` B · `0` دلّالات ORT · `156` ملفاً في `main.wxs` · `3` أعلام حيّة) | `pnpm tauri build --ci` + `pnpm release:verify` — مقيس 2026-12-27 على الالتزام `8f906b9` ووسم `v0.4.0` |
 
 **وما يفعله التطبيق فعلاً**: يفصل الموسيقى عن الكلام **محلياً** بنموذج `UVR-MDX-NET-Voc_FT`
 (لا رفع ولا سحابة ولا حسابات) · وضعان (مقطع عادي / أغنية) · لصق رابط وتنزيله في إطلاق واحد لـ `yt-dlp` (`onedir`) مع رفض البث المباشر · دفعات
@@ -57,14 +57,14 @@
 | **لا توقيع Authenticode** | المثبّت غير موقَّع بشهادة كود للنظام، فـWindows SmartScreen سيُظهر تحذيراً عند أول تشغيل. **السبب والتحقّق:** [`WHY-WINDOWS-WARNS.md`](WHY-WINDOWS-WARNS.md) |
 | **التحديث المباشر** | **مُفعَّل وموقَّع (`latest.json`)** للنسخ المثبّتة بـ NSIS منذ `0.3.1`؛ بينما النسخة المحمولة (`portable`) تُرقَّى يدوياً عبر صفحة الإصدارات |
 | **مصفوفة الاختبار اليدوي** | **20 صفّاً إلزامياً مملوءة**، و**3/3** صفوف متصفح مُحقَّقة بآثارها (`8.1..8.3` في `qa/browser-rows/`)، و10 صفوف eval تبقى اختيارية بلا `--require-artifacts` في CI |
-| **ما جُرِّب فعلاً وما لم يُجرَّب** | **مُتحقَّق آلياً في `0.3.3`**: اختبارا `bridge.rs` لوحدة الجسر عند تعطيل التكامل (`bridge_disabled`)، واجتياز `476` اختبار واجهة بما فيها التحديث المباشر ومزامنة `hl.bridge`، وفحص الإضافة عبر `jsdom` و`Chrome/158.0.8127.108` (`CDP`) والتحقّق من التوقيع الثلاثي للأصول. **وما زال غير متحقَّق منه حيّاً على أجهزة متنوعة**: تجربة ترقية مثبّت `0.3.2 -> 0.3.3` المباشرة والتشغيل الميداني لإضافة المتاجر `1.1.13` على Firefox/Chrome · ويندوز 10 المستقل · تحذير SmartScreen فعلي · كرت غير NVIDIA — وهذه **معلَنة** في [`AUDIT.md`](AUDIT.md) |
+| **ما جُرِّب فعلاً وما لم يُجرَّب** | **مُتحقَّق آلياً في `0.4.0`**: اختبار الإلغاء وتوحيد الجلسات وإصلاح تزامن يوتيوب (`40` ملفاً · `487` اختبار واجهة)، وفحص الإضافة عبر `jsdom` و`Chrome/159.0.8154.113` (`CDP`) والتحقّق من التوقيع الثلاثي للأصول، والتحقق من `tg.haramlite.com/tg/health` والوسيط مع D1 `0002`. **وما زال غير متحقَّق منه حيّاً على أجهزة متنوعة**: تجربة ترقية مثبّت `0.3.3 -> 0.4.0` المباشرة والتشغيل الميداني لإضافة المتاجر `1.1.14` على Firefox/Chrome · ويندوز 10 المستقل · تحذير SmartScreen فعلي · كرت غير NVIDIA — وهذه **معلَنة** في [`AUDIT.md`](AUDIT.md) |
 
 ## مؤجَّل بوعي (وليس منسيّاً)
 
 التوقيع الرقمي لنظام ويندوز (Authenticode) · `tonemap` لمقاطع HDR · الاختيار التلقائي للدقّة من
 ميزانية تيليجرام · مُرمِّزات AMD/Intel · بناء ZIP محمول · إعادة هيكلة `process_file` ·
-تعدّد حسابات تيليجرام في البوت · ودمج نموذج `tiger_music_dmlfix.onnx` (`0.4.0`).
-(المصدر: [`RELEASE-0.3.3.md`](RELEASE-0.3.3.md) و[`../CHANGELOG.md`](../CHANGELOG.md).)
+تعدّد حسابات تيليجرام في البوت · ودمج نموذج `tiger_music_dmlfix.onnx`.
+(المصدر: [`RELEASE-0.4.0.md`](RELEASE-0.4.0.md) و[`../CHANGELOG.md`](../CHANGELOG.md).)
 
 ### وتغييرات معروفة (معلنة قبل أن تسأل)
 
