@@ -26,6 +26,7 @@ import {
   notifyWatchUiChanged,
   pushSettings,
   setBridgeAutoAsked,
+  setHasTelegramSecrets,
   setTelegramManaged,
   setTelegramToken,
   watchOutKindFrom,
@@ -33,6 +34,7 @@ import {
 } from './settings';
 import { showCudaHint, updateCudaBanner, refreshProviderLine, type CudaStatus } from './cuda';
 import { refreshAutostart, refreshBridgeExt } from './integration';
+import { safePushLog } from './util';
 import { refreshYtdlpUpdateUi } from './ytdlpUi';
 
 export function wireSettings(): void {
@@ -44,21 +46,21 @@ export function wireSettings(): void {
   // CUDA_RUNTIME_PLAN: progress + completion of the self-download.
   void listen<{ file: string; pct: number }>('cuda-install', (ev) => {
     showCudaHint(`${t('cuda_downloading')} ${ev.payload.file} — ${Math.round(ev.payload.pct * 100)}%`);
-  });
+  }).catch(() => {});
   void listen<{ ok: boolean; error?: string }>('cuda-install-done', (ev) => {
     const cb = document.getElementById('setting-cuda') as HTMLInputElement | null;
     if (ev.payload.ok) {
       localStorage.setItem('hl.cuda', '1');
       if (cb) cb.checked = true;
       showCudaHint(t('cuda_ready'));
-      invoke('push_log', { level: 'info', message: 'مكتبات CUDA ثُبّتت بنجاح ✓' });
+      safePushLog('info', 'مكتبات CUDA ثُبّتت بنجاح ✓');
     } else {
       // condition 3: fallback — DirectML stays active, nothing breaks.
       // Show the backend's own explanation (e.g. "not published yet").
       localStorage.setItem('hl.cuda', '0');
       if (cb) cb.checked = false;
       showCudaHint(errText(ev.payload) || t('cuda_download_failed'));
-      invoke('push_log', { level: 'error', message: `فشل تنزيل CUDA: ${ev.payload.error}` });
+      safePushLog('error', `فشل تنزيل CUDA: ${ev.payload.error}`);
     }
     if (cb) cb.disabled = false;
     pushSettings();
@@ -66,7 +68,7 @@ export function wireSettings(): void {
     // ن-٣: التثبيت قد يغيّر ما سيُجرَّب في الجلسة القادمة — والسطر يعرض آخر
     // جلسة **فعلاً**، فيُحدَّث من الحقيقة لا من نيّة التنزيل.
     void refreshProviderLine();
-  });
+  }).catch(() => {});
 
   if (cudaCheckbox) {
     cudaCheckbox.checked = localStorage.getItem('hl.cuda') === '1';
@@ -202,6 +204,13 @@ export function wireSettings(): void {
   void listen<RustSettings>('settings-changed', (ev) => {
     const s = ev.payload;
     if (!s || typeof s !== 'object') return;
+    const hasTok = typeof s.has_telegram_token === 'boolean'
+      ? s.has_telegram_token
+      : Boolean(s.telegram_token);
+    const hasHash = typeof s.has_telegram_api_hash === 'boolean'
+      ? s.has_telegram_api_hash
+      : Boolean(s.telegram_api_hash);
+    setHasTelegramSecrets(hasTok, hasHash);
     if (typeof s.cuda === 'boolean') {
       localStorage.setItem('hl.cuda', s.cuda ? '1' : '0');
       const cb = document.getElementById('setting-cuda') as HTMLInputElement | null;
@@ -260,10 +269,20 @@ export function wireSettings(): void {
       setTelegramManaged(s.telegram_managed, botId);
       document.getElementById('tg-managed-rotate')?.classList.toggle('hidden', !s.telegram_managed);
     }
-    if (typeof s.telegram_token === 'string' && !isTelegramTokenDirty()) {
+    if (!isTelegramTokenDirty()) {
       const inp = document.getElementById('tg-token') as HTMLInputElement | null;
-      if (inp && inp.value !== s.telegram_token) inp.value = s.telegram_token;
-      setTelegramToken(s.telegram_token, false);
+      if (inp) {
+        inp.value = '';
+        inp.placeholder = hasTok ? t('tg_secret_saved_placeholder') : '123456:ABC-DEF…';
+      }
+      setTelegramToken(null, false);
+    }
+    if (typeof s.has_telegram_api_hash === 'boolean' || typeof s.telegram_api_hash === 'string') {
+      const hashInp = document.getElementById('tg-api-hash') as HTMLInputElement | null;
+      if (hashInp) {
+        hashInp.value = '';
+        hashInp.placeholder = hasHash ? t('tg_secret_saved_placeholder') : 'api_hash';
+      }
     }
     if (typeof s.watch_path === 'string') localStorage.setItem('hl.watch_path', s.watch_path);
     // م٤: القائمة تتبع حقيقة الخلف كجيرانها (telegram_enabled/telegram_user_id) —
@@ -275,5 +294,5 @@ export function wireSettings(): void {
       if (sel && sel.value !== v) sel.value = v;
     }
     notifyWatchUiChanged();
-  });
+  }).catch(() => {});
 }

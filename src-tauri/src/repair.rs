@@ -37,11 +37,12 @@ pub struct Component {
     /// (`download_and_verify`) however legitimate its manifest or URL looks.
     ///
     /// Bound that remains (stated in the threat model §٥/و-٣): a hash pins the
-    /// BYTES, not the AUTHOR. Authenticode signing — the real fix — is deferred
-    /// by the owner (no certificate), and the self-updater is active: false; so
-    /// the chain still rests on "the GitHub account and the CI were not
-    /// compromised". Changing these digests is a release decision, not a
-    /// refactor.
+    /// BYTES, not the AUTHOR. Authenticode code signing remains deferred by the
+    /// owner (no certificate), while Tauri's `minisign`-signed in-app updater is
+    /// active (`active: true`, `createUpdaterArtifacts: true`, `updater.key.pub`)
+    /// for signed app updates; `assets-v1` repair assets still rely on these
+    /// pinned SHA-256 digests and the GitHub/CI account boundary. Changing these
+    /// digests is a release decision, not a refactor.
     pub sha256: &'static str,
     /// install subdirectory relative to the executable (bin | models)
     pub subdir: &'static str,
@@ -258,13 +259,17 @@ pub fn repair(key: &str, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
     tracing::info!(target: "repair", "repairing {} ← {url}", c.key);
 
     let resp = ureq::get(&url)
-        .timeout(std::time::Duration::from_secs(60))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| format!("فشل الاتصال: {e}"))?;
 
     let total = resp
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|h| h.to_str().ok())
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
 
@@ -281,7 +286,13 @@ pub fn repair(key: &str, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
             .map_err(|e| format!("تعذر إنشاء المجلد {}: {e}", work_dir.display()))?;
         let zip_tmp = work_dir.join(format!("{}.zip.verified", c.key));
         let _zip_guard = crate::scratch::ScratchGuard::new(&zip_tmp);
-        download_and_verify(resp.into_reader(), &zip_tmp, total, c.sha256, progress)?;
+        download_and_verify(
+            resp.into_body().into_reader(),
+            &zip_tmp,
+            total,
+            c.sha256,
+            progress,
+        )?;
         install_verified_zip_component(&zip_tmp, c, use_user_tools, &tools_dir, &exe_bin)?
     } else {
         let writable = dir_is_writable(&exe_dir.join(c.subdir));
@@ -290,7 +301,13 @@ pub fn repair(key: &str, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
         let parent = dest.parent().ok_or_else(|| "مسار غير صالح".to_string())?;
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("تعذر إنشاء المجلد {}: {e}", parent.display()))?;
-        download_and_verify(resp.into_reader(), &dest, total, c.sha256, progress)?;
+        download_and_verify(
+            resp.into_body().into_reader(),
+            &dest,
+            total,
+            c.sha256,
+            progress,
+        )?;
         dest
     };
     tracing::info!(target: "repair", "{} repaired ✓ ({})", c.key, installed.display());

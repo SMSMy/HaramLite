@@ -266,16 +266,27 @@ public class MobileBrowseActivity extends MobileActivity
                 mMusicSetupDialog = null;
             }
             if (intent.getBooleanExtra(MssContextInitializationService.EXTRA_SUCCESS, false)) {
-                MssAudioPreferences.setAutoStartEnabled(MobileBrowseActivity.this, true);
+                MssAudioPreferences.setHtpUnsupported(MobileBrowseActivity.this, false);
+                MssAudioPreferences.setEntryPromptDeclined(MobileBrowseActivity.this, false);
                 MobileSnackbar.show(MobileBrowseActivity.this, R.string.mobile_music_removal_ready_active);
             } else {
                 String error = intent.getStringExtra(MssContextInitializationService.EXTRA_ERROR);
-                MobileSnackbar.show(MobileBrowseActivity.this,
-                        getString(R.string.mobile_player_music_removal_setup_failed,
-                                error != null ? error : getString(R.string.mobile_settings_unknown_error)),
-                        getString(R.string.mobile_music_removal_enable_now),
-                        MobileBrowseActivity.this::startMusicRemovalSetup,
-                        MobileSnackbar.NOTICE_DURATION_MS);
+                boolean htpUnsupported = MssAudioPreferences.isHtpUnsupportedError(error);
+                if (htpUnsupported) {
+                    MssAudioPreferences.setHtpUnsupported(MobileBrowseActivity.this, true);
+                }
+                String message = getString(R.string.mobile_player_music_removal_setup_failed,
+                        error != null ? error : getString(R.string.mobile_settings_unknown_error));
+                if (htpUnsupported) {
+                    MobileSnackbar.show(MobileBrowseActivity.this, message, null, null,
+                            MobileSnackbar.NOTICE_DURATION_MS);
+                } else {
+                    MobileSnackbar.show(MobileBrowseActivity.this,
+                            message,
+                            getString(R.string.mobile_music_removal_enable_now),
+                            MobileBrowseActivity.this::startMusicRemovalSetup,
+                            MobileSnackbar.NOTICE_DURATION_MS);
+                }
             }
         }
     };
@@ -2885,6 +2896,11 @@ public class MobileBrowseActivity extends MobileActivity
         if (sMusicStartupChecked || mAwaitingNotificationPermission || isFinishing() || isDestroyed()) {
             return;
         }
+        if (MssAudioPreferences.isEntryPromptDeclined(this)
+                || MssAudioPreferences.isHtpUnsupported(this)) {
+            sMusicStartupChecked = true;
+            return;
+        }
         final Context appContext = getApplicationContext();
         Thread probe = new Thread(() -> {
             MssModelEngine.EngineStatus status = MssModelEngine.getStatus(appContext);
@@ -2894,9 +2910,14 @@ public class MobileBrowseActivity extends MobileActivity
                 }
                 sMusicStartupChecked = true;
                 if (status.state == MssModelEngine.EngineState.READY) {
-                    MssAudioPreferences.setAutoStartEnabled(MobileBrowseActivity.this, true);
-                } else if (status.state == MssModelEngine.EngineState.NOT_INITIALIZED
-                        || status.state == MssModelEngine.EngineState.FAILED) {
+                    MssAudioPreferences.setHtpUnsupported(MobileBrowseActivity.this, false);
+                } else if (status.state == MssModelEngine.EngineState.FAILED
+                        && MssAudioPreferences.isHtpUnsupportedError(status.detail)) {
+                    MssAudioPreferences.setHtpUnsupported(MobileBrowseActivity.this, true);
+                } else if ((status.state == MssModelEngine.EngineState.NOT_INITIALIZED
+                        || status.state == MssModelEngine.EngineState.FAILED)
+                        && !MssAudioPreferences.isEntryPromptDeclined(MobileBrowseActivity.this)
+                        && !MssAudioPreferences.isHtpUnsupported(MobileBrowseActivity.this)) {
                     showMusicRemovalEntryDialog(status);
                 }
             });
@@ -2920,11 +2941,16 @@ public class MobileBrowseActivity extends MobileActivity
                 .setTitle(R.string.mobile_music_removal_first_run_title)
                 .setMessage(message)
                 .setPositiveButton(R.string.mobile_music_removal_enable_now, (dialog, which) -> startMusicRemovalSetup())
-                .setNegativeButton(R.string.mobile_update_later, null)
+                .setNegativeButton(R.string.mobile_update_later,
+                        (dialog, which) -> MssAudioPreferences.setEntryPromptDeclined(this, true))
+                .setOnCancelListener(
+                        dialog -> MssAudioPreferences.setEntryPromptDeclined(this, true))
                 .show();
     }
 
     private void startMusicRemovalSetup() {
+        MssAudioPreferences.setEntryPromptDeclined(this, false);
+        MssAudioPreferences.setHtpUnsupported(this, false);
         MssAudioPreferences.setAutoStartEnabled(this, true);
         MssAudioPreferences.setRemoveMusicFromDownloadsEnabled(this, true);
         try {

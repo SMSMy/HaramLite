@@ -12,7 +12,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { errText, t } from './i18n';
-import { notify, showToast, trapFocus } from './util';
+import { notify, safePushLog, showToast, trapFocus } from './util';
 
 /* ── repair wizard (Sprint C1) ──────────────────────────────────────── */
 type HealthRow = { key: string; label: string; ok: boolean; path: string | null };
@@ -32,7 +32,7 @@ export async function renderRepairList(): Promise<HealthRow[]> {
   if (!list) return rows;
   list.replaceChildren(...rows.map((row) => {
     const div = document.createElement('div');
-    div.className = 'flex items-center justify-between gap-unit font-body-sm text-sm';
+    div.className = 'flex items-center justify-between gap-unit text-sm';
     const left = document.createElement('span');
     left.textContent = (row.ok ? '✓ ' : '✗ ') + row.label;
     left.className = row.ok ? 'text-tertiary' : 'text-error';
@@ -59,17 +59,17 @@ export async function repairOne(key: string): Promise<void> {
     await invoke<string>('repair_component', { key });
     if (res) {
       res.textContent = `✓ ${t('repair_done')}`;
-      res.className = 'font-body-sm text-sm text-tertiary';
+      res.className = 'text-sm text-tertiary';
       res.classList.remove('hidden');
     }
     await renderRepairList();
   } catch (e) {
     if (res) {
       res.textContent = `✗ ${errText(e).slice(0, 200)}`;
-      res.className = 'font-body-sm text-sm text-error';
+      res.className = 'text-sm text-error';
       res.classList.remove('hidden');
     }
-    invoke('push_log', { level: 'error', message: `repair failed: ${e}` });
+    safePushLog('error', `repair failed: ${e}`);
   } finally {
     if (bar) bar.style.inlineSize = '100%';
     window.setTimeout(() => wrap?.classList.add('hidden'), 800);
@@ -131,7 +131,7 @@ export function wireRepair(): void {
       wrap.classList.remove('hidden');
       bar.style.inlineSize = `${Math.round(ev.payload * 100)}%`;
     }
-  });
+  }).catch(() => {});
 }
 
 /** Startup gate: if any component is missing, open the repair wizard. */
@@ -141,9 +141,6 @@ export async function autoHealthCheck(): Promise<void> {
   if (rows.some((r) => !r.ok)) {
     await renderRepairList();
     showRepairDialog();
-    invoke('push_log', {
-      level: 'warn',
-      message: `مكونات ناقصة: ${rows.filter((r) => !r.ok).map((r) => r.key).join(', ')}`,
-    });
+    safePushLog('warn', `مكونات ناقصة: ${rows.filter((r) => !r.ok).map((r) => r.key).join(', ')}`);
   }
 }

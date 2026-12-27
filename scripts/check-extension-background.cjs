@@ -109,6 +109,7 @@ function loadBackground(src, clock) {
     chrome,
     navigator: { languages: ['en'] },
     console: { log() {}, error() {} },
+    URL,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
   };
@@ -332,11 +333,24 @@ const CHECKS = [
     if (replies.length !== 8 || replies.some((r) => !r || r.ok !== false)) {
       throw new Error('رفض send/native لم يُعِد {ok:false} لجميع الحالات: ' + JSON.stringify(replies));
     }
-    c.nativeListener({ type: 'send', url: 'https://ok.example/send', mode: 'song' }, {}, respond);
+    c.nativeListener({ type: 'send', url: 'https://ok.example/send', mode: 'song' },
+      { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html' }, respond);
     await tick();
     if (!(c.ports[0] && c.ports[0].sent.length === 1 && c.ports[0].sent[0].url === 'https://ok.example/send')) {
       throw new Error('رابط https صالح عبر send صُدَّ');
     }
+    // F-P2-03: hardened sender + frameId + backslash/@ + content script privilege separation
+    const out2 = [];
+    const resp2 = (r) => out2.push(r);
+    c.nativeListener({ type: 'send', url: 'https://ok.example/send' }, { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html', frameId: 3 }, resp2);
+    c.nativeListener({ type: 'native', message: { type: 'ping' } }, { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html', frameId: 2 }, resp2);
+    c.nativeListener({ type: 'send', url: 'https://ok.example\\@evil.example/' }, { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html' }, resp2);
+    c.nativeListener({ type: 'native', message: { type: 'open_folder' } }, { id: OUR_ID, tab: { id: 1 }, url: 'https://www.youtube.com/watch?v=x' }, resp2);
+    await tick();
+    if (out2.length !== 4 || out2.some((r) => !r || r.ok !== false)) {
+      throw new Error('F-P2-03 guards failed: ' + JSON.stringify(out2));
+    }
+    if (c.ports[0].sent.length !== 1) throw new Error('F-P2-03 rejected request reached host');
   }],
 
   ['هـ5: حمولة الرابط بلا ts ومعها معرّف الطلب', async (ctxF) => {
@@ -352,7 +366,7 @@ const CHECKS = [
   ['إ10/فرضية 1: رسالة status تمرّر طلب الحالة وتعيد resp للمنبثق', async (ctxF) => {
     const c = ctxF();
     const out = [];
-    c.nativeListener({ type: 'status' }, { id: OUR_ID }, (r) => out.push(r));
+    c.nativeListener({ type: 'status' }, { id: OUR_ID, url: 'chrome-extension://' + OUR_ID + '/popup.html' }, (r) => out.push(r));
     await tick();
     const wire = c.ports[0] && c.ports[0].sent[0];
     if (!wire || wire.type !== 'status') {

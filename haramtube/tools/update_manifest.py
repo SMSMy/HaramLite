@@ -93,7 +93,7 @@ def main():
     ap.add_argument("--versions", type=int, default=4, help="how many versions' changelogs to list")
     args = ap.parse_args()
 
-    name = args.tag[1:] if args.tag.startswith("v") else args.tag
+    name = args.tag.removeprefix("v")
     english = parse_changelog(ROOT / "CHANGELOG.md")
     spanish = parse_changelog(ROOT / "CHANGELOG.es.md")
     arabic_path = ROOT / "CHANGELOG.ar.md"

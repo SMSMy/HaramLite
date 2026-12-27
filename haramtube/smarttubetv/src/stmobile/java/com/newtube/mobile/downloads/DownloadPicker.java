@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Pair;
 
 import androidx.annotation.Nullable;
 
@@ -15,7 +16,6 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.youtubeapi.service.YouTubeMediaItemService;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.newtube.audioengine.MssAudioPreferences;
-import com.newtube.audioengine.MssModelEngine;
 import com.newtube.mobile.ui.browse.MobileBrowseActivity;
 import com.newtube.mobile.ui.common.MetaSeparator;
 import com.newtube.mobile.ui.common.MobileSnackbar;
@@ -24,6 +24,7 @@ import java.util.List;
 
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
 import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 /**
  * "Download" tapped: resolve the formats (the same single-flight /player fetch the player uses,
@@ -55,19 +56,26 @@ public final class DownloadPicker {
         Runnable slowNotice = () -> MobileSnackbar.show(context, R.string.mobile_download_preparing);
         main.postDelayed(slowNotice, SLOW_FETCH_NOTICE_MS);
 
+        Context appContext = context.getApplicationContext();
         sFetch = YouTubeMediaItemService.instance()
                 .getFormatInfoObserve(video.videoId)
+                .observeOn(Schedulers.io())
+                .map(info -> {
+                    boolean removeMusic = MssAudioPreferences.isRemoveMusicFromDownloadsEnabled(appContext);
+                    return Pair.create(info, removeMusic);
+                })
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(info -> {
+                .subscribe(pair -> {
                     main.removeCallbacks(slowNotice);
-                    present(context, video, info);
+                    present(context, video, pair.first, Boolean.TRUE.equals(pair.second));
                 }, error -> {
                     main.removeCallbacks(slowNotice);
                     MobileSnackbar.show(context, R.string.mobile_download_unavailable);
                 });
     }
 
-    private static void present(Context context, Video video, @Nullable MediaItemFormatInfo info) {
+    private static void present(Context context, Video video, @Nullable MediaItemFormatInfo info,
+                                boolean removeMusic) {
         if (info == null || info.isUnplayable()) {
             String reason = info != null ? info.getPlayabilityReason() : null;
             MobileSnackbar.show(context, reason != null ? reason : context.getString(R.string.mobile_download_unavailable), null, null);
@@ -91,8 +99,6 @@ public final class DownloadPicker {
 
         AppDialogPresenter dialog = AppDialogPresenter.instance(context);
         DownloadRegistry registry = DownloadRegistry.instance(context);
-        boolean removeMusic = MssAudioPreferences.isRemoveMusicFromDownloadsEnabled(context)
-                && MssModelEngine.isContextReady(context);
 
         for (DownloadOption option : options) {
             String label = option.isAudioOnly()
@@ -156,6 +162,9 @@ public final class DownloadPicker {
                         : context.getString(R.string.mobile_download_done_size, size));
                 release.run();
             } else if (item.isFailed()) {
+                if (item.error != null && !item.error.isEmpty()) {
+                    MobileSnackbar.replaceText(started, item.error);
+                }
                 release.run();
             }
         };

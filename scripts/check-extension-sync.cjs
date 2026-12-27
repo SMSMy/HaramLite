@@ -163,6 +163,7 @@ const CT_ALLOWED = [
   { obj: 'video', prop: 'muted', op: '=', rhs: 'w.prevMuted', ctx: 'function stopWatch(' },
   { obj: 'video', prop: 'playbackRate', op: '=', rhs: 'w.prevRate', ctx: 'function stopWatch(' },
   { obj: 'video', prop: 'playbackRate', op: '=', rhs: '1', ctx: 'async function startWatch()' },
+  { obj: 'video', prop: 'playbackRate', op: '=', rhs: '1', ctx: 'async function startWatch()' },
   // خيار أ (ClipChunkDeck): الكتابات الأربع المحروسة على عنصري Deck حصراً باسم `deckEl`.
   { obj: 'deckEl', prop: 'currentTime', op: '=', rhs: 't', ctx: 'function createClipChunkDeck(' },
   { obj: 'deckEl', prop: 'playbackRate', op: '=', rhs: 'r', ctx: 'function createClipChunkDeck(' },
@@ -941,7 +942,7 @@ const rateWrites = (text, kind) => {
   while ((m = re.exec(text)) !== null) out.push(m[1].trim());
   return out;
 };
-const WANT_V = ['1', '1', 'w.prevRate', 'w.prevRate || 1', 'rate'];
+const WANT_V = ['1', '1', '1', 'w.prevRate', 'w.prevRate || 1', 'rate'];
 const vRateOk = (text) => { const w = rateWrites(text, 'video'); return w.length === WANT_V.length && [...w].sort().join('|') === [...WANT_V].sort().join('|'); };
 const aRateOk = (text) => { const w = rateWrites(text, 'audio'); return w.length === 2 && w.every((v) => v === '1'); };
 const vWrites = rateWrites(src, 'video');
@@ -1244,12 +1245,14 @@ console.log('\n=== ٢٨) مسار المزامنة مُثبَّت: قائمة ب
 const WANT_RETURNS = {
   gapTick: [
     'if (!WATCH || video.paused) return;',
+    'if (w.swState === ) return;',
     'if (w.pace && w.paceTimer) return;',
     'return;',
     'if (pace) { paceEnter(pace.boundary, pace.landing, pace.rate); return; }',
     'if (!(Math.abs(target - now) > 0.15)) return;',
   ],
   armGapJump: [
+    'if (w.swState === ) return;',
     'return;',
     'if (!WATCH || video.paused) return;',
     'if (isGap(now, kept)) { gapTick(); return; }',
@@ -1258,6 +1261,7 @@ const WANT_RETURNS = {
   ],
   drift: [
     'if (!WATCH) return;',
+    'if (w.swState === ) return;',
     'if (w.pace) return;',
     'if (audio.paused) return;',
     'if (Date.now() - (w.selfSeek || 0) < SELF_SEEK_MS) return;',
@@ -1266,6 +1270,7 @@ const WANT_RETURNS = {
   ],
   driftBeforeHeld: [
     'if (!WATCH) return;',
+    'if (w.swState === ) return;',
     'if (w.pace) return;',
   ],
   // ج-٣-تحوّل (0.3.0): كتلة آلة المواضع غير المفلترة — نبضة 250ms تنفّذ القرار
@@ -1331,6 +1336,7 @@ for (const key of Object.keys(WANT_RETURNS)) {
 const WANT_CONDITIONS = {
   gapTick: [
     '!WATCH || video.paused',
+    "w.swState === 'unfiltered'",
     'w.pace && w.paceTimer',
     "typeof boundary === 'number' && typeof landing === 'number' && now >= boundary - 0.12",
     'now < boundary',
@@ -1344,6 +1350,7 @@ const WANT_CONDITIONS = {
     'w.held',
   ],
   armGapJump: [
+    "w.swState === 'unfiltered'",
     'w.pace && w.paceTimer',
     '!isGap(at, kept) || at >= w.pace.landing',
     'w.gapTimer',
@@ -1354,6 +1361,7 @@ const WANT_CONDITIONS = {
   ],
   drift: [
     '!WATCH',
+    "w.swState === 'unfiltered'",
     'inc && !w.firstRun', // ج-٢ (0.3.0) + ج-٣-تحوّل: نبضة الطبقة لجلسات الخريطة وحدها — أول المعالجة لطبقتها الآلة
     "w.swState !== 'unfiltered' && video.muted === false", // ج-٣-تحوّل (§٢-2): تثبيت الكتم معلَّق في حالة بلا فلترة
     'w.pace',
@@ -1646,7 +1654,7 @@ const COUNT_WANT = {
   // انتقال فيها مُسجَّل في السجل المرئي والقرار نقّي مُفسَّد.
   // addEventListener 18→19: زرّ «أكمل دون فلترة» على طبقة الانتظار (§٢-2).
   // خيار أ (ClipChunkDeck): 4 مستمعات للمحطتين + مؤقت أولوية تلقائية (setTimeout) + microtask لواجهة loadedmetadata.
-  setInterval: 6, setTimeout: 11, on: 12, addEventListener: 23,
+  setInterval: 6, setTimeout: 11, on: 12, addEventListener: 24,
   requestAnimationFrame: 0, setImmediate: 0, queueMicrotask: 1,
   propHandlers: 0, timerProps: 7,
 };
@@ -2354,22 +2362,13 @@ const warResources = new Set(
   warEntries.flatMap((r) => (typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [])),
 );
 const pageInjected = [...src.matchAll(/chrome\.runtime\.getURL\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
-ok('ج-١: content.js يحقن أصلاً واحداً على الأقل في سياق الصفحة (وإلا فالفحص بلا موضوع)', pageInjected.length > 0);
-ok(`ج-١: المانيفست يعلن web_accessible_resources (الأصول المحقونة: ${pageInjected.join(' · ') || 'لا شيء'})`, pageInjected.every((a) => warResources.has(a)) && warResources.size > 0);
-for (const asset of pageInjected) {
-  ok(`ج-١: ${asset} مُعلن`, warResources.has(asset));
-}
+ok('ج-١: content.js لا يحقن أصولاً عبر chrome.runtime.getURL (أيقونة SVG مضمّنة — F-P2-03)', pageInjected.length === 0, pageInjected.join(' · '));
+ok('ج-١: المانيفست بلا web_accessible_resources (لا أصول إضافية مكشوفة للصفحة — F-P2-03)', warResources.size === 0, [...warResources].join(' · '));
 {
-  // مُفسَد الذات: بحذف المفتاح من المانيفست يجب أن يسقط فحص التغطية كله.
-  const stripped = JSON.parse(JSON.stringify(extManifest));
-  delete stripped.web_accessible_resources;
-  const strippedRes = new Set(
-    (Array.isArray(stripped.web_accessible_resources) ? stripped.web_accessible_resources : []).flatMap((r) =>
-      typeof r === 'string' ? [r] : r && Array.isArray(r.resources) ? r.resources : [],
-    ),
-  );
-  const fell = pageInjected.filter((a) => !strippedRes.has(a));
-  ok(`مُفسَد ج-١: حذف web_accessible_resources من المانيفست ⇒ الحارس يسقط (سقط: ${fell.length})`, pageInjected.length > 0 && fell.length === pageInjected.length);
+  // مُفسَد الذات: إضافة getURL في content.js يجب أن تسقط الفحص.
+  const mutatedSrc = src.replace('function observeRoots() {', "function observeRoots() { void chrome.runtime.getURL('icon128.png');");
+  const mutInjected = [...mutatedSrc.matchAll(/chrome\.runtime\.getURL\(\s*['"]([^'"]+)['"]\s*\)/g)].map((m) => m[1]);
+  ok(`مُفسَد ج-١: إضافة getURL في content.js ⇒ الحارس يسقط (سقط: ${mutInjected.length})`, mutatedSrc !== src && mutInjected.length > 0);
 }
 
 /* ── بلاغ المالك 2026-11-24 (عطل «المؤشر جارٍ الجلب لا يتوقف») ─────────────
@@ -2440,10 +2439,10 @@ for (const asset of pageInjected) {
   // الامتلاء يقرأ هدف الاقتطاع من الدالة النقية بالهامش الممرَّر.
   const growIdx = src.indexOf('await appendWithQuotaGuard(sb, hexToBytes(f.data), frontSecs)');
   ok('عطل ٢: مضخّة الملف النامي تنتظر aheadRoom قبل الإلحاق',
-    growIdx >= 0 && src.slice(Math.max(0, growIdx - 300), growIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+    growIdx >= 0 && src.slice(Math.max(0, growIdx - 300), growIdx).includes('waitForAheadRoom(sb, frontSecs,'));
   const unitIdx = src.indexOf('await appendUnit(k, bytes)');
   ok('عطل ٢: مضخّة الوحدات تنتظر aheadRoom قبل الإلحاق',
-    unitIdx >= 0 && src.slice(Math.max(0, unitIdx - 300), unitIdx).includes('waitForAheadRoom(sb, frontSecs)'));
+    unitIdx >= 0 && src.slice(Math.max(0, unitIdx - 300), unitIdx).includes('waitForAheadRoom(sb, frontSecs,'));
   const quotaBlock = extractBlock(src, 'async function appendWithQuotaGuard');
   ok('عطل ٢: حارس الامتلاء يقرأ هدف الاقتطاع من quotaTrimTarget', !!quotaBlock && quotaBlock.body.includes('quotaTrimTarget(frontSecs(), end, OVERLAY_KEEP_BEHIND_SECS)'));
 }

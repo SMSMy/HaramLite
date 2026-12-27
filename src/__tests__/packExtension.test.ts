@@ -29,7 +29,7 @@ type ManifestShape = {
   manifest_version: number;
   version: string;
   key?: string;
-  browser_specific_settings?: { gecko?: { id?: string } };
+  browser_specific_settings?: { gecko?: { id?: string; strict_min_version?: string } };
   background?: { service_worker?: string; scripts?: string[] };
   web_accessible_resources?: Array<string | { resources: string[]; matches: string[] }>;
 };
@@ -43,18 +43,14 @@ const SOURCE_MANIFEST = JSON.parse(SOURCE_MANIFEST_RAW) as ManifestShape;
 function assertFirefoxContract(mf: ManifestShape) {
   expect(mf.key).toBeUndefined();
   expect(mf.browser_specific_settings?.gecko?.id).toBe('haramlite_bridge@harammute.app');
+  expect(mf.browser_specific_settings?.gecko?.strict_min_version).toBe('140.0');
   expect(mf.background).toEqual({ scripts: ['background.js'] });
   expect(mf.background?.service_worker).toBeUndefined();
-  expect(Array.isArray(mf.web_accessible_resources)).toBe(true);
-  expect(typeof mf.web_accessible_resources?.[0]).toBe('object');
-  expect(mf.web_accessible_resources?.[0]).toEqual({
-    resources: ['icon128.png'],
-    matches: ['*://*.youtube.com/*'],
-  });
+  expect(mf.web_accessible_resources).toBeUndefined();
 }
 
 describe('إ1 · pack-extension manifestForTarget', () => {
-  it('هدف firefox: يحوّل background.service_worker إلى scripts ويُبقي web_accessible_resources بصيغة MV3 كائن', () => {
+  it('هدف firefox: يحوّل background.service_worker إلى scripts ويُبقي gecko strict_min_version', () => {
     const ff = manifestForTarget(SOURCE_MANIFEST, 'firefox');
     assertFirefoxContract(ff);
   });
@@ -64,8 +60,7 @@ describe('إ1 · pack-extension manifestForTarget', () => {
     expect(ch.key).toBeUndefined();
     expect(ch.browser_specific_settings).toBeUndefined();
     expect(ch.background).toEqual({ service_worker: 'background.js' });
-    expect(Array.isArray(ch.web_accessible_resources)).toBe(true);
-    expect(typeof ch.web_accessible_resources?.[0]).toBe('object');
+    expect(ch.web_accessible_resources).toBeUndefined();
   });
 
   it('مُفسَد مقيس: إبقاء service_worker في هدف firefox يُسقط التحقّق', () => {

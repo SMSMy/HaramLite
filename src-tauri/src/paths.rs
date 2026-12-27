@@ -47,6 +47,12 @@ fn resolve_data_dir(
         .join(APP_DIR_NAME)
 }
 
+/// True when an explicit `HARAMLITE_DATA_DIR` override is active (tests / CLI).
+/// When active, legacy `%APPDATA%` migration must be skipped entirely.
+pub fn is_data_dir_override_active(override_dir: Option<&str>) -> bool {
+    override_dir.map(|d| !d.trim().is_empty()).unwrap_or(false)
+}
+
 /// The pre-2026-09-11 location (`%APPDATA%`, roaming). Read only, for the
 /// one-time migration and as a read fallback if that migration ever fails.
 pub fn legacy_dir() -> PathBuf {
@@ -86,7 +92,10 @@ pub fn is_installed_dir(exe_dir: &Path, install_dirs: &[String]) -> bool {
         .any(|d| normalize_dir_key(Path::new(d)) == target)
 }
 
-/// Extract parent directory from a Windows UninstallString (`"C:\...\uninstall.exe" /NS`).
+/// Returns true when running as a portable build (exe dir does not match any
+/// registered Windows NSIS Uninstall entry for HaramLite).
+/// Extract parent directory from a Windows UninstallString (`"C:\...\uninstall.exe" /NS`
+/// or unquoted `C:\Program Files\HaramLite\uninstall.exe /S`).
 pub fn extract_exe_dir_from_uninstall_string(uninstall_string: &str) -> Option<String> {
     let raw = uninstall_string.trim();
     if raw.is_empty() {
@@ -95,7 +104,36 @@ pub fn extract_exe_dir_from_uninstall_string(uninstall_string: &str) -> Option<S
     let path_str = if let Some(stripped) = raw.strip_prefix('"') {
         stripped.split('"').next().unwrap_or("").trim()
     } else {
-        raw.split_whitespace().next().unwrap_or("")
+        let bytes = raw.as_bytes();
+        let mut exe_end: Option<usize> = None;
+        for i in 0..bytes.len().saturating_sub(3) {
+            if bytes[i] == b'.'
+                && bytes[i + 1].eq_ignore_ascii_case(&b'e')
+                && bytes[i + 2].eq_ignore_ascii_case(&b'x')
+                && bytes[i + 3].eq_ignore_ascii_case(&b'e')
+            {
+                let after = i + 4;
+                if after == bytes.len() || bytes[after].is_ascii_whitespace() {
+                    exe_end = Some(after);
+                    break;
+                }
+            }
+        }
+        if let Some(end) = exe_end {
+            raw[..end].trim()
+        } else {
+            // No .exe boundary found: strip trailing flag tokens starting with ' /' or ' -'.
+            let mut end = raw.len();
+            while let Some(pos) = raw[..end].rfind([' ', '\t']) {
+                let tail = &raw[pos + 1..end];
+                if tail.starts_with('/') || tail.starts_with('-') {
+                    end = pos;
+                } else {
+                    break;
+                }
+            }
+            raw[..end].trim()
+        }
     };
     if path_str.is_empty() {
         return None;
@@ -275,10 +313,15 @@ fn walk(root: &Path) -> Vec<PathBuf> {
         };
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            let Ok(ft) = e.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
                 stack.push(p);
-            } else if let Ok(rel) = p.strip_prefix(root) {
-                out.push(rel.to_path_buf());
+            } else if ft.is_file() {
+                if let Ok(rel) = p.strip_prefix(root) {
+                    out.push(rel.to_path_buf());
+                }
             }
         }
     }
@@ -447,5 +490,24 @@ mod tests {
             ),
             Some(r"C:\Users\u\AppData\Local\HaramLite".to_string())
         );
+        // Unquoted paths containing spaces (NSIS / Program Files).
+        assert_eq!(
+            extract_exe_dir_from_uninstall_string(r"C:\Program Files\HaramLite\uninstall.exe /S"),
+            Some(r"C:\Program Files\HaramLite".to_string())
+        );
+        assert_eq!(
+            extract_exe_dir_from_uninstall_string(
+                r"C:\Program Files\HaramLite\Uninstall.EXE /NS /S"
+            ),
+            Some(r"C:\Program Files\HaramLite".to_string())
+        );
+        assert_eq!(
+            extract_exe_dir_from_uninstall_string(r"C:\Program Files\HaramLite\uninstall.exe"),
+            Some(r"C:\Program Files\HaramLite".to_string())
+        );
+        assert_eq!(extract_exe_dir_from_uninstall_string("   "), None);
+        assert!(is_data_dir_override_active(Some("C:\\tmp\\hl")));
+        assert!(!is_data_dir_override_active(Some("   ")));
+        assert!(!is_data_dir_override_active(None));
     }
 }

@@ -94,7 +94,7 @@
           <div>
             <h3 class="text-base font-bold text-cream-text mb-1.5" data-i18n-ar="الفصل بالذكاء الاصطناعي (البشري عن الموسيقى)" data-i18n-en="AI separation (voice from music)">الفصل بالذكاء الاصطناعي (البشري عن الموسيقى)</h3>
             <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="يُبنى نموذج ONNX محلياً من ملف موجود على جهازك (<code>UVR-MDX-NET-Voc_FT.onnx</code>) ويعمل داخل العملية نفسها عبر onnxruntime. لا يُرسَل أي صوت إلى أي خدمة استدلال." data-i18n-en="An ONNX model is built locally from a file on your machine (<code>UVR-MDX-NET-Voc_FT.onnx</code>) and runs in-process through onnxruntime. No audio is sent to any inference service.">يُبنى نموذج ONNX محلياً من ملف موجود على جهازك (<code>UVR-MDX-NET-Voc_FT.onnx</code>) ويعمل داخل العملية نفسها عبر onnxruntime. لا يُرسَل أي صوت إلى أي خدمة استدلال.</p>
-            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/separator.rs:20 · :357 · :377</p>
+            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/separator.rs:20 · :769 · :1802</p>
           </div>
         </div>
       </div>
@@ -105,7 +105,7 @@
           <div>
             <h3 class="text-base font-bold text-cream-text mb-1.5" data-i18n-ar="ffmpeg للوسائط — نسخة محلية داخل مجلد التطبيق" data-i18n-en="ffmpeg for media — a local copy inside the app folder">ffmpeg للوسائط — نسخة محلية داخل مجلد التطبيق</h3>
             <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="فحص الملفات واستخراج الصوت والتصدير النهائي كلها عبر <code>ffmpeg</code> و<code>ffprobe</code> المحليين؛ لا خدمة ترميز خارجية في أي خطوة." data-i18n-en="Probing, audio extraction and the final export all run through the local <code>ffmpeg</code> and <code>ffprobe</code> binaries; there is no external encoding service at any step.">فحص الملفات واستخراج الصوت والتصدير النهائي كلها عبر <code>ffmpeg</code> و<code>ffprobe</code> المحليين؛ لا خدمة ترميز خارجية في أي خطوة.</p>
-            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/media.rs:177 · :817 · src-tauri/src/repair.rs:48</p>
+            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/media.rs:319 · :1509 · src-tauri/src/repair.rs:53</p>
           </div>
         </div>
       </div>
@@ -116,7 +116,7 @@
           <div>
             <h3 class="text-base font-bold text-cream-text mb-1.5" data-i18n-ar="القصّ وكشف الصمت" data-i18n-en="Trimming and silence detection">القصّ وكشف الصمت</h3>
             <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="قياس الطاقة وكشف الصمت وقصّه دوالّ في التطبيق نفسه بلا أي استدعاء شبكي، ثم يُبنى الفيديو الناتج مع القطع." data-i18n-en="Energy measurement, silence detection and cutting are functions inside the app itself with no network call at all, then the resulting video is built with those cuts.">قياس الطاقة وكشف الصمت وقصّه دوالّ في التطبيق نفسه بلا أي استدعاء شبكي، ثم يُبنى الفيديو الناتج مع القطع.</p>
-            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/silence.rs:133 · src-tauri/src/media.rs:817</p>
+            <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/silence.rs:249 · src-tauri/src/media.rs:1509</p>
           </div>
         </div>
       </div>
@@ -143,7 +143,7 @@
       <span data-i18n-ar="السؤال ٢ — قائمة مغلقة" data-i18n-en="Question 2 — a closed list">السؤال ٢ — قائمة مغلقة</span>
     </div>
     <h2 class="text-2xl sm:text-3xl font-bold text-cream-text mb-3" data-i18n-ar="ما الذي يتصل بالإنترنت؟" data-i18n-en="What reaches the internet?">ما الذي يتصل بالإنترنت؟</h2>
-    <p class="text-sand-400 text-sm mb-6" data-i18n-ar="جهة واحدة فقط: <b>GitHub</b> — والرابط الذي تلصقه أنت. كل ما يلي هو كل ما يمكن للشيفرة أن تناديه، ولكل سطر شرطه ومَن يطلبه." data-i18n-en="One destination only: <b>GitHub</b> — plus the link you paste yourself. Everything below is everything the code can call, with its condition and who triggers it.">جهة واحدة فقط: <b>GitHub</b> — والرابط الذي تلصقه أنت. كل ما يلي هو كل ما يمكن للشيفرة أن تناديه، ولكل سطر شرطه ومَن يطلبه.</p>
+    <p class="text-sand-400 text-sm mb-6" data-i18n-ar="الوجهات الأساسية: <b>GitHub</b> — والرابط الذي تلصقه أنت، مع اختياري تيليجرام (<code>api.telegram.org</code>) ووسيط <code>tg.haramlite.com</code> إن فعّلتهما فقط." data-i18n-en="Core destinations: <b>GitHub</b> — plus the link you paste yourself, with optional Telegram (<code>api.telegram.org</code>) and the <code>tg.haramlite.com</code> broker only if you enable them.">الوجهات الأساسية: <b>GitHub</b> — والرابط الذي تلصقه أنت، مع اختياري تيليجرام (<code>api.telegram.org</code>) ووسيط <code>tg.haramlite.com</code> إن فعّلتهما فقط.</p>
 
     <div class="glass-card rounded-2xl overflow-hidden">
       <div class="overflow-x-auto">
@@ -163,8 +163,8 @@
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="فحص تحديث التطبيق" data-i18n-en="Checking the app update">فحص تحديث التطبيق</td>
-              <td class="p-3 align-top" data-i18n-ar="واجهة GitHub العامة — قراءة آخر إصدار فقط" data-i18n-en="The public GitHub API — reading the latest release only">واجهة GitHub العامة — قراءة آخر إصدار فقط</td>
-              <td class="p-3 align-top" data-i18n-ar="عند الإقلاع بفحص صامت يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء، أو عند ضغطك زرّ الفحص (ينادي دائماً)." data-i18n-en="At startup as a silent check that reads a 24-hour cache first so the call does not repeat, or when you press the check button (which always calls).">عند الإقلاع بفحص صامت يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء، أو عند ضغطك زرّ الفحص (ينادي دائماً).</td>
+              <td class="p-3 align-top" data-i18n-ar="GitHub Releases — قراءة latest.json الموقّع أولاً ثم واجهة GitHub احتياطاً" data-i18n-en="GitHub Releases — reading signed latest.json first, then the GitHub API as fallback">GitHub Releases — قراءة latest.json الموقّع أولاً ثم واجهة GitHub احتياطاً</td>
+              <td class="p-3 align-top" data-i18n-ar="عند الإقلاع بفحص صامت يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء، أو عند ضغطك زرّ الفحص (ينادي دائماً)؛ ثم يثبّت التنزيل عبر <code>tauri_plugin_updater</code> بتحقّق <code>minisign</code> عند تأكيدك." data-i18n-en="At startup as a silent check that reads a 24-hour cache first so the call does not repeat, or when you press the check button (which always calls); updates then install via <code>tauri_plugin_updater</code> with <code>minisign</code> verification on your confirmation.">عند الإقلاع بفحص صامت يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء، أو عند ضغطك زرّ الفحص (ينادي دائماً)؛ ثم يثبّت التنزيل عبر <code>tauri_plugin_updater</code> بتحقّق <code>minisign</code> عند تأكيدك.</td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="فحص وتنزيل yt-dlp" data-i18n-en="Checking and downloading yt-dlp">فحص وتنزيل yt-dlp</td>
@@ -208,11 +208,10 @@
 
     <div class="mt-6 p-4 rounded-xl bg-coal-850/80 border border-coal-700/60">
       <div class="text-status-ok font-bold text-xs mb-1.5 flex items-center gap-1.5">
-        <span class="material-symbols-outlined text-[15px]">cloud_off</span>
-        <span data-i18n-ar="التحديث الذاتي للتطبيق: معطّل" data-i18n-en="The app's self-updater: switched off">التحديث الذاتي للتطبيق: معطّل</span>
-      </div>
-      <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="مفتاح المحدّث في إعدادات البناء موضوع على <code>active: false</code> ولا تُنشأ ملفات تحديث موقّعة — فالتطبيق لا ينزّل نفسه ولن يستبدل ملفاته من تلقاء نفسه. وهذا سبب إزالة زرّ التحديث القديم في 0.2.4: كان ينادي قناة لا وجود لها." data-i18n-en="The updater flag in the build configuration is set to <code>active: false</code> and no signed update artifacts are produced — the app does not download itself and will not replace its own files. That is also why the old update button was removed in 0.2.4: it called a channel that does not exist.">مفتاح المحدّث في إعدادات البناء موضوع على <code>active: false</code> ولا تُنشأ ملفات تحديث موقّعة — فالتطبيق لا ينزّل نفسه ولن يستبدل ملفاته من تلقاء نفسه. وهذا سبب إزالة زرّ التحديث القديم في 0.2.4: كان ينادي قناة لا وجود لها.</p>
-      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/tauri.conf.json (updater.active) · src-tauri/src/update_check.rs:3</p>
+        <span class="material-symbols-outlined text-[15px]">verified_user</span>
+        <span data-i18n-ar="التحديث الذاتي الموقَّع للتطبيق: مفعَّل" data-i18n-en="The app's signed self-updater: active">التحديث الذاتي الموقَّع للتطبيق: مفعَّل</span></div>
+      <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="مفتاح المحدّث في إعدادات البناء موضوع على <code>active: true</code> مع <code>createUpdaterArtifacts: true</code> وتوقيع <code>minisign</code> في <code>updater.key.pub</code>. للنسخ المثبَّتة يفحص <code>update_check.rs</code> كل ٢٤ ساعة عند الإقلاع (أو عند ضغطك زرّ الفحص دائماً) ويثبّت <code>tauri_plugin_updater</code> التنزيل والتثبيت (<code>downloadAndInstall</code>) عند تأكيدك؛ أما النسخة المحمولة فتُحدَّث يدوياً من صفحة الإصدارات." data-i18n-en="The updater flag in the build configuration is set to <code>active: true</code> with <code>createUpdaterArtifacts: true</code> and <code>minisign</code> signatures via <code>updater.key.pub</code>. For installed builds, <code>update_check.rs</code> checks every 24 hours at startup (or always when you press the check button), and <code>tauri_plugin_updater</code> downloads and installs (<code>downloadAndInstall</code>) upon your confirmation; portable builds still update manually from the releases page.">مفتاح المحدّث في إعدادات البناء موضوع على <code>active: true</code> مع <code>createUpdaterArtifacts: true</code> وتوقيع <code>minisign</code> في <code>updater.key.pub</code>. للنسخ المثبَّتة يفحص <code>update_check.rs</code> كل ٢٤ ساعة عند الإقلاع (أو عند ضغطك زرّ الفحص دائماً) ويثبّت <code>tauri_plugin_updater</code> التنزيل والتثبيت (<code>downloadAndInstall</code>) عند تأكيدك؛ أما النسخة المحمولة فتُحدَّث يدوياً من صفحة الإصدارات.</p>
+      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/tauri.conf.json (plugins.updater) · src-tauri/src/update_check.rs:425 · src-tauri/src/lib.rs:2075</p>
     </div>
 
     <div class="mt-4 p-4 rounded-xl bg-coal-850/80 border border-coal-700/60">
@@ -221,7 +220,7 @@
         <span data-i18n-ar="ثلاثة أمور لم يطلبها منك أحد" data-i18n-en="Three things nobody asked you for">ثلاثة أمور لم يطلبها منك أحد</span>
       </div>
       <p class="text-sand-400 text-xs leading-relaxed" data-i18n-ar="نذكرها صراحةً لأنها لا تنتظر نقرك: <b>(١)</b> فحص إصدار التطبيق عند كل إقلاع، لكنه يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء. <b>(٢)</b> فحص yt-dlp وتنزيله عند وجود أحدث، بوتيرة ٢٤ ساعة — ويمكن إيقافه من مفتاح في الإعدادات ← الأدوات والمساعدة. <b>(٣)</b> استدعاء ffmpeg محلياً عند تنزيل فيديو لدمج الصوت مع الصورة، وهو محلي لا شبكي." data-i18n-en="We state them plainly because they do not wait for a click: <b>(1)</b> an app-version check at every startup, which reads a 24-hour cache first so the call does not repeat. <b>(2)</b> a yt-dlp check-and-download at a 24-hour cadence — and a switch in Settings → Tools &amp; Help turns it off. <b>(3)</b> a local ffmpeg call when a video is downloaded, to merge audio with video: local, not network.">نذكرها صراحةً لأنها لا تنتظر نقرك: <b>(١)</b> فحص إصدار التطبيق عند كل إقلاع، لكنه يقرأ كاش ٢٤ ساعة أولاً فلا يتكرّر النداء. <b>(٢)</b> فحص yt-dlp وتنزيله عند وجود أحدث، بوتيرة ٢٤ ساعة — ويمكن إيقافه من مفتاح في الإعدادات ← الأدوات والمساعدة. <b>(٣)</b> استدعاء ffmpeg محلياً عند تنزيل فيديو لدمج الصوت مع الصورة، وهو محلي لا شبكي.</p>
-      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/lib.rs:1089 · src/main.ts:267 · src/aboutUpdate.ts:5 · src-tauri/src/yt_dlp.rs:140 · docs/PRIVACY.html:71</p>
+      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/lib.rs:2284 · src-tauri/src/update_check.rs:425 · src-tauri/src/yt_dlp.rs:1507 · src-tauri/src/media.rs:505 · docs/PRIVACY.html:67</p>
     </div>
   </div>
 </section>
@@ -271,10 +270,10 @@
       <ul class="text-sand-400 text-xs leading-relaxed list-disc ps-5 space-y-1">
         <li data-i18n-ar="الرابط الذي تلصقه أنت (عند طلب التنزيل) — وهو ما يجعله yt-dlp يصل إلى الفيديو." data-i18n-en="The link you paste yourself (when you ask for a download) — it is what lets yt-dlp reach the video.">الرابط الذي تلصقه أنت (عند طلب التنزيل) — وهو ما يجعله yt-dlp يصل إلى الفيديو.</li>
         <li data-i18n-ar="طلب قراءة آخر إصدار من واجهة GitHub العامة — بلا أي بيانات عنك، ومعرّف البرنامج فقط في ترويسة الطلب." data-i18n-en="A request to read the latest release from the public GitHub API — no data about you, only the app identifier in the request header.">طلب قراءة آخر إصدار من واجهة GitHub العامة — بلا أي بيانات عنك، ومعرّف البرنامج فقط في ترويسة الطلب.</li>
-        <li data-i18n-ar="رسائل بوت تيليجرام إن فعّلته أنت بنفسك — عبر خوادم تيليجرام." data-i18n-en="Telegram bot messages if you enabled it yourself — through Telegram servers.">رسائل بوت تيليجرام إن فعّلته أنت بنفسك — عبر خوادم تيليجرام.</li>
+        <li data-i18n-ar="رسائل بوت تيليجرام إن فعّلته أنت بنفسك — عبر خوادم تيليجرام — ووسيط الربط التلقائي بالباركود <code>tg.haramlite.com</code> إن اخترته." data-i18n-en="Telegram bot messages if you enabled it yourself — through Telegram servers — and the optional QR pairing broker <code>tg.haramlite.com</code> if you opt into it.">رسائل بوت تيليجرام إن فعّلته أنت بنفسك — عبر خوادم تيليجرام — ووسيط الربط التلقائي بالباركود <code>tg.haramlite.com</code> إن اخترته.</li>
       </ul>
       <p class="text-sand-500 text-[11px] mt-2" data-i18n-ar="ولا شيء غيرها: لا اسم، ولا بريد، ولا سجل تصفح، ولا محتوى ملفاتك." data-i18n-en="And nothing else: no name, no email, no browsing history, no content of your files.">ولا شيء غيرها: لا اسم، ولا بريد، ولا سجل تصفح، ولا محتوى ملفاتك.</p>
-      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/update_check.rs:23 · :28 · src-tauri/src/settings.rs:64 · docs/PRIVACY.html:87</p>
+      <p class="text-sand-500 text-[11px] mt-1.5 font-mono-code">src-tauri/src/update_check.rs:25 · :425 · src-tauri/src/settings.rs:145 · docs/PRIVACY.html:92</p>
     </div>
   </div>
 </section>
@@ -287,7 +286,7 @@
       <span data-i18n-ar="تقرير الصلاحيات" data-i18n-en="The permissions report">تقرير الصلاحيات</span>
     </div>
     <h2 class="text-2xl sm:text-3xl font-bold text-cream-text mb-3" data-i18n-ar="صلاحيات إضافة المتصفح — ولماذا كل واحدة" data-i18n-en="The browser extension's permissions — and why each one">صلاحيات إضافة المتصفح — ولماذا كل واحدة</h2>
-    <p class="text-sand-400 text-sm mb-6" data-i18n-ar="هذه هي الصلاحيات الأربع كاملة كما تُعلَن في ملف الإضافة، ومكتوبة هنا كما قُدِّمت إلى متجر كروم. لا صلاحية خامسة." data-i18n-en="These are all four permissions exactly as declared in the extension manifest, written here as they were submitted to the Chrome Web Store. There is no fifth.">هذه هي الصلاحيات الأربع كاملة كما تُعلَن في ملف الإضافة، ومكتوبة هنا كما قُدِّمت إلى متجر كروم. لا صلاحية خامسة.</p>
+    <p class="text-sand-400 text-sm mb-6" data-i18n-ar="هذه هي الصلاحيات الأربع كاملة كما تُعلَن في ملف الإضافة، إضافة إلى نطاق سكربت المحتوى على <code>https://*.youtube.com/*</code> فقط (ولا يعلن البيان أي <code>host_permissions</code>). لا صلاحية خامسة." data-i18n-en="These are all four permissions verbatim as declared in the extension manifest, plus the HTTPS-only content-script scope <code>https://*.youtube.com/*</code> (no <code>host_permissions</code> are declared). There is no fifth.">هذه هي الصلاحيات الأربع كاملة كما تُعلَن في ملف الإضافة، إضافة إلى نطاق سكربت المحتوى على <code>https://*.youtube.com/*</code> فقط (ولا يعلن البيان أي <code>host_permissions</code>). لا صلاحية خامسة.</p>
 
     <div class="glass-card rounded-2xl overflow-hidden">
       <div class="overflow-x-auto">
@@ -312,7 +311,11 @@
               <td class="p-3 align-top" data-i18n-ar="«قراءة رابط التبويب النشط لحظة نقر المستخدم على الإضافة فقط، لتسليمه إلى تطبيقه المكتبي. لا وصول في الخلفية، ولا سجل تصفح، ولا وصول إلى أي تبويب أو موقع آخر.»" data-i18n-en="&quot;Reads the URL of the active tab only at the moment the user clicks the extension, so that URL can be handed to their desktop app for processing. There is no background access, no browsing-history access and no access to any other tab or site.&quot;">«قراءة رابط التبويب النشط لحظة نقر المستخدم على الإضافة فقط، لتسليمه إلى تطبيقه المكتبي. لا وصول في الخلفية، ولا سجل تصفح، ولا وصول إلى أي تبويب أو موقع آخر.»</td>
             </tr>
             <tr class="border-t border-coal-700/60">
-              <td class="p-3 align-top"><code class="text-clay">*://*.youtube.com/*</code></td>
+              <td class="p-3 align-top"><code class="text-clay">storage</code></td>
+              <td class="p-3 align-top" data-i18n-ar="«حفظ تفضيلين محليين فقط على جهاز المستخدم: وضع المعالجة (Song/Clip) ولغة الواجهة، ضمن <code>chrome.storage.local</code>. لا يُرسَل أي شيء إلى أي خادم.»" data-i18n-en="&quot;Stores only two local preferences on the user's own machine: processing mode (Song/Clip) and interface language in <code>chrome.storage.local</code>. Nothing is sent to any server.&quot;">«حفظ تفضيلين محليين فقط على جهاز المستخدم: وضع المعالجة (Song/Clip) ولغة الواجهة، ضمن <code>chrome.storage.local</code>. لا يُرسَل أي شيء إلى أي خادم.»</td>
+            </tr>
+            <tr class="border-t border-coal-700/60">
+              <td class="p-3 align-top"><code class="text-clay">https://*.youtube.com/*</code></td>
               <td class="p-3 align-top" data-i18n-ar="«سكربت محتوى يعمل على صفحات يوتيوب فقط لإضافة زرّين إلى المشغّل («عالج هذا الفيديو» و«شاهد بعد إزالة الموسيقى») وتشغيل الصوت المعالَج محلياً بتزامن مع الفيديو. لا يقرأ محتوى آخر، ولا يُرسل شيئاً خارج الجهاز.»" data-i18n-en="&quot;A content script runs on YouTube pages only, to add two buttons to the video player ('process this video' and 'watch without music') and to play the audio that was processed locally on the user's machine in sync with the page video. It reads no other content on the page, stores nothing, downloads nothing itself, and never sends anything off the device.&quot;">«سكربت محتوى يعمل على صفحات يوتيوب فقط لإضافة زرّين إلى المشغّل («عالج هذا الفيديو» و«شاهد بعد إزالة الموسيقى») وتشغيل الصوت المعالَج محلياً بتزامن مع الفيديو. لا يقرأ محتوى آخر، ولا يُرسل شيئاً خارج الجهاز.»</td>
             </tr>
           </tbody>
@@ -361,55 +364,55 @@
           <tbody class="text-sand-400">
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="الفصل يعمل محلياً بنموذج ONNX من ملف على جهازك" data-i18n-en="Separation runs locally with an ONNX model from a file on your machine">الفصل يعمل محلياً بنموذج ONNX من ملف على جهازك</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L20" target="_blank" rel="noopener">separator.rs:20</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L357" target="_blank" rel="noopener">:357</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L377" target="_blank" rel="noopener">:377</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L20" target="_blank" rel="noopener">separator.rs:20</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L769" target="_blank" rel="noopener">:769</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/separator.rs#L1802" target="_blank" rel="noopener">:1802</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="فحص الملفات والتصدير عبر ffmpeg وffprobe المحليين" data-i18n-en="Probing and export run through the local ffmpeg and ffprobe">فحص الملفات والتصدير عبر ffmpeg وffprobe المحليين</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/media.rs#L177" target="_blank" rel="noopener">media.rs:177</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/media.rs#L817" target="_blank" rel="noopener">:817</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/media.rs#L319" target="_blank" rel="noopener">media.rs:319</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/media.rs#L1509" target="_blank" rel="noopener">:1509</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="القصّ وكشف الصمت دوالّ محلية" data-i18n-en="Trimming and silence detection are local functions">القصّ وكشف الصمت دوالّ محلية</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/silence.rs#L133" target="_blank" rel="noopener">silence.rs:133</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/silence.rs#L249" target="_blank" rel="noopener">silence.rs:249</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
-              <td class="p-3 align-top" data-i18n-ar="وجهة الشبكة الوحيدة في الشيفرة هي GitHub" data-i18n-en="The only network destination in the code is GitHub">وجهة الشبكة الوحيدة في الشيفرة هي GitHub</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L23" target="_blank" rel="noopener">update_check.rs:23</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L28" target="_blank" rel="noopener">yt_dlp.rs:28</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/repair.rs#L13" target="_blank" rel="noopener">repair.rs:13</a></td>
+              <td class="p-3 align-top" data-i18n-ar="وجهة التحديث والإصلاح الأساسية هي GitHub، مع اختياري تيليجرام ووسيط tg.haramlite.com عند تفعيلهما" data-i18n-en="GitHub is the primary update and repair destination, plus optional Telegram and tg.haramlite.com broker when enabled">وجهة التحديث والإصلاح الأساسية هي GitHub، مع اختياري تيليجرام ووسيط tg.haramlite.com عند تفعيلهما</td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L22" target="_blank" rel="noopener">update_check.rs:22</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L29" target="_blank" rel="noopener">yt_dlp.rs:29</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/repair.rs#L13" target="_blank" rel="noopener">repair.rs:13</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="فحص التحديث عند الإقلاع بلا تكرار بفضل كاش ٢٤ ساعة" data-i18n-en="The startup update check does not repeat thanks to a 24-hour cache">فحص التحديث عند الإقلاع بلا تكرار بفضل كاش ٢٤ ساعة</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L237" target="_blank" rel="noopener">update_check.rs:237</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L33" target="_blank" rel="noopener">update_check.rs:33</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L313" target="_blank" rel="noopener">:313</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L425" target="_blank" rel="noopener">:425</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="فحص yt-dlp وتنزيله بوتيرة ٢٤ ساعة عند الإقلاع" data-i18n-en="The yt-dlp check and download run on a 24-hour cadence at startup">فحص yt-dlp وتنزيله بوتيرة ٢٤ ساعة عند الإقلاع</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/lib.rs#L1089" target="_blank" rel="noopener">lib.rs:1089</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L140" target="_blank" rel="noopener">yt_dlp.rs:140</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L269" target="_blank" rel="noopener">:269</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/lib.rs#L2284" target="_blank" rel="noopener">lib.rs:2284</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L33" target="_blank" rel="noopener">yt_dlp.rs:33</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/yt_dlp.rs#L1507" target="_blank" rel="noopener">:1507</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="إصلاح المكوّنات ينزّل من GitHub ويتحقّق من SHA-256" data-i18n-en="Component repair downloads from GitHub and verifies SHA-256">إصلاح المكوّنات ينزّل من GitHub ويتحقّق من SHA-256</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/repair.rs#L119" target="_blank" rel="noopener">repair.rs:119</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/repair.rs#L53" target="_blank" rel="noopener">repair.rs:53</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/repair.rs#L308" target="_blank" rel="noopener">:308</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
-              <td class="p-3 align-top" data-i18n-ar="تحديث التطبيق الذاتي معطّل في إعدادات البناء" data-i18n-en="The app self-updater is switched off in the build configuration">تحديث التطبيق الذاتي معطّل في إعدادات البناء</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/tauri.conf.json" target="_blank" rel="noopener">tauri.conf.json</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/update_check.rs#L3" target="_blank" rel="noopener">update_check.rs:3</a></td>
+              <td class="p-3 align-top" data-i18n-ar="التحديث الذاتي الموقَّع مفعَّل (active: true، توقيع minisign عبر tauri_plugin_updater)" data-i18n-en="Signed in-app updater is active (active: true, minisign verification via tauri_plugin_updater)">التحديث الذاتي الموقَّع مفعَّل (active: true، توقيع minisign عبر tauri_plugin_updater)</td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/tauri.conf.json" target="_blank" rel="noopener">tauri.conf.json</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/lib.rs#L2075" target="_blank" rel="noopener">lib.rs:2075</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="الإعدادات والسجلات محلية في %LOCALAPPDATA%" data-i18n-en="Settings and logs are local, under %LOCALAPPDATA%">الإعدادات والسجلات محلية في %LOCALAPPDATA%</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/paths.rs#L20" target="_blank" rel="noopener">paths.rs:20</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/docs/PRIVACY.html#L87" target="_blank" rel="noopener">PRIVACY.html:87</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/paths.rs#L20" target="_blank" rel="noopener">paths.rs:20</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/docs/PRIVACY.html#L86" target="_blank" rel="noopener">PRIVACY.html:86</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="بوت تيليجرام مطفأ افتراضياً" data-i18n-en="The Telegram bot is off by default">بوت تيليجرام مطفأ افتراضياً</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/settings.rs#L64" target="_blank" rel="noopener">settings.rs:64</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/src-tauri/src/settings.rs#L145" target="_blank" rel="noopener">settings.rs:145</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="الصلاحيات الأربع بحرفها ولماذا كل واحدة" data-i18n-en="The four permissions verbatim and why each one">الصلاحيات الأربع بحرفها ولماذا كل واحدة</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/manifest.json#L7" target="_blank" rel="noopener">manifest.json:7</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/manifest.json#L8" target="_blank" rel="noopener">manifest.json:8</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/manifest.json#L14" target="_blank" rel="noopener">:14</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="سياسة أمان المحتوى تقصر السكربتات على الحزمة" data-i18n-en="The content security policy restricts scripts to the package">سياسة أمان المحتوى تقصر السكربتات على الحزمة</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/manifest.json#L32" target="_blank" rel="noopener">manifest.json:32</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/manifest.json#L37" target="_blank" rel="noopener">manifest.json:37</a></td>
             </tr>
             <tr class="border-t border-coal-700/60">
               <td class="p-3 align-top" data-i18n-ar="الإضافة لا تُجري أي طلب شبكة" data-i18n-en="The extension makes no network request">الإضافة لا تُجري أي طلب شبكة</td>
-              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/background.js#L3" target="_blank" rel="noopener">background.js:3</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/content.js#L25" target="_blank" rel="noopener">content.js:25</a></td>
+              <td class="p-3 align-top font-mono-code"><a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/background.js#L3" target="_blank" rel="noopener">background.js:3</a> · <a class="text-clay hover:underline" href="https://github.com/SMSMy/HaramLite/blob/main/browser-extension/content.js#L26" target="_blank" rel="noopener">content.js:26</a></td>
             </tr>
           </tbody>
         </table>
@@ -456,11 +459,11 @@
 </div>
 <nav class="flex flex-col items-center sm:items-start gap-unit">
 <span class="font-label-sm text-label-sm uppercase tracking-widest text-clay-accent font-bold mb-1" data-i18n-ar="الموقع" data-i18n-en="Site">الموقع</span>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="download" href="#download" data-i18n-ar="التحميل" data-i18n-en="Download">التحميل</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="features" href="#features" data-i18n-ar="المميزات" data-i18n-en="Features">المميزات</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="whats-new" href="#whatsnew" data-i18n-ar="الجديد" data-i18n-en="What&#39;s new">الجديد</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="privacy" href="#privacy" data-i18n-ar="الخصوصية" data-i18n-en="Privacy">الخصوصية</a>
-<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="developers" href="#dev" data-i18n-ar="للمطورين" data-i18n-en="Developers">للمطورين</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="download" href="/#download" data-i18n-ar="التحميل" data-i18n-en="Download">التحميل</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="features" href="/#features" data-i18n-ar="المميزات" data-i18n-en="Features">المميزات</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="whats-new" href="/#whatsnew" data-i18n-ar="الجديد" data-i18n-en="What&#39;s new">الجديد</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="privacy" href="/#privacy" data-i18n-ar="الخصوصية" data-i18n-en="Privacy">الخصوصية</a>
+<a class="font-label-sm text-label-sm text-on-surface-variant hover:text-cream-text transition-colors" data-path="developers" href="/#dev" data-i18n-ar="للمطورين" data-i18n-en="Developers">للمطورين</a>
 </nav>
 <nav class="flex flex-col items-center sm:items-start gap-unit">
 <span class="font-label-sm text-label-sm uppercase tracking-widest text-clay-accent font-bold mb-1" data-i18n-ar="مساعدة وقانوني" data-i18n-en="Help &amp; legal">مساعدة وقانوني</span>
@@ -474,7 +477,7 @@
 <div class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mt-stack-md pt-stack-md border-t border-border-muted text-center font-label-sm text-label-sm text-on-surface-variant" data-i18n-ar="صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية." data-i18n-en="Made with care for anyone who wants their content clean — and everything here is open source, free to use and build on.">صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية.</div>
 </footer>
 
-<script src="assets/lang.js"></script>
+<script src="assets/lang.js" defer></script>
 </body>
 
 </html>

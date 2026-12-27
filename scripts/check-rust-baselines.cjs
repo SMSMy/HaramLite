@@ -55,22 +55,40 @@ const baselinePath = path.resolve(argOf('baseline', path.join(ROOT, 'qa', 'rust-
 const update = argv.includes('--update');
 const quiet = argv.includes('--quiet');
 
-const cargo = (() => {
-  const probe = spawnSync('cargo', ['--version'], { encoding: 'utf8', windowsHide: true, shell: true });
-  if (!probe.error && probe.status === 0) return 'cargo';
+const TEST_NAME_RE = /^[A-Za-z0-9_:]+$/;
+
+function runCargoBin(bin, args, opts = {}) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    const q = (a) => (/[\s&|<>^()]/.test(String(a)) ? '"' + String(a).replace(/"/g, '""') + '"' : String(a));
+    const line = [bin, ...args].map(q).join(' ');
+    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], {
+      encoding: 'utf8', windowsHide: true, shell: false, windowsVerbatimArguments: true, ...opts,
+    });
+  }
+  return spawnSync(bin, args, { encoding: 'utf8', windowsHide: true, shell: false, ...opts });
+}
+
+function resolveCargo() {
+  const names = process.platform === 'win32' ? ['cargo.exe', 'cargo.cmd', 'cargo.bat'] : ['cargo'];
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const n of names) {
+      const p = path.join(dir, n);
+      if (fs.existsSync(p)) {
+        const r = runCargoBin(p, ['--version']);
+        if (!r.error && r.status === 0) return p;
+      }
+    }
+  }
   const home = process.env.USERPROFILE;
   const p = home ? path.join(home, '.cargo', 'bin', 'cargo.exe') : null;
   return p && fs.existsSync(p) ? p : null;
-})();
+}
+const cargo = resolveCargo();
 if (!cargo) { console.error('✗ صفر مدخل: cargo غير موجود (لا على PATH ولا في %USERPROFILE%\\.cargo\\bin)'); process.exit(2); }
 
-/** **نداء cargo عبر صدفة** (‏`shell: true`) لسببين مقيسين: (١) في ويندوز قد يكون `cargo.cmd`
- *  لا `.exe`، والـ`spawnSync` بلا صدفة **يرفض `.cmd`** (جُرِّب في بيئة الحارس المصنوعة فسقط
- *  «صفر مدخل»)، (٢) وبه يصير الحارس نفسه قابلاً للاختبار بـ`cargo` مزيّف. والوسائط كلها من عندنا
- *  بلا مدخل مستخدم، وتُقتبس صراحةً إن حملت فراغاً (مسار المستودع يحمل «HaramMute Desktop III»). */
 function cargoRun(args, opts = {}) {
-  const line = [cargo, ...args].map((a) => (/\s/.test(a) ? '"' + a + '"' : a)).join(' ');
-  return spawnSync(line, [], { encoding: 'utf8', windowsHide: true, shell: true, ...opts });
+  return runCargoBin(cargo, args, opts);
 }
 
 /** **الركود شرط قياس لا إعلام** (درس تكرّر خمس مرّات في يوم واحد): قياس خطّ أساس على شجرة
@@ -107,15 +125,15 @@ const toolchain = (() => {
  *
  *  **والمخرَج الخام يُقرأ لا الملخّص**: كل سطر JSON على حدة، ولا حكم من سطرَي cargo الختاميّين.
  *  وتُجمَع **الأخطاء** (`level:"error"`) بأسمائها — لا تُطوى في العدّ. */
-function clippyUniqueWarnings() {
-  const r = cargoRun(['clippy', '--all-targets', '--manifest-path', MANIFEST, '--message-format=json'],
+function clippyUniqueWarnings(denyWarnings = false) {
+  const extraArgs = denyWarnings ? ['--', '-D', 'warnings'] : [];
+  const r = cargoRun(['clippy', '--locked', '--all-targets', '--manifest-path', MANIFEST, '--message-format=json', ...extraArgs],
     { maxBuffer: 512 * 1024 * 1024 });
   if (r.error) return { error: r.error.message };
   const out = r.stdout || '';
   const seen = new Map();
   const errors = [];
   let parsed = 0;
-  let sawDiagnostic = 0;
   let buildOk = null;
   for (const line of out.split(/\r?\n/)) {
     const t = line.trim();
@@ -123,7 +141,6 @@ function clippyUniqueWarnings() {
     let j; try { j = JSON.parse(t); } catch { continue; }
     if (j.reason === 'build-finished') { buildOk = j.success !== false; continue; }
     if (j.reason !== 'compiler-message' || !j.message) continue;
-    sawDiagnostic++;
     const code = j.message.code?.code || '(بلا رمز)';
     const span = (j.message.spans || []).find((s) => s.is_primary) || (j.message.spans || [])[0] || {};
     const where = `${span.file_name || '?'}:${span.line_start || 0}:${span.column_start || 0}`;
@@ -137,7 +154,7 @@ function clippyUniqueWarnings() {
     parsed++;
     seen.set(`${code}|${where}`, true);
   }
-  if (sawDiagnostic === 0) return { error: 'لم يُقرأ تشخيص واحد من clippy (لا JSON في المخرَج)' };
+  if (buildOk === null) return { error: 'لم يُقرأ build-finished من clippy (لا JSON في المخرَج)' };
   return { unique: seen.size, keys: [...seen.keys()].sort(), raw: parsed, status: r.status, errors, buildOk };
 }
 
@@ -147,7 +164,7 @@ function clippyUniqueWarnings() {
  *  أعطى `0` سطر اختبار في المخرَج وثلاثة أسطر «test result:» وحدها، أي أن العدّ يعمل
  *  والجرد **أعمى**. فالنداء يُترك صاخباً، والمخرَج كله يُقرأ مرةً واحدة. */
 function rustTestTotals() {
-  const r = cargoRun(['test', '--manifest-path', MANIFEST],
+  const r = cargoRun(['test', '--locked', '--manifest-path', MANIFEST],
     { maxBuffer: 256 * 1024 * 1024 });
   const out = (r.stdout || '') + (r.stderr || '');
   if (r.error) return { error: r.error.message };
@@ -178,8 +195,32 @@ function rustTestTotals() {
   return { passed, failed, ignored, results, status: r.status, live, ignoredNames, extraFlagged, failDetail: failingTestDetail(out) };
 }
 
-
-const clippy = clippyUniqueWarnings();
+if (!update) {
+  if (!fs.existsSync(baselinePath)) {
+    console.error('✗ صفر مدخل: ملف خطّ الأساس مفقود: ' + baselinePath + ' — أنشئه بـ--update بعد مراجعة');
+    process.exit(2);
+  }
+  var base;
+  try { base = JSON.parse(fs.readFileSync(baselinePath, 'utf8')); } catch (e) {
+    console.error('✗ صفر مدخل: خطّ الأساس غير مقروء: ' + e.message); process.exit(2);
+  }
+  for (const k of ['clippy_unique_warnings', 'tests_passed', 'tests_ignored']) {
+    if (typeof base[k] !== 'number') { console.error('✗ صفر مدخل: حقل «' + k + '» مفقود من خطّ الأساس'); process.exit(2); }
+  }
+  /** **جرد الأسماء شرط قياس لا زيادة**: بلا `tests` لا تُقاس المجموعة، فيبقى الثقب
+   *  الذي أغلقته هذه النسخة مفتوحاً («اختبار تافه مكان الحارس» يمرّ). فلا يُقبل
+   *  خطّ أساس قديم بصمت — يُسمّى ويُطلب `--update`. */
+  if (!Array.isArray(base.tests)) {
+    console.error('✗ صفر مدخل: حقل «tests» مفقود من خطّ الأساس — لا يُقبل خطّ أساس بلا جرد أسماء؛ حدِّثه بـ--update');
+    process.exit(2);
+  }
+  if (base.tests.length === 0 || base.tests.some((n) => typeof n !== 'string' || !TEST_NAME_RE.test(n))) {
+    console.error('✗ صفر مدخل: حقل «tests» في خطّ الأساس ليس جرداً صالحاً (‏' + base.tests.length + ' مدخلاً)');
+    process.exit(2);
+  }
+}
+const denyWarnings = !update && typeof base !== 'undefined' && base.clippy_unique_warnings === 0;
+const clippy = clippyUniqueWarnings(denyWarnings);
 const tests = rustTestTotals();
 if (clippy.error || tests.error) {
   console.error('✗ صفر مدخل: ' + (clippy.error || tests.error));
@@ -210,28 +251,7 @@ if (update) {
   process.exit(0);
 }
 
-if (!fs.existsSync(baselinePath)) {
-  console.error('✗ صفر مدخل: ملف خطّ الأساس مفقود: ' + baselinePath + ' — أنشئه بـ--update بعد مراجعة');
-  process.exit(2);
-}
-let base;
-try { base = JSON.parse(fs.readFileSync(baselinePath, 'utf8')); } catch (e) {
-  console.error('✗ صفر مدخل: خطّ الأساس غير مقروء: ' + e.message); process.exit(2);
-}
-for (const k of ['clippy_unique_warnings', 'tests_passed', 'tests_ignored']) {
-  if (typeof base[k] !== 'number') { console.error('✗ صفر مدخل: حقل «' + k + '» مفقود من خطّ الأساس'); process.exit(2); }
-}
-/** **جرد الأسماء شرط قياس لا زيادة**: بلا `tests` لا تُقاس المجموعة، فيبقى الثقب
- *  الذي أغلقته هذه النسخة مفتوحاً («اختبار تافه مكان الحارس» يمرّ). فلا يُقبل
- *  خطّ أساس قديم بصمت — يُسمّى ويُطلب `--update`. */
-let baseNames = null;
-if (Array.isArray(base.tests)) {
-  if (base.tests.some((n) => typeof n !== 'string') || base.tests.length === 0) {
-    console.error('✗ صفر مدخل: حقل «tests» في خطّ الأساس ليس جرداً صالحاً (‏' + base.tests.length + ' مدخلاً)');
-    process.exit(2);
-  }
-  baseNames = new Set(base.tests);
-}
+let baseNames = new Set(base.tests);
 
 const reasons = [];
 /* **أخطاء clippy تسقط البوّابة أولاً** (البند ④): بوّابةٌ تُخضرّ على كودٍ يرفضه clippy ليست بوّابة.

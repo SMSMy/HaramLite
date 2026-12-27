@@ -38,13 +38,28 @@ const FILES = [
   'icon48.png',
   'icon128.png',
 ];
+const CONTENT_SRC_PARTS = [
+  'bridge-client.js',
+  'yt-ui.js',
+  'sync-engine.js',
+  'units-pump.js',
+  'clip-deck.js',
+  'watch-controller.js',
+];
+
+function assembleContentScript(extDir = EXT_DIR) {
+  const srcDir = path.join(extDir, 'src');
+  return Buffer.concat(CONTENT_SRC_PARTS.map((part) => fs.readFileSync(path.join(srcDir, part))));
+}
 
 function parseArgs(argv) {
-  const out = { target: 'chrome', out: null, unpacked: null };
+  const out = { target: 'chrome', out: null, unpacked: null, assemble: false, checkAssemble: false };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--target') out.target = String(argv[++i] || 'chrome').toLowerCase();
     else if (argv[i] === '--out') out.out = argv[++i];
     else if (argv[i] === '--unpacked') out.unpacked = argv[++i];
+    else if (argv[i] === '--assemble') out.assemble = true;
+    else if (argv[i] === '--check-assemble') out.checkAssemble = true;
   }
   if (!['chrome', 'firefox'].includes(out.target)) {
     console.error(`unknown --target ${out.target} (expected chrome|firefox)`);
@@ -151,8 +166,34 @@ function manifestForTarget(raw, target) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
+  const contentTarget = path.join(EXT_DIR, 'content.js');
+  if (args.assemble) {
+    const assembled = assembleContentScript(EXT_DIR);
+    fs.writeFileSync(contentTarget, assembled);
+    console.log(`assembled content.js (${assembled.length} bytes from ${CONTENT_SRC_PARTS.length} parts) → ${contentTarget}`);
+    return;
+  }
+  if (args.checkAssemble) {
+    const assembled = assembleContentScript(EXT_DIR);
+    const current = fs.readFileSync(contentTarget);
+    if (!assembled.equals(current)) {
+      console.error(`pack: browser-extension/content.js drifted from src/ parts (${current.length} vs assembled ${assembled.length} bytes) — run pnpm ext:assemble`);
+      process.exit(1);
+    }
+    console.log(`✓ browser-extension/content.js matches ${CONTENT_SRC_PARTS.length} modular src parts byte-for-byte (${assembled.length} bytes)`);
+    return;
+  }
   const manifestPath = path.join(EXT_DIR, 'manifest.json');
   const rawManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const srcDir = path.join(EXT_DIR, 'src');
+  if (fs.existsSync(srcDir)) {
+    const assembled = assembleContentScript(EXT_DIR);
+    const current = fs.readFileSync(contentTarget);
+    if (!assembled.equals(current)) {
+      console.error('pack: browser-extension/content.js is out of sync with src/ — run pnpm ext:assemble');
+      process.exit(1);
+    }
+  }
 
   // The popup shows its own version string (#49: it once showed v1.1.0 while
   // the manifest said 1.1.1). Refuse to pack a build that displays a
@@ -170,7 +211,12 @@ function main() {
 
   const manifest = manifestForTarget(rawManifest, args.target);
   if (args.target === 'firefox') {
-    const req = manifest.browser_specific_settings?.gecko?.data_collection_permissions?.required;
+    const gecko = manifest.browser_specific_settings?.gecko;
+    if (!gecko || typeof gecko.strict_min_version !== 'string' || !gecko.strict_min_version) {
+      console.error('pack: Firefox requires browser_specific_settings.gecko.strict_min_version');
+      process.exit(1);
+    }
+    const req = gecko.data_collection_permissions?.required;
     const valid = Array.isArray(req) && req.length > 0 && req.every((v) => typeof v === 'string' && v.length > 0)
       && (!req.includes('none') || req.length === 1);
     if (!valid) {
@@ -205,6 +251,28 @@ function main() {
   }
   for (const f of localeFiles) entries.push({ name: f.name, data: fs.readFileSync(f.abs) });
 
+  /* F-P2-34: verify all `_locales/<lang>/messages.json` (including `ar`) exist and
+   * all manifest assets exist in the packed entries. */
+  for (const loc of ['en', 'ar']) {
+    const p = path.join(localesDir, loc, 'messages.json');
+    if (!fs.existsSync(p)) {
+      console.error(`pack: missing required locale _locales/${loc}/messages.json`);
+      process.exit(1);
+    }
+  }
+  const entryNames = new Set(entries.map((e) => e.name));
+  const requiredAssets = new Set();
+  if (manifest.background?.service_worker) requiredAssets.add(manifest.background.service_worker);
+  for (const s of manifest.background?.scripts || []) requiredAssets.add(s);
+  for (const cs of manifest.content_scripts || []) for (const js of cs.js || []) requiredAssets.add(js);
+  if (manifest.action?.default_popup) requiredAssets.add(manifest.action.default_popup);
+  for (const ic of Object.values(manifest.icons || {})) requiredAssets.add(ic);
+  const missingAssets = [...requiredAssets].filter((a) => !entryNames.has(a));
+  if (missingAssets.length) {
+    console.error('pack: missing manifest assets: ' + missingAssets.join(', '));
+    process.exit(1);
+  }
+
   /* وكل `__MSG_key__` في المانيفست يجب أن يكون **معرَّفاً** في لغة الافتراض — وإلا فالمتصفّح
    *  يعرض الرمز كما هو. والفشل هنا **بصوت عالٍ** لا تحذيراً. */
   const defaultLocale = manifest.default_locale;
@@ -229,6 +297,17 @@ function main() {
 
   if (args.unpacked) {
     const dir = path.resolve(ROOT, args.unpacked);
+    const rel = path.relative(ROOT, dir);
+    // F-P2-34: harden --unpacked against deleting ROOT, EXT_DIR, or paths outside ROOT.
+    const relExt = path.relative(ROOT, EXT_DIR);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      console.error(`pack: refusing unsafe --unpacked path outside repo: ${dir}`);
+      process.exit(2);
+    }
+    if (dir === ROOT || dir === EXT_DIR || rel === '' || rel === relExt || relExt.startsWith(rel + path.sep)) {
+      console.error(`pack: refusing to wipe protected path: ${dir}`);
+      process.exit(2);
+    }
     fs.rmSync(dir, { recursive: true, force: true });
     for (const { name, data } of entries) {
       const dst = path.join(dir, name);

@@ -9,7 +9,11 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
 
-/** Keeps all resampling, chunk assembly, inference and WOLA work off Media3's playback thread. */
+/**
+ * Keeps all resampling, chunk assembly, inference and WOLA work off Media3's playback thread.
+ * Buffers full-band original mix and subtracts ONLY the upsampled gated 32 kHz music stem so
+ * high-frequency speech/harmonics (16-24 kHz) are preserved without 32 kHz round-trip loss.
+ */
 final class MssAudioWorker {
     interface Model {
         void prepare() throws Exception;
@@ -17,6 +21,9 @@ final class MssAudioWorker {
         float[] removeMusic(float[] analysisBlock, int generation) throws Exception;
 
         void reset(int generation);
+
+        default void close() {
+        }
     }
 
     interface Listener {
@@ -50,6 +57,7 @@ final class MssAudioWorker {
     private boolean modelPrepared;
     private MssDsp.StreamingResampler downsampler;
     private MssDsp.StreamingResampler upsampler;
+    private final MssDsp.FloatFrameQueue fullBandMix = new MssDsp.FloatFrameQueue();
     private final MssDsp.FloatFrameQueue pending32k = new MssDsp.FloatFrameQueue();
     private boolean firstOutputSent;
     private long inputFramesReceived;
@@ -137,28 +145,31 @@ final class MssAudioWorker {
     }
 
     private void drain() {
+        int activeGeneration;
+        synchronized (lock) {
+            activeGeneration = generation;
+        }
         try {
             while (true) {
                 InputBlock block;
                 int currentGeneration;
                 boolean shouldFinish;
+                boolean needsReset;
                 synchronized (lock) {
                     if (closed) {
                         return;
                     }
                     currentGeneration = generation;
+                    activeGeneration = currentGeneration;
                     block = input.pollFirst();
                     if (block != null) {
                         queuedInputBytes -= (long) block.samples.length * Short.BYTES;
                     }
                     shouldFinish = block == null && finishingGeneration == currentGeneration
                             && finishedGeneration != currentGeneration;
-                    if (block == null && !shouldFinish) {
-                        taskPosted = false;
-                        if (!input.isEmpty() || finishingGeneration == generation
-                                && finishedGeneration != generation) {
-                            postDrainLocked();
-                        }
+                    needsReset = currentGeneration != localGeneration
+                            && finishedGeneration != currentGeneration;
+                    if (block == null && !shouldFinish && !needsReset) {
                         return;
                     }
                 }
@@ -172,30 +183,51 @@ final class MssAudioWorker {
                     }
                 } else if (shouldFinish) {
                     finishInput(currentGeneration);
+                    boolean finishedCurrent;
                     synchronized (lock) {
-                        if (generation == currentGeneration) {
+                        finishedCurrent = !closed && generation == currentGeneration;
+                        if (finishedCurrent) {
                             finishedGeneration = currentGeneration;
                         }
                     }
-                    listener.onFinished(currentGeneration);
+                    if (finishedCurrent) {
+                        listener.onFinished(currentGeneration);
+                    }
                 }
             }
         } catch (Exception | LinkageError failure) {
-            int failedGeneration = generation;
+            boolean notifyFailure;
             synchronized (lock) {
-                if (failedGeneration == generation) {
+                notifyFailure = !closed && activeGeneration == generation;
+                if (notifyFailure) {
                     input.clear();
                     queuedInputBytes = 0;
                     finishingGeneration = -1;
-                    finishedGeneration = failedGeneration;
-                    taskPosted = false;
+                    finishedGeneration = activeGeneration;
                 }
             }
-            listener.onFailure(failedGeneration, failure);
+            if (notifyFailure) {
+                listener.onFailure(activeGeneration, failure);
+            }
+        } finally {
+            synchronized (lock) {
+                taskPosted = false;
+                if (!closed && hasPendingWorkLocked()) {
+                    postDrainLocked();
+                }
+            }
         }
     }
 
+    private boolean hasPendingWorkLocked() {
+        int currentGeneration = generation;
+        return !input.isEmpty()
+                || (finishingGeneration == currentGeneration && finishedGeneration != currentGeneration)
+                || (currentGeneration != localGeneration && finishedGeneration != currentGeneration);
+    }
+
     private void resetLocal(int nextGeneration) {
+        fullBandMix.clear();
         pending32k.clear();
         downsampler = new MssDsp.StreamingResampler(inputRate, 32_000);
         upsampler = new MssDsp.StreamingResampler(32_000, inputRate);
@@ -213,6 +245,7 @@ final class MssAudioWorker {
         for (int i = 0; i < pcm.length; i++) {
             normalized[i] = pcm[i] / 32768f;
         }
+        fullBandMix.append(normalized);
         downsampler.append(normalized);
         pending32k.append(downsampler.drain());
         while (pending32k.sizeFrames() >= MssDsp.ANALYSIS_SAMPLES) {
@@ -227,6 +260,14 @@ final class MssAudioWorker {
 
     private void finishInput(int sampleGeneration) throws Exception {
         pending32k.append(downsampler.finish());
+        while (pending32k.sizeFrames() >= MssDsp.ANALYSIS_SAMPLES) {
+            if (closed || sampleGeneration != generation) {
+                return;
+            }
+            processChunk(pending32k.copy(MssDsp.ANALYSIS_SAMPLES),
+                    MssDsp.CHUNK_SAMPLES, sampleGeneration);
+            pending32k.discard(MssDsp.CHUNK_SAMPLES);
+        }
         while (pending32k.sizeFrames() > 0) {
             if (closed || sampleGeneration != generation) {
                 return;
@@ -239,7 +280,24 @@ final class MssAudioWorker {
         if (closed || sampleGeneration != generation) {
             return;
         }
-        emit(upsampler.finish(), sampleGeneration, 0L);
+        emitUpsampledMusic(upsampler.finish(), sampleGeneration);
+        // Drain any remaining full-band frames if rational resampling left a short tail or
+        // rounded one frame short of inputFramesReceived.
+        while (fullBandMix.sizeFrames() > 0 && outputFramesEmitted < inputFramesReceived) {
+            if (closed || sampleGeneration != generation) {
+                return;
+            }
+            long remaining = Math.max(0L, inputFramesReceived - outputFramesEmitted);
+            int take = (int) Math.min(fullBandMix.sizeFrames(), Math.min(remaining, 4096L));
+            if (take <= 0) {
+                break;
+            }
+            float[] tail = fullBandMix.pop(take);
+            for (int i = 0; i < tail.length; i++) {
+                tail[i] = MssDsp.softLimit(tail[i]);
+            }
+            emit(tail, sampleGeneration, 0L);
+        }
     }
 
     private void processChunk(float[] analysis, int validFrames, int sampleGeneration) throws Exception {
@@ -251,14 +309,35 @@ final class MssAudioWorker {
         if (closed || sampleGeneration != generation) {
             return;
         }
-        float[] music = model.removeMusic(analysis, sampleGeneration);
+        float[] music32k = model.removeMusic(analysis, sampleGeneration);
         if (closed || sampleGeneration != generation) {
             return;
         }
-        float[] clean = MssDsp.mixMinusMusic(analysis, music, validFrames);
-        upsampler.append(clean);
+        float[] gatedMusic32k = MssDsp.applyMusicGate(music32k, validFrames);
+        upsampler.append(gatedMusic32k);
         long dspMs = SystemClock.elapsedRealtime() - chunkStartMs;
-        emit(upsampler.drain(), sampleGeneration, dspMs);
+        // Track per-chunk dspMs before emitting so the log reflects the current chunk.
+        lastDspMs = dspMs;
+        emitUpsampledMusic(upsampler.drain(), sampleGeneration);
+    }
+
+    private long lastDspMs = 0L;
+
+    private void emitUpsampledMusic(float[] upsampledMusic, int sampleGeneration) {
+        if (upsampledMusic.length == 0 || fullBandMix.sizeFrames() == 0) {
+            return;
+        }
+        int musicFrames = upsampledMusic.length / MssDsp.CHANNELS;
+        int frames = Math.min(musicFrames, fullBandMix.sizeFrames());
+        if (frames == 0) {
+            return;
+        }
+        float[] orig = fullBandMix.pop(frames);
+        float[] musicSlice = frames == musicFrames
+                ? upsampledMusic
+                : java.util.Arrays.copyOf(upsampledMusic, frames * MssDsp.CHANNELS);
+        float[] clean = MssDsp.mixMinusMusic(orig, musicSlice, frames);
+        emit(clean, sampleGeneration, lastDspMs);
     }
 
     private void emit(float[] samples, int sampleGeneration, long dspMs) {
@@ -273,8 +352,8 @@ final class MssAudioWorker {
         ByteBuffer pcm = ByteBuffer.allocateDirect(frames * MssDsp.CHANNELS * Short.BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN);
         for (int i = 0; i < frames * MssDsp.CHANNELS; i++) {
-            float sample = samples[i];
-            int value = Math.round(Math.max(-1f, Math.min(1f, sample)) * 32767f);
+            float sample = MssDsp.clamp(samples[i]);
+            int value = Math.round(sample * 32767f);
             pcm.putShort((short) value);
         }
         pcm.flip();

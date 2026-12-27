@@ -513,12 +513,8 @@ pub struct Phases {
     children: Vec<Arc<ChildHandle>>,
 }
 
-#[derive(Clone, Copy, Default)]
-struct CtxSlot(*const JobCtx);
-
 thread_local! {
-    static CURRENT: std::cell::Cell<CtxSlot> = const { std::cell::Cell::new(CtxSlot(std::ptr::null())) };
-    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static CTX_STACK: std::cell::RefCell<Vec<JobCtx>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// يضع سياق المهمّة على الخيط ويعيد حارساً يزيله في `Drop` — حتى عند الذعر
@@ -527,37 +523,22 @@ pub struct CtxGuard;
 
 impl Drop for CtxGuard {
     fn drop(&mut self) {
-        DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
-        if DEPTH.with(|d| d.get()) == 0 {
-            CURRENT.with(|c| c.set(CtxSlot(std::ptr::null())));
-        }
+        CTX_STACK.with(|s| {
+            s.borrow_mut().pop();
+        });
     }
 }
 
-/// يُثبّت السياق على هذا الخيط مدة حياة الحارس. التعشيش مدعوم (عدّ أعماق).
-///
-/// # Safety
-/// المتصل يضمن أن `ctx` يبقى حيّاً ما دام الحارس (وهو ما يضمنه `slots.rs`
-/// بإبقاء `Arc<JobCtx>` في `JobGuard` إلى نهاية الجسم).
+/// يُثبّت السياق على هذا الخيط مدة حياة الحارس عبر مكدّس مملوك (نسخ `Arc`
+/// خفيفة بلا أي `unsafe` أو مؤشّرات خام؛ التعشيش وإسقاط المالك قبل الحارس آمنان).
 pub fn enter(ctx: &JobCtx) -> CtxGuard {
-    DEPTH.with(|d| d.set(d.get() + 1));
-    CURRENT.with(|c| c.set(CtxSlot(ctx as *const JobCtx)));
+    CTX_STACK.with(|s| s.borrow_mut().push(ctx.clone()));
     CtxGuard
 }
 
 /// السياق الجاري على هذا الخيط، إن كان هذا الخيط ينفّذ مهمّة.
 pub fn current() -> Option<JobCtx> {
-    CURRENT.with(|c| {
-        let p = c.get().0;
-        if p.is_null() {
-            None
-        } else {
-            // الأمان: المؤشّر كُتب من `enter` و`CtxGuard` يعيده فارغاً قبل أن
-            // يسقط مرجعه (انظر العقد في `enter`). والنسخ هنا **نسخة من قيم
-            // الحقول** (`Arc`s) لا من الكائن المشار إليه.
-            Some(unsafe { (*p).clone() })
-        }
-    })
+    CTX_STACK.with(|s| s.borrow().last().cloned())
 }
 
 /// رمز إلغاء المهمّة الجارية على هذا الخيط (None = لا مهمّة ⇒ لا إلغاء).
@@ -772,15 +753,18 @@ fn wait_child_cap(
 ) -> Result<ToolOutput, String> {
     // القاتل **في اليد** لا في السِجلّ وحده: به يُقتل الطفل من هذه الحلقة ولو
     // لم يكن على الخيط سياق مهمّة (فلا نافذة تعتمد على وجود سياق).
+    let child_pid = child.id();
     let killer = prepare_child(&child);
     let pid = match killer.as_ref() {
         Some(k) => register_child(k),
         None => 0,
     };
-    // قتل الطفل وشجرته بالأداة الأقوى المتاحة (مهمّة النواة إن أُسند إليها).
-    let kill_now = |pid: u32| match killer.as_ref() {
+    let kill_pid = if pid != 0 { pid } else { child_pid };
+    // قتل الطفل وشجرته بالأداة الأقوى المتاحة (مهمّة النواة إن أُسند إليها)،
+    // ومع تمرير `child.id()` احتياطياً حتى لا يُستدعى `kill_tree(0)`.
+    let kill_now = || match killer.as_ref() {
         Some(k) => k.kill(),
-        None => kill_tree(pid),
+        None => kill_tree(child_pid),
     };
     let out_thread = child.stdout.take().map(|s| drain(s, cap));
     let err_thread = child.stderr.take().map(|s| drain(s, cap));
@@ -797,7 +781,7 @@ fn wait_child_cap(
             Ok(None) => {}
             Err(e) => {
                 // مقبض فسد (نادر): لا نُيتّم الطفل — نقتل شجرته ثم نُبلّغ.
-                kill_now(pid);
+                kill_now();
                 let _ = child.wait();
                 let _ = collect(out_thread, err_thread);
                 unregister_phase(pid);
@@ -807,16 +791,16 @@ fn wait_child_cap(
         if !killed && cancel.map(|c| c.is_cancelled()).unwrap_or(false) {
             // **قتل فوري** للعمليات المنفصلة (قرار المالك): لا انتظار دورة
             // أخرى ولا نهاية الملف.
-            tracing::warn!(target: "proc", "إلغاء: قتل شجرة العملية {pid} (ومعها مخدّم مدمجها)");
-            kill_now(pid);
+            tracing::warn!(target: "proc", "إلغاء: قتل شجرة العملية {kill_pid} (ومعها مخدّم مدمجها)");
+            kill_now();
             killed = true;
         }
         // **أ4 — المهلة**: حدُّ الوقت عَبَر ⇒ قتل الشجرة وخطأ المهلة المسمّى.
         // (بعد فحص الإلغاء: قرارُ المستخدم يسبق السقف الزمني إن اجتمعا.)
         if let Some(d) = deadline {
             if Instant::now() >= d {
-                tracing::warn!(target: "proc", "انتهت مهلة العملية {pid} — قتل شجرتها");
-                kill_now(pid);
+                tracing::warn!(target: "proc", "انتهت مهلة العملية {kill_pid} — قتل شجرتها");
+                kill_now();
                 let _ = child.wait();
                 let _ = collect(out_thread, err_thread);
                 unregister_phase(pid);
@@ -1384,5 +1368,58 @@ mod tests {
             "العامل (pid={worker_pid}) نجا بعد محاولة قتل واحدة ومُشغّله ميت — الـJob لم تحمله"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// حارس F-P1-01: تعشيش `proc::enter` يستعيد السياق الخارجي بعد إسقاط الداخلي،
+    /// وإسقاط مالك `JobCtx` قبل `CtxGuard` (نمط `slots::EarlyJob`) آمن بلا UB.
+    #[test]
+    fn nested_enter_restores_outer_and_survives_owner_drop() {
+        assert!(current().is_none());
+
+        let outer_tok = CancelToken::new();
+        let inner_tok = CancelToken::new();
+        let outer_ctx = JobCtx {
+            cancel: Some(outer_tok.clone()),
+            phases: Arc::default(),
+        };
+        let g_outer = enter(&outer_ctx);
+        assert!(current_cancel().is_some());
+
+        {
+            let inner_ctx = JobCtx {
+                cancel: Some(inner_tok.clone()),
+                phases: Arc::default(),
+            };
+            let g_inner = enter(&inner_ctx);
+            drop(inner_ctx);
+            inner_tok.set();
+            assert!(
+                current_cancel().map(|c| c.is_cancelled()).unwrap_or(false),
+                "السياق الداخلي يبقى صالحاً حتى بعد إسقاط مالكه الأصلي"
+            );
+            drop(g_inner);
+        }
+
+        assert!(
+            !current_cancel().map(|c| c.is_cancelled()).unwrap_or(true),
+            "بعد إسقاط السياق الداخلي يجب استعادة السياق الخارجي (غير الملغى)"
+        );
+        drop(outer_ctx);
+        outer_tok.set();
+        assert!(
+            current_cancel().map(|c| c.is_cancelled()).unwrap_or(false),
+            "السياق الخارجي يبقى صالحاً بعد إسقاط متغيره المحلي"
+        );
+        drop(g_outer);
+        assert!(current().is_none());
+
+        // التحقق من نمط `slots::EarlyJob` حيث يُسقَط `guard` قبل `_ctx`.
+        {
+            let early = crate::slots::register_early("ctx-drop-order-test", None);
+            assert!(current().is_some());
+            early.token().set();
+            assert!(current_cancel().map(|c| c.is_cancelled()).unwrap_or(false));
+        }
+        assert!(current().is_none());
     }
 }

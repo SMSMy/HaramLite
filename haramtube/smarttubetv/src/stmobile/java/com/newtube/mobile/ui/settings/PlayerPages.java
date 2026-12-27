@@ -3,12 +3,15 @@ package com.newtube.mobile.ui.settings;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.widget.Toast;
 
+import androidx.annotation.Nullable;
 import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
@@ -43,6 +46,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * The video-side pages of the phone Settings: Playback, Video quality, Captions, SponsorBlock,
@@ -53,6 +58,14 @@ import java.util.Locale;
 final class PlayerPages {
     /** SponsorBlock's highlight is a point, not a segment: nothing to skip or paint on the phone. */
     private static final String SEGMENT_HIGHLIGHT = "poi_highlight";
+    private static final ExecutorService MSS_STATUS_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "mss-settings-status");
+        t.setDaemon(true);
+        return t;
+    });
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    @Nullable
+    private static volatile MssModelEngine.EngineStatus sCachedEngineStatus;
 
     private PlayerPages() {
     }
@@ -200,8 +213,36 @@ final class PlayerPages {
         return new SettingsPages.Page(context.getString(R.string.mobile_settings_music_removal), rows);
     }
 
+    static void refreshEngineStatusAsync(Context context, @Nullable Runnable onUpdated) {
+        Context appContext = context.getApplicationContext();
+        MSS_STATUS_EXECUTOR.execute(() -> {
+            sCachedEngineStatus = MssModelEngine.getStatus(appContext);
+            if (onUpdated != null) {
+                MAIN_HANDLER.post(onUpdated);
+            }
+        });
+    }
+
+    static void updateCachedEngineStatus(@Nullable MssModelEngine.EngineStatus status) {
+        sCachedEngineStatus = status;
+    }
+
     static CharSequence engineStatusSummary(Context context) {
-        MssModelEngine.EngineStatus status = MssModelEngine.getStatus(context);
+        MssModelEngine.EngineStatus status;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            status = MssModelEngine.getStatus(context);
+            sCachedEngineStatus = status;
+        } else {
+            status = sCachedEngineStatus;
+            if (status == null) {
+                return "";
+            }
+        }
+        return formatEngineStatus(context, status);
+    }
+
+    private static CharSequence formatEngineStatus(Context context,
+                                                   MssModelEngine.EngineStatus status) {
         switch (status.state) {
             case READY:
                 return context.getString(R.string.mobile_settings_music_removal_ready);
@@ -218,34 +259,52 @@ final class PlayerPages {
     }
 
     private static void confirmEngineInitialization(SettingsPageFragment page) {
-        Context context = page.requireContext();
-        MssModelEngine.EngineStatus status = MssModelEngine.getStatus(context);
-        if (status.state == MssModelEngine.EngineState.READY) {
-            Toast.makeText(context, R.string.mobile_settings_music_removal_ready, Toast.LENGTH_SHORT).show();
-            return;
-        }
-        if (status.state == MssModelEngine.EngineState.INITIALIZING) {
-            Toast.makeText(context, R.string.mobile_settings_music_removal_already_initializing,
-                    Toast.LENGTH_SHORT).show();
-            return;
-        }
-        new AlertDialog.Builder(context)
-                .setTitle(R.string.mobile_settings_music_removal_prepare)
-                .setMessage(R.string.mobile_settings_music_removal_prepare_warning)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.mobile_settings_music_removal_prepare, (dialog, which) -> {
-                    try {
-                        ContextCompat.startForegroundService(context,
-                                new Intent(context, MssContextInitializationService.class));
-                        page.rebuild();
-                    } catch (IllegalStateException | SecurityException failure) {
-                        Toast.makeText(context,
-                                context.getString(R.string.mobile_settings_music_removal_start_failed,
-                                        failure.getMessage()),
-                                Toast.LENGTH_LONG).show();
-                    }
-                })
-                .show();
+        Context appContext = page.requireContext().getApplicationContext();
+        MSS_STATUS_EXECUTOR.execute(() -> {
+            MssModelEngine.EngineStatus status = MssModelEngine.getStatus(appContext);
+            sCachedEngineStatus = status;
+            MAIN_HANDLER.post(() -> {
+                if (!page.isAdded() || page.getContext() == null) {
+                    return;
+                }
+                Context context = page.requireContext();
+                if (status.state == MssModelEngine.EngineState.READY) {
+                    Toast.makeText(context, R.string.mobile_settings_music_removal_ready,
+                            Toast.LENGTH_SHORT).show();
+                    page.rebuild();
+                    return;
+                }
+                if (status.state == MssModelEngine.EngineState.INITIALIZING) {
+                    Toast.makeText(context, R.string.mobile_settings_music_removal_already_initializing,
+                            Toast.LENGTH_SHORT).show();
+                    page.rebuild();
+                    return;
+                }
+                new AlertDialog.Builder(context)
+                        .setTitle(R.string.mobile_settings_music_removal_prepare)
+                        .setMessage(R.string.mobile_settings_music_removal_prepare_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.mobile_settings_music_removal_prepare, (dialog, which) -> {
+                            MssAudioPreferences.setEntryPromptDeclined(context, false);
+                            MssAudioPreferences.setHtpUnsupported(context, false);
+                            try {
+                                ContextCompat.startForegroundService(context,
+                                        new Intent(context, MssContextInitializationService.class));
+                                refreshEngineStatusAsync(appContext, () -> {
+                                    if (page.isAdded() && page.getView() != null) {
+                                        page.rebuild();
+                                    }
+                                });
+                            } catch (IllegalStateException | SecurityException failure) {
+                                Toast.makeText(context,
+                                        context.getString(R.string.mobile_settings_music_removal_start_failed,
+                                                failure.getMessage()),
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        })
+                        .show();
+            });
+        });
     }
 
     private static final int SPEED_PER_CHANNEL = 0;

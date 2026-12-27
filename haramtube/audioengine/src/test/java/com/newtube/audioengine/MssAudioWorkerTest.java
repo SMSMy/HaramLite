@@ -122,6 +122,86 @@ public final class MssAudioWorkerTest {
         }
     }
 
+    @Test
+    public void workerDrainNeverStallsOnConcurrentGenerationReset() throws Exception {
+        CountDownLatch gen1EnteredModel = new CountDownLatch(1);
+        CountDownLatch releaseGen1Failure = new CountDownLatch(1);
+        CountDownLatch gen2Finished = new CountDownLatch(1);
+        AtomicInteger failureCallbacks = new AtomicInteger();
+        AtomicInteger gen2OutputBytes = new AtomicInteger();
+        AtomicReference<Throwable> unexpectedFailure = new AtomicReference<>();
+
+        MssAudioWorker.Model model = new SilentModel() {
+            @Override
+            public float[] removeMusic(float[] analysisBlock, int generation) throws Exception {
+                if (generation == 1) {
+                    gen1EnteredModel.countDown();
+                    assertTrue(releaseGen1Failure.await(5, TimeUnit.SECONDS));
+                    throw new RuntimeException("Transient failure in superseded generation 1");
+                }
+                return new float[analysisBlock.length];
+            }
+        };
+
+        MssAudioWorker worker = new MssAudioWorker(48_000, 1, model,
+                new MssAudioWorker.Listener() {
+                    @Override
+                    public boolean onOutput(ByteBuffer pcm, int generation) {
+                        if (generation == 2) {
+                            gen2OutputBytes.addAndGet(pcm.remaining());
+                        }
+                        return true;
+                    }
+
+                    @Override
+                    public void onFirstOutput(int generation) {
+                    }
+
+                    @Override
+                    public void onFailure(int generation, Throwable failure) {
+                        failureCallbacks.incrementAndGet();
+                        unexpectedFailure.set(failure);
+                        gen2Finished.countDown();
+                    }
+
+                    @Override
+                    public void onFinished(int generation) {
+                        if (generation == 2) {
+                            gen2Finished.countDown();
+                        }
+                    }
+                });
+
+        try {
+            // Queue enough frames in generation 1 so drain() enters removeMusic().
+            assertTrue(worker.offer(new short[100_000 * MssDsp.CHANNELS], 1));
+            assertTrue("Worker never entered gen 1 model inference",
+                    gen1EnteredModel.await(5, TimeUnit.SECONDS));
+
+            // While drain() is blocked in gen 1 (with taskPosted == true), concurrently bump
+            // generation to 2 and enqueue + finish gen 2 work.
+            int gen2Frames = 1_234;
+            worker.flush(2);
+            assertTrue(worker.offer(new short[gen2Frames * MssDsp.CHANNELS], 2));
+            worker.finish(2);
+
+            // Now let gen 1 throw! Previously drain()'s catch block skipped clearing taskPosted
+            // because generation had already advanced to 2, permanently stalling gen 2 forever.
+            releaseGen1Failure.countDown();
+
+            assertTrue("Generation 2 stalled after concurrent generation reset + exception",
+                    gen2Finished.await(5, TimeUnit.SECONDS));
+            assertEquals("Superseded gen 1 failure must not be delivered to listener",
+                    0, failureCallbacks.get());
+            assertEquals(null, unexpectedFailure.get());
+            assertTrue(worker.isFinished(2));
+            assertEquals(gen2Frames * MssDsp.CHANNELS * Short.BYTES, gen2OutputBytes.get());
+        } finally {
+            releaseGen1Failure.countDown();
+            worker.close();
+        }
+    }
+
     private static class SilentModel implements MssAudioWorker.Model {
         @Override
         public void prepare() {

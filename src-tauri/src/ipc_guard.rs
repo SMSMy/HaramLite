@@ -218,6 +218,7 @@ pub fn plan_grant(
 }
 
 /// المسارات الممنوحة الآن (الأقدم أولاً) — للفحص والاختبار.
+#[cfg(test)]
 pub fn granted_paths() -> Vec<PathBuf> {
     GRANTED.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
@@ -253,15 +254,14 @@ pub fn allow_asset_for_frontend<R: tauri::Runtime>(
         ));
     }
 
-    let (next, revoked) = {
-        let history = granted_paths();
-        plan_grant(&history, &canonical, GRANT_WINDOW)
-    };
+    let mut history = GRANTED.lock().unwrap_or_else(|p| p.into_inner());
+    let (next, revoked) = plan_grant(&history, &canonical, GRANT_WINDOW);
 
     scope
         .allow_file(&canonical)
         .map_err(|e| format!("تعذر السماح بالمسار في نطاق الأصول: {e}"))?;
-    *GRANTED.lock().unwrap_or_else(|p| p.into_inner()) = next;
+    *history = next;
+    drop(history);
     tracing::debug!(target: "app", "سُمح لمسار واحد في نطاق الأصول: {}", canonical.display());
 
     for old in revoked {

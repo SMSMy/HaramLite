@@ -174,6 +174,25 @@ function readReleaseUploads(yaml) {
 }
 
 /**
+ * أوامر نشر النشرة بعد بناء مسودّة: `gh release edit <tag> … --draft=false`.
+ * تلتزم نفس قاعدة `readReleaseUploads`: التشخيص يبدأ السطر ولا يُحتسب ذكر داخل رسالة/تعليق.
+ */
+function readReleasePublishes(yaml) {
+  const out = [];
+  const lines = yaml.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const m = /^\s*(?:-\s*)?(?:run:\s*)?gh\s+release\s+edit\s+(\S+)\s*(.*)$/.exec(lines[i]);
+    if (!m) continue;
+    const selector = m[1];
+    const args = m[2] || '';
+    if (selector.includes('assets-v1')) continue;
+    if (!/(?:^|\s)--draft=false(?:\s|$)/.test(args)) continue;
+    out.push({ line: i + 1, selector, args });
+  }
+  return out;
+}
+
+/**
  * قاعدة **ضيّقة** لا محلّل YAML: سطر `name:` بقيمة غير مقتبسة تحوي `": "` عطلُ
  * YAML مؤكَّد — وقع فعلاً أثناء كتابة هذا العمل نفسه: الخطوة
  * `- name: Repair channel gate (assets-v1: not a draft, …)` جعلت `ci.yml` ملفاً
@@ -229,22 +248,43 @@ function evaluate(root, roles = REQUIRED_ROLES) {
   const targets = bundleTargets(conf.targets);
   const action = readTauriAction(yaml);
   const uploads = readReleaseUploads(yaml);
+  const publishes = readReleasePublishes(yaml);
   const versioned = uploads.filter((u) => !u.skipped);
 
   const problems = scalarColonProblems(root, [WORKFLOW_REL, path.join('.github', 'workflows', 'ci.yml')]);
   const rows = [];
 
-  /* ── المثبّتان: من خطوة tauri-action + أهداف الحزمة ── */
+  /* ── المثبّتان: من خطوة tauri-action + أهداف الحزمة (مباشرة أو Draft-First) ── */
   const draft = action ? action.draft : null;
-  const publishes = action !== null && draft !== 'true';
+  const metaUploads = versioned.filter((u) =>
+    Object.values(ROLE_ASSETS).some((name) => u.args.includes(name))
+  );
+  const lastMetaUploadLine = metaUploads.length
+    ? Math.max(...metaUploads.map((u) => u.line))
+    : 0;
+  const draftEdit = publishes.length ? publishes[0] : null;
+  let publishesOk = false;
+  if (action !== null && draft === 'false') {
+    publishesOk = true;
+  } else if (action !== null && draft === 'true') {
+    if (!draftEdit) {
+      problems.push(
+        `خطوة tauri-action تنشر خطوة **مسودّة** (releaseDraft: true) ولا يوجد أمر نشر لاحق gh release edit … --draft=false — ` +
+          'المسودّة لا يراها أحد حتى تُنشر يدوياً'
+      );
+    } else if (draftEdit.line <= lastMetaUploadLine) {
+      problems.push(
+        `أمر gh release edit --draft=false (السطر ${draftEdit.line}) يسبق رفع أصول الإسناد (السطر ${lastMetaUploadLine}) — ` +
+          'النشر قبل التحقق ورفع الإسناد ممنوع'
+      );
+    } else {
+      publishesOk = true;
+    }
+  }
+  const publishesRelease = publishesOk;
   if (action === null) {
     problems.push(
       `لا خطوة tauri-apps/tauri-action في ${WORKFLOW_REL} — لا شيء ينشر المثبّتَين (setup.exe · msi) إلى نشرة الإصدار`
-    );
-  } else if (!publishes) {
-    problems.push(
-      `خطوة tauri-action تنشر **مسودّة** (releaseDraft: ${draft}) — والمسودّة لا يراها أحد: ` +
-        'تُنشأ بلا أصول علنية حتى تُنشر يدوياً'
     );
   } else if (draft === null) {
     problems.push(
@@ -258,7 +298,7 @@ function evaluate(root, roles = REQUIRED_ROLES) {
     rows.push({
       role,
       label,
-      published: ok && publishes,
+      published: ok && publishesRelease,
       how: ok ? `tauri-action (أهداف الحزمة ${targets.how})` : `أهداف الحزمة ${targets.how} لا تحوي ${role}`,
     });
     if (!ok) problems.push(`bundle.targets = ${targets.how} لا تحوي «${role}» — المثبّت المطلوب لا يُبنى أصلاً`);
@@ -503,6 +543,38 @@ function selfcheck(work) {
     ['build-info.json لا يُرفع']
   );
 
+  /* Ⓓ″ ضابط Draft-First: releaseDraft: true + رفع الإسناد ثم gh release edit --draft=false بعد الرفع ⇒ 0 */
+  {
+    const dir = mk('draft-first-ok', { draft: true });
+    const p = path.join(dir, WORKFLOW_REL);
+    fs.writeFileSync(
+      p,
+      `${fs.readFileSync(p, 'utf8')}      - name: Publish draft\n` +
+        '        run: gh release edit $tag -R $env:GITHUB_REPOSITORY --draft=false\n'
+    );
+    add(
+      'Ⓓ″ ضابط Draft-First: مسودّة + الإسناد ثم gh release edit --draft=false بعده ⇒ 0 (5/5)',
+      run(args(dir)),
+      EXIT.PASS,
+      ['5/5', 'لا نقص']
+    );
+  }
+
+  /* Ⓓ‴ مُفسَد: gh release edit --draft=false يسبق رفع أصول الإسناد ⇒ يسقط */
+  {
+    const dir = mk('draft-early-publish', { draft: true });
+    const p = path.join(dir, WORKFLOW_REL);
+    const orig = fs.readFileSync(p, 'utf8');
+    const earlyEdit = '      - name: Publish draft too early\n        run: gh release edit $tag -R $env:GITHUB_REPOSITORY --draft=false\n';
+    fs.writeFileSync(p, orig.replace('      - name: Publish release metadata', `${earlyEdit}      - name: Publish release metadata`));
+    add(
+      'Ⓓ‴ مُفسَد: gh release edit --draft=false قبل رفع الإسناد ⇒ يسقط',
+      run(args(dir)),
+      EXIT.FAIL,
+      ['✗ فشل تكافؤ', 'يسبق رفع أصول الإسناد']
+    );
+  }
+
   /* Ⓓ مسودّة: لا يراها أحد. */
   add(
     'Ⓓ مُفسَد: tauri-action تنشر مسودّة ⇒ يسقط',
@@ -681,4 +753,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { evaluate, readReleaseUploads, readTauriAction, bundleTargets, REQUIRED_ROLES, REQUIRED_COUNT };
+module.exports = { evaluate, readReleaseUploads, readReleasePublishes, readTauriAction, bundleTargets, REQUIRED_ROLES, REQUIRED_COUNT };

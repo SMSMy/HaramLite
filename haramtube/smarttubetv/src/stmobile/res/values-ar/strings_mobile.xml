@@ -359,7 +359,9 @@
     <string name="mobile_download_error_generic">فشل التحميل. اضغط لإعادة المحاولة.</string>
     <string name="mobile_download_error_link">انتهت صلاحية رابط التحميل. اضغط لإعادة المحاولة.</string>
     <string name="mobile_download_error_music_removal">تعذّرت إزالة الموسيقى. اضغط لإعادة المحاولة.</string>
+    <string name="mobile_download_error_music_removal_not_ready">محرّك إزالة الموسيقى غير جاهز. قم بتجهيزه من الإعدادات ثم اضغط لإعادة المحاولة.</string>
     <string name="mobile_download_done_title">اكتمل التحميل</string>
+    <string name="mobile_download_failed_title">فشل التحميل</string>
     <string name="mobile_download_play">تشغيل</string>
     <string name="mobile_download_retry">إعادة التحميل</string>
     <string name="mobile_download_cancel">إلغاء التحميل</string>

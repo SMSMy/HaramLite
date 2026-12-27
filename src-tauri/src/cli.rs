@@ -336,22 +336,26 @@ fn run_files(o: &CliOpts) -> i32 {
             "cli",
             path,
             &out_dir,
-            o.mode,
-            kind,
-            o.keep_both || o.keep_inst_only,
-            !o.keep_inst_only,
-            o.cuda,
-            &|p| {
-                let pct = (p * 100.0) as u32;
-                if pct > last_pct.get() + 4 {
-                    last_pct.set(pct);
-                    eprint!("\r  [{:>3}%]", pct.min(100));
-                }
-                true
+            slots::SeparateOptions {
+                mode: o.mode,
+                kind,
+                keep_instrumental: o.keep_both || o.keep_inst_only,
+                keep_vocals: !o.keep_inst_only,
+                use_cuda: o.cuda,
             },
-            &|_, _| {},
-            None,
-            None,
+            slots::SeparateHooks {
+                progress: &|p| {
+                    let pct = (p * 100.0) as u32;
+                    if pct > last_pct.get() + 4 {
+                        last_pct.set(pct);
+                        eprint!("\r  [{:>3}%]", pct.min(100));
+                    }
+                    true
+                },
+                stage: &|_, _| {},
+                sink: None,
+                priority: None,
+            },
         ) {
             Ok(out) => {
                 eprintln!("\r  [100%] تم في {:.1}s", t0.elapsed().as_secs_f32());
@@ -400,12 +404,14 @@ fn run_telegram_pair() -> i32 {
     }
     println!("امسح رمز QR أو افتح الرابط التالي في تيليجرام لإنشاء البوت وربطه تلقائياً:");
     println!("  {}", started.qr_url);
-    println!(
-        "بانتظار إتمام الربط (المهلة {} ثانية)...",
-        started.expires_in
+    let expires_clamped = started.expires_in.clamp(
+        crate::tg_managed::PAIR_EXPIRES_MIN_SECS,
+        crate::tg_managed::PAIR_EXPIRES_MAX_SECS,
     );
+    println!("بانتظار إتمام الربط (المهلة {} ثانية)...", expires_clamped);
 
-    let deadline = Instant::now() + std::time::Duration::from_secs(started.expires_in + 15);
+    let deadline =
+        Instant::now() + std::time::Duration::from_secs(expires_clamped.saturating_add(15));
     let mut step = 0usize;
     let mut announced_pending = false;
     while Instant::now() < deadline {
@@ -428,6 +434,9 @@ fn run_telegram_pair() -> i32 {
             Ok(crate::tg_managed::PollOutcome::Expired) => {
                 eprintln!("✗ انتهت صلاحية جلسة الربط. أعد تشغيل --telegram-pair للمحاولة مجدداً.");
                 return 1;
+            }
+            Ok(crate::tg_managed::PollOutcome::RetryLater { retry_after }) => {
+                std::thread::sleep(std::time::Duration::from_secs(retry_after.min(30)));
             }
             Ok(crate::tg_managed::PollOutcome::Delivered(payload)) => {
                 let app_data = crate::paths::data_dir();

@@ -76,28 +76,129 @@ pub struct StemPaths {
     pub vocals_samples: [Vec<f32>; 2],
 }
 
-fn resolve_model() -> Result<PathBuf, SepError> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::var("HARAMLITE_MODELS_DIR") {
-        candidates.push(PathBuf::from(dir).join(MODEL_FILENAME));
+const MAX_MODEL_ANCESTOR_HOPS: usize = 4;
+
+fn expected_model_sha256() -> Option<&'static str> {
+    crate::repair::COMPONENTS
+        .iter()
+        .find(|c| c.key == "model")
+        .map(|c| c.sha256)
+}
+
+fn verify_model_sha256(path: &Path, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    use std::collections::HashMap;
+    use std::io::Read;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::SystemTime;
+
+    type CacheKey = (PathBuf, u64, Option<SystemTime>, String);
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, bool>>> = OnceLock::new();
+
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.join("models").join(MODEL_FILENAME));
-            for ancestor in parent.ancestors().skip(1) {
-                candidates.push(ancestor.join("models").join(MODEL_FILENAME));
+    let key: CacheKey = (
+        path.to_path_buf(),
+        meta.len(),
+        meta.modified().ok(),
+        expected.to_ascii_lowercase(),
+    );
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(&ok) = guard.get(&key) {
+            return ok;
+        }
+    }
+
+    let ok = (|| -> bool {
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => hasher.update(&buf[..n]),
+                Err(_) => return false,
+            }
+        }
+        format!("{:x}", hasher.finalize()).eq_ignore_ascii_case(expected)
+    })();
+
+    if !ok {
+        tracing::warn!(
+            target: "sep",
+            "refusing model candidate with SHA-256 mismatch: {}",
+            path.display()
+        );
+    }
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, ok);
+    }
+    ok
+}
+
+fn resolve_model_in(
+    models_dir: Option<&Path>,
+    exe_dir: Option<&Path>,
+    data_dir: &Path,
+    cwd: Option<&Path>,
+    expected_sha256: Option<&str>,
+) -> Result<PathBuf, SepError> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = models_dir {
+        candidates.push(dir.join(MODEL_FILENAME));
+    }
+    if let Some(parent) = exe_dir {
+        candidates.push(parent.join("models").join(MODEL_FILENAME));
+    }
+    // User/repaired data directory outranks any ancestor walk (F-P2-08).
+    candidates.push(data_dir.join("models").join(MODEL_FILENAME));
+    if let Some(parent) = exe_dir {
+        for ancestor in parent.ancestors().skip(1).take(MAX_MODEL_ANCESTOR_HOPS) {
+            candidates.push(ancestor.join("models").join(MODEL_FILENAME));
+            if ancestor.join(".git").exists() {
+                break;
             }
         }
     }
-    candidates.push(crate::paths::data_dir().join("models").join(MODEL_FILENAME));
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("../models").join(MODEL_FILENAME));
+    if let Some(cwd) = cwd {
         candidates.push(cwd.join("models").join(MODEL_FILENAME));
+        candidates.push(cwd.join("../models").join(MODEL_FILENAME));
     }
     candidates
         .into_iter()
-        .find(|c| c.is_file())
+        .find(|c| {
+            c.is_file()
+                && expected_sha256
+                    .map(|sha| verify_model_sha256(c, sha))
+                    .unwrap_or(true)
+        })
         .ok_or(SepError::ModelMissing)
+}
+
+fn resolve_model() -> Result<PathBuf, SepError> {
+    let env_dir = std::env::var("HARAMLITE_MODELS_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let data_dir = crate::paths::data_dir();
+    let cwd = std::env::current_dir().ok();
+    resolve_model_in(
+        env_dir.as_deref(),
+        exe_dir.as_deref(),
+        &data_dir,
+        cwd.as_deref(),
+        expected_model_sha256(),
+    )
 }
 
 /// Public wrapper for health checks (pipeline.rs).
@@ -135,6 +236,16 @@ where
     Ok((left, right))
 }
 
+/// Upper bound on stereo frames physically representable by `path`'s byte size
+/// on disk — prevents forged WAV headers from triggering OOM in `Vec::with_capacity`.
+fn max_frames_from_file_size(path: &Path, spec: WavSpec) -> usize {
+    let bytes_per_sample = (spec.bits_per_sample as u64).div_ceil(8).max(1);
+    let bytes_per_frame = bytes_per_sample.saturating_mul(spec.channels.max(1) as u64);
+    let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let payload = file_len.saturating_sub(44);
+    (payload / bytes_per_frame).min(usize::MAX as u64) as usize
+}
+
 /// Read a PCM WAV into stereo f32 channel buffers.
 pub fn read_wav_stereo(path: &Path) -> Result<(Vec<f32>, Vec<f32>, u32), SepError> {
     let reader = WavReader::open(path)
@@ -148,9 +259,9 @@ pub fn read_wav_stereo(path: &Path) -> Result<(Vec<f32>, Vec<f32>, u32), SepErro
         )));
     }
 
-    // `len()` = عدد القيم في الملف (المدة × القنوات): حجز مسبق لكل قناة بدل
-    // النمو التدريجي (وهو ما كان `with_capacity(flat.len()/2)` يفعله).
-    let per_channel = reader.len() as usize / 2;
+    // `len()` = عدد القيم في الملف (المدة × القنوات): حجز مسبق لكل قناة محصور
+    // بما يحمله حجم الملف الفعلي على القرص (F-P2-08: يمنع OOM من ترويسة WAV مزوّرة).
+    let per_channel = (reader.len() as usize / 2).min(max_frames_from_file_size(path, spec));
     let (left, right) = match spec.sample_format {
         SampleFormat::Float => deinterleave(reader.into_samples::<f32>(), per_channel)?,
         SampleFormat::Int => {
@@ -246,6 +357,7 @@ pub fn read_wav_range(
         return Ok((Vec::new(), Vec::new(), spec.sample_rate));
     }
     let take = (total_frames - start_frame).min(frame_count);
+    let prealloc = take.min(max_frames_from_file_size(path, spec));
     let seek_pos = u32::try_from(start_frame)
         .map_err(|_| SepError::InvalidInput("موضع القراءة يتجاوز حد WAV (u32)".into()))?;
     reader
@@ -253,7 +365,7 @@ pub fn read_wav_range(
         .map_err(|e| SepError::InvalidInput(format!("{}: {e}", path.display())))?;
     let max_samples = take * 2;
     let (left, right) = match spec.sample_format {
-        SampleFormat::Float => deinterleave(reader.samples::<f32>().take(max_samples), take)?,
+        SampleFormat::Float => deinterleave(reader.samples::<f32>().take(max_samples), prealloc)?,
         SampleFormat::Int => {
             let maxv = (1i64 << (spec.bits_per_sample.saturating_sub(1))) as f32;
             deinterleave(
@@ -261,7 +373,7 @@ pub fn read_wav_range(
                     .samples::<i32>()
                     .take(max_samples)
                     .map(|s| s.map(|v| v as f32 / maxv)),
-                take,
+                prealloc,
             )?
         }
     };
@@ -373,17 +485,74 @@ impl WavStreamWriter {
     }
 }
 
-/// spec_utils.normalize — scale peak down to threshold (never up; min_peak=0).
+/// Exact input/output scale pair `(scale_in, inv_scale)` for MDX-Net level
+/// normalization (`NORMALIZATION_THRESHOLD = 0.9`, F-P1-27):
+/// - `peak > 0.9` (finite): attenuate input by `0.9 / peak`, restore output by
+///   `peak / 0.9` (exact inverse of `scale_in`).
+/// - `peak <= 0.9` or non-finite: `(1.0, 1.0)` — never amplify quiet mixes and
+///   never attenuate quiet vocals on restore.
+fn normalization_scales(peak: f32) -> (f32, f32) {
+    if peak.is_finite() && peak > NORMALIZATION_THRESHOLD {
+        (
+            NORMALIZATION_THRESHOLD / peak,
+            peak / NORMALIZATION_THRESHOLD,
+        )
+    } else {
+        (1.0, 1.0)
+    }
+}
+
+fn rescale_stems_in_place(stems: &mut [Vec<f32>; 2], scale: f32) {
+    let g = if scale.is_finite() { scale } else { 1.0 };
+    for chan in stems.iter_mut() {
+        for v in chan.iter_mut() {
+            let scaled = *v * g;
+            *v = if scaled.is_finite() { scaled } else { 0.0 };
+        }
+    }
+}
+
+/// Restore the attenuated `mix` back to original amplitude (`* inv_scale`) and
+/// subtract the already-restored `vocals * COMPENSATE` in place, guaranteeing
+/// finite output even if the model or input contained non-finite values.
+fn subtract_vocals_from_normalized_mix(
+    mix: &mut [Vec<f32>; 2],
+    vocals: &[Vec<f32>; 2],
+    inv_scale: f32,
+) {
+    let g = if inv_scale.is_finite() {
+        inv_scale
+    } else {
+        1.0
+    };
+    for c in 0..2 {
+        for (m, v) in mix[c].iter_mut().zip(vocals[c].iter()) {
+            let orig_m = if m.is_finite() { *m * g } else { 0.0 };
+            let voc = if v.is_finite() { *v } else { 0.0 };
+            let diff = orig_m - voc * COMPENSATE;
+            *m = if diff.is_finite() { diff } else { 0.0 };
+        }
+    }
+}
+
+/// spec_utils.normalize — sanitize non-finite samples to 0.0 and scale peak
+/// down to threshold (never up; min_peak=0).
 fn normalize(mix: &mut [Vec<f32>; 2]) -> f32 {
-    let peak = mix
-        .iter()
-        .flat_map(|c| c.iter())
-        .fold(0.0f32, |m, v| m.max(v.abs()));
-    if peak > NORMALIZATION_THRESHOLD {
-        let g = NORMALIZATION_THRESHOLD / peak;
+    let mut peak = 0.0f32;
+    for c in mix.iter_mut() {
+        for v in c.iter_mut() {
+            if v.is_finite() {
+                peak = peak.max(v.abs());
+            } else {
+                *v = 0.0;
+            }
+        }
+    }
+    let (scale_in, _inv_scale) = normalization_scales(peak);
+    if scale_in != 1.0 {
         for c in mix.iter_mut() {
             for v in c.iter_mut() {
-                *v *= g;
+                *v *= scale_in;
             }
         }
     }
@@ -393,6 +562,154 @@ fn normalize(mix: &mut [Vec<f32>; 2]) -> f32 {
 struct MdxSession {
     session: ort::session::Session,
     plan: StftPlan,
+    provider_name: &'static str,
+}
+
+/// Cache identity for reusing a loaded ONNX session (~63.7 MB) across files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SessionCacheKey {
+    model_path: PathBuf,
+    model_len: u64,
+    model_mtime_secs: u64,
+    model_mtime_nanos: u32,
+    use_cuda: bool,
+    forced_chain: Option<crate::cuda_runtime::ForcedChain>,
+    attempt_cuda: bool,
+    cpu_only: bool,
+    provider_chain: String,
+}
+
+impl SessionCacheKey {
+    fn build(
+        model_path: &Path,
+        meta: Option<&std::fs::Metadata>,
+        use_cuda: bool,
+        forced: Option<crate::cuda_runtime::ForcedChain>,
+        plan: &crate::cuda_runtime::CudaPlan,
+    ) -> Self {
+        let (model_len, model_mtime_secs, model_mtime_nanos) =
+            match meta.and_then(|m| m.modified().ok()) {
+                Some(ts) => match ts.duration_since(std::time::UNIX_EPOCH) {
+                    Ok(d) => (
+                        meta.map(|m| m.len()).unwrap_or(0),
+                        d.as_secs(),
+                        d.subsec_nanos(),
+                    ),
+                    Err(_) => (meta.map(|m| m.len()).unwrap_or(0), 0, 0),
+                },
+                None => (meta.map(|m| m.len()).unwrap_or(0), 0, 0),
+            };
+        Self {
+            model_path: model_path.to_path_buf(),
+            model_len,
+            model_mtime_secs,
+            model_mtime_nanos,
+            use_cuda,
+            forced_chain: forced,
+            attempt_cuda: plan.attempt_cuda,
+            cpu_only: plan.cpu_only,
+            provider_chain: plan.provider_chain.to_string(),
+        }
+    }
+}
+
+struct CachedMdxSession {
+    key: SessionCacheKey,
+    session: MdxSession,
+}
+
+static SESSION_CACHE: std::sync::Mutex<Option<CachedMdxSession>> = std::sync::Mutex::new(None);
+
+struct MdxSessionLease {
+    key: SessionCacheKey,
+    session: Option<MdxSession>,
+    poisoned: bool,
+}
+
+impl std::ops::Deref for MdxSessionLease {
+    type Target = MdxSession;
+
+    fn deref(&self) -> &Self::Target {
+        self.session.as_ref().expect("leased MdxSession present")
+    }
+}
+
+impl std::ops::DerefMut for MdxSessionLease {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.session.as_mut().expect("leased MdxSession present")
+    }
+}
+
+impl MdxSessionLease {
+    fn poison(&mut self) {
+        self.poisoned = true;
+    }
+}
+
+impl Drop for MdxSessionLease {
+    fn drop(&mut self) {
+        if self.poisoned {
+            return;
+        }
+        if let Some(session) = self.session.take() {
+            let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = Some(CachedMdxSession {
+                key: self.key.clone(),
+                session,
+            });
+        }
+    }
+}
+
+/// Drop any cached ONNX session (evicts VRAM/RAM).
+#[allow(dead_code)]
+pub fn clear_session_cache() {
+    let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = None;
+}
+
+/// Acquire a cached ONNX `MdxSession` matching `use_cuda` and the active
+/// model/provider chain, loading only on miss or configuration change.
+fn acquire_mdx_session(use_cuda: bool) -> Result<MdxSessionLease, SepError> {
+    let model_path = resolve_model()?;
+    let meta = std::fs::metadata(&model_path).ok();
+    let forced = crate::cuda_runtime::forced_chain();
+    let diag = crate::cuda_runtime::current_diagnosis(use_cuda);
+    let cuda_plan = crate::cuda_runtime::plan_for(&diag, forced);
+    let key = SessionCacheKey::build(&model_path, meta.as_ref(), use_cuda, forced, &cuda_plan);
+
+    // Drop any stale cached session BEFORE locking/loading a replacement so
+    // GPU VRAM is released before a provider switch.
+    let cached_match = {
+        let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|entry| entry.key == key) {
+            guard.take().map(|entry| entry.session)
+        } else {
+            *guard = None;
+            None
+        }
+    };
+    if let Some(session) = cached_match {
+        set_active_provider(session.provider_name);
+        record_provider(session.provider_name);
+        tracing::info!(
+            target: "sep",
+            "reusing cached ONNX session ({})",
+            session.provider_name
+        );
+        return Ok(MdxSessionLease {
+            key,
+            session: Some(session),
+            poisoned: false,
+        });
+    }
+
+    let session = MdxSession::load(use_cuda)?;
+    Ok(MdxSessionLease {
+        key,
+        session: Some(session),
+        poisoned: false,
+    })
 }
 
 /// Expert D2د: provider truth for the bridge status (CPU-only policy).
@@ -437,7 +754,20 @@ pub fn read_provider() -> Option<String> {
 }
 
 /// Name of the execution provider the active session uses ("DirectML"/"CPU").
-pub static ACTIVE_PROVIDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// Stored behind an `RwLock` so repeated/reloaded sessions can publish updates
+/// without a read lock blocking writes, and readers never stall on a write.
+pub static ACTIVE_PROVIDER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Store the active provider name in [`ACTIVE_PROVIDER`].
+pub fn set_active_provider(name: &str) {
+    *ACTIVE_PROVIDER.write().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+}
+
+/// Read the active provider name from [`ACTIVE_PROVIDER`].
+#[allow(dead_code)]
+pub fn active_provider() -> Option<String> {
+    ACTIVE_PROVIDER.read().ok().and_then(|g| g.clone())
+}
 
 // Functional fix: ORT reports execution-provider load failures ONLY as
 // tracing ERROR events while the session builder still returns Ok — the old
@@ -627,7 +957,6 @@ impl MdxSession {
         };
 
         let t_session = std::time::Instant::now();
-        let mut provider_name = "CPU";
 
         // A provider counts ONLY if ORT truly registered it: a builder Ok
         // with a load ERROR underneath used to masquerade CPU as CUDA.
@@ -658,7 +987,7 @@ impl MdxSession {
             );
         };
 
-        let session = if cuda_plan.cpu_only {
+        let provider_name = if cuda_plan.cpu_only {
             // ن-٣ — `--provider cpu`: CPU وحده. الفرع يسبق السلسلة كلها فيمنع
             // بناء مزوّد رسوميات **أصلاً** (لا محاولة محكومة بالفشل ثم سقوط)،
             // وهو الفرق الوحيد الذي أضافه العَلَم إلى السلوك: بلا فرض لا سبيل
@@ -670,20 +999,18 @@ impl MdxSession {
             let s = attempt("cpu")
                 .ok_or_else(|| SepError::Inference("تعذر إنشاء جلسة الاستدلال على CPU".into()))?;
             ready("CPU");
-            s
+            (s, "CPU")
         } else if try_cuda {
             if let Some(s) = attempt("cuda") {
                 ready("CUDA (NVIDIA GPU)");
-                provider_name = "CUDA";
-                s
+                (s, "CUDA")
             } else if let Some(s) = attempt("dml") {
                 tracing::warn!(
                     target: "sep",
                     "CUDA غير صالحة على هذا الجهاز (تعريف أقدم أو cuDNN غير مطابق أو تهيئة فاشلة) — التراجع إلى DirectML، والمعالجة تكمل بلا توقف"
                 );
                 ready("DirectML (GPU)");
-                provider_name = "DirectML";
-                s
+                (s, "DirectML")
             } else {
                 tracing::warn!(
                     target: "sep",
@@ -693,12 +1020,11 @@ impl MdxSession {
                     SepError::Inference("تعذر إنشاء جلسة الاستدلال حتى على CPU".into())
                 })?;
                 ready("CPU");
-                s
+                (s, "CPU")
             }
         } else if let Some(s) = attempt("dml") {
             ready("DirectML (GPU)");
-            provider_name = "DirectML";
-            s
+            (s, "DirectML")
         } else {
             tracing::warn!(
                 target: "sep",
@@ -707,33 +1033,38 @@ impl MdxSession {
             let s = attempt("cpu")
                 .ok_or_else(|| SepError::Inference("تعذر إنشاء جلسة الاستدلال حتى على CPU".into()))?;
             ready("CPU");
-            s
+            (s, "CPU")
         };
+        let (session, provider_name) = provider_name;
 
-        let _ = ACTIVE_PROVIDER.set(provider_name.to_string());
+        set_active_provider(provider_name);
         record_provider(provider_name);
         tracing::info!(target: "sep", "ONNX session ready in {:.1}s: {}", t_session.elapsed().as_secs_f32(), model_path.display());
         Ok(Self {
             session,
             plan: StftPlan::new(),
+            provider_name,
         })
     }
 
     /// run_model(): STFT → zero bins<3 → ONNX → ISTFT. Chunk in/out [L,R].
+    /// Uses flat zero-allocation STFT buffers directly in the [1,4,DIM_F,frames]
+    /// tensor layout.
     fn run_model(&mut self, chunk: &[Vec<f32>; 2]) -> Result<[Vec<f32>; 2], SepError> {
         let frames = DIM_T;
 
         // spek tensor [1,4,DIM_F,DIM_T]: rows ch0_re, ch0_im, ch1_re, ch1_im
         let mut spek = vec![0.0f32; 4 * DIM_F * frames];
-        for (c, chan) in chunk.iter().enumerate() {
-            let (re, im) = self.plan.forward(chan);
-            for (k, rowset) in [&re, &im].into_iter().enumerate() {
-                for (f, row) in rowset.iter().enumerate().skip(3) {
-                    // bins <3 zeroed exactly like python (`spek[:,:,:3,:]*=0`)
-                    let base = ((c * 2 + k) * DIM_F + f) * frames;
-                    spek[base..base + frames].copy_from_slice(row);
-                }
-            }
+
+        // Forward STFT directly into flat rows [DIM_F][frames] with bins < 3 zeroed.
+        {
+            let (first_half, second_half) = spek.split_at_mut(2 * DIM_F * frames);
+            let (ch0_re, ch0_im) = first_half.split_at_mut(DIM_F * frames);
+            let (ch1_re, ch1_im) = second_half.split_at_mut(DIM_F * frames);
+            self.plan
+                .forward_into_flat(&chunk[0], frames, ch0_re, ch0_im, 3);
+            self.plan
+                .forward_into_flat(&chunk[1], frames, ch1_re, ch1_im, 3);
         }
 
         let input = ort::value::Tensor::from_array(([1usize, 4, DIM_F, frames], spek))
@@ -742,7 +1073,10 @@ impl MdxSession {
             .session
             .run(ort::inputs!["input" => input])
             .map_err(|e| SepError::Inference(e.to_string()))?;
-        let (shape, pred) = outputs["output"]
+        let output_val = outputs.get("output").ok_or_else(|| {
+            SepError::Inference("النموذج لم يُعد موتر الخرج المتوقّع 'output'".into())
+        })?;
+        let (shape, pred) = output_val
             .try_extract_tensor::<f32>()
             .map_err(|e| SepError::Inference(e.to_string()))?;
         if shape.as_ref() != [1i64, 4, DIM_F as i64, frames as i64] {
@@ -751,19 +1085,18 @@ impl MdxSession {
             )));
         }
 
-        let mut out = [vec![0.0f32; CHUNK_SIZE], vec![0.0f32; CHUNK_SIZE]];
-        for (c, out_c) in out.iter_mut().enumerate() {
-            let mut re = vec![vec![0.0f32; frames]; DIM_F];
-            let mut im = vec![vec![0.0f32; frames]; DIM_F];
-            for (k, rowset) in [&mut re, &mut im].into_iter().enumerate() {
-                for (f, row) in rowset.iter_mut().enumerate() {
-                    let base = ((c * 2 + k) * DIM_F + f) * frames;
-                    row.copy_from_slice(&pred[base..base + frames]);
-                }
-            }
-            *out_c = self.plan.inverse(&re, &im, frames);
-        }
-        Ok(out)
+        let stride = 2 * DIM_F * frames;
+        let out0 = self.plan.inverse_from_flat(
+            &pred[..DIM_F * frames],
+            &pred[DIM_F * frames..stride],
+            frames,
+        );
+        let out1 = self.plan.inverse_from_flat(
+            &pred[stride..stride + DIM_F * frames],
+            &pred[stride + DIM_F * frames..2 * stride],
+            frames,
+        );
+        Ok([out0, out1])
     }
 }
 
@@ -949,10 +1282,12 @@ fn fill_slice_window_chunk(
 
 /// حلقة OLA المشتركة على نوافذ `seg.first_window..=seg.last_window`؛ تقبل مُعبِّئ نافذة
 /// من الذاكرة (`fill_global_window_chunk`) أو من شريحة القرص (`fill_slice_window_chunk`).
+#[allow(clippy::too_many_arguments)]
 fn demix_windows<F>(
     session: &mut MdxSession,
     padded_len: usize,
     seg: &crate::segments::SegmentPlan,
+    inv_scale: f32,
     progress: &dyn Fn(f32) -> bool,
     sink: Option<&dyn SegmentSink>,
     mut fill_window: F,
@@ -991,8 +1326,9 @@ where
         if let Some(s) = sink {
             let upto = finalized_after_window(k, seg.emit_start, emit_len);
             if upto > emitted {
-                let slice =
+                let mut slice =
                     materialize_emit(&result, &divider, ola_start, seg.emit_start, emitted, upto)?;
+                rescale_stems_in_place(&mut slice, inv_scale);
                 s.samples_ready(seg, emitted, &slice)?;
                 emitted = upto;
             }
@@ -1004,7 +1340,7 @@ where
 
     if let Some(s) = sink {
         if emitted < emit_len {
-            let slice = materialize_emit(
+            let mut slice = materialize_emit(
                 &result,
                 &divider,
                 ola_start,
@@ -1012,6 +1348,7 @@ where
                 emitted,
                 emit_len,
             )?;
+            rescale_stems_in_place(&mut slice, inv_scale);
             s.samples_ready(seg, emitted, &slice)?;
         }
         s.segment_finished(seg)?;
@@ -1026,10 +1363,11 @@ where
 ///
 /// النتيجة **حتمية** و**مستقلة عن ترتيب المقاطع**: كل نافذة تُستخرج من
 /// المزيج العالمي بنفس الحرف، والOLA يُبنى من نوافذ هذا المقطع وحدها.
-fn demix_segment(
+fn demix_segment_with_scale(
     session: &mut MdxSession,
     mix: &[Vec<f32>; 2],
     seg: &crate::segments::SegmentPlan,
+    inv_scale: f32,
     progress: &dyn Fn(f32) -> bool,
     sink: Option<&dyn SegmentSink>,
 ) -> Result<[Vec<f32>; 2], SepError> {
@@ -1041,9 +1379,28 @@ fn demix_segment(
         )));
     }
     let (_pad, padded_len) = demix_padding(n);
-    demix_windows(session, padded_len, seg, progress, sink, |chunk, k| {
-        fill_global_window_chunk(chunk, mix, k);
-    })
+    demix_windows(
+        session,
+        padded_len,
+        seg,
+        inv_scale,
+        progress,
+        sink,
+        |chunk, k| {
+            fill_global_window_chunk(chunk, mix, k);
+        },
+    )
+}
+
+#[cfg(test)]
+fn demix_segment(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    seg: &crate::segments::SegmentPlan,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+) -> Result<[Vec<f32>; 2], SepError> {
+    demix_segment_with_scale(session, mix, seg, 1.0, progress, sink)
 }
 
 struct SegmentStems {
@@ -1084,38 +1441,50 @@ fn demix_segment_slice(
 
     let (ml, mr, _) = read_wav_range(input_wav, wav_start, wav_end - wav_start)?;
     let mut seg_mix = [ml, mr];
-    let scale_in = if peak > NORMALIZATION_THRESHOLD {
-        NORMALIZATION_THRESHOLD / peak
-    } else {
-        1.0
-    };
-    if scale_in != 1.0 {
-        for c in &mut seg_mix {
-            for v in c.iter_mut() {
-                *v *= scale_in;
-            }
+    let (scale_in, inv_scale) = normalization_scales(peak);
+    for c in &mut seg_mix {
+        for v in c.iter_mut() {
+            *v = if v.is_finite() { *v * scale_in } else { 0.0 };
         }
-    }
-
-    let mut vocals_part = demix_windows(session, padded_len, seg, progress, sink, |chunk, k| {
-        fill_slice_window_chunk(chunk, &seg_mix, wav_start, total_frames, k);
-    })?;
-
-    for chan in &mut vocals_part {
-        for v in chan.iter_mut() {
-            *v *= peak;
-        }
-    }
-    if let Some(s) = sink {
-        s.chunk_vocals_ready(seg, &vocals_part, sr)?;
     }
 
     let emit_len = seg.emit_end - seg.emit_start;
     let emit_rel = seg.emit_start - wav_start;
+    let seg_len = seg_mix[0].len().min(seg_mix[1].len());
+    if emit_rel.saturating_add(emit_len) > seg_len {
+        return Err(SepError::InvalidInput(format!(
+            "segment {} emit slice [{}..{}) exceeds actual read frames {}",
+            seg.index,
+            emit_rel,
+            emit_rel.saturating_add(emit_len),
+            seg_len
+        )));
+    }
+
+    let mut vocals_part = demix_windows(
+        session,
+        padded_len,
+        seg,
+        inv_scale,
+        progress,
+        sink,
+        |chunk, k| {
+            fill_slice_window_chunk(chunk, &seg_mix, wav_start, total_frames, k);
+        },
+    )?;
+
+    rescale_stems_in_place(&mut vocals_part, inv_scale);
+    if let Some(s) = sink {
+        s.chunk_vocals_ready(seg, &vocals_part, sr)?;
+    }
+
     let mut instr_part = [vec![0.0f32; emit_len], vec![0.0f32; emit_len]];
     for c in 0..2 {
         for i in 0..emit_len {
-            instr_part[c][i] = seg_mix[c][emit_rel + i] - vocals_part[c][i] * COMPENSATE;
+            let orig_m = seg_mix[c][emit_rel + i] * inv_scale;
+            let voc = vocals_part[c][i];
+            let diff = orig_m - voc * COMPENSATE;
+            instr_part[c][i] = if diff.is_finite() { diff } else { 0.0 };
         }
     }
     Ok(SegmentStems {
@@ -1134,10 +1503,11 @@ fn demix_segmented(
     mix: &[Vec<f32>; 2],
     progress: &dyn Fn(f32) -> bool,
 ) -> Result<[Vec<f32>; 2], SepError> {
-    demix_segmented_with_steps(
+    demix_segmented_with_steps_and_scale(
         session,
         mix,
         crate::segments::SEGMENT_STEPS,
+        1.0,
         progress,
         None,
         None,
@@ -1149,14 +1519,16 @@ fn demix_segmented(
 fn demix_segmented_to(
     session: &mut MdxSession,
     mix: &[Vec<f32>; 2],
+    inv_scale: f32,
     progress: &dyn Fn(f32) -> bool,
     sink: &dyn SegmentSink,
     priority: Option<&dyn Fn() -> usize>,
 ) -> Result<[Vec<f32>; 2], SepError> {
-    demix_segmented_with_steps(
+    demix_segmented_with_steps_and_scale(
         session,
         mix,
         crate::segments::SEGMENT_STEPS,
+        inv_scale,
         progress,
         Some(sink),
         priority,
@@ -1316,10 +1688,12 @@ fn next_segment_by_priority(
 
 /// كما [`demix_segmented`] لكن بعدد خطوات المقطع — للاختبار القصير
 /// (نفس الشبكة العالمية ونفس الإحماء، بلا استثناء) وبمصرف اختياري.
-fn demix_segmented_with_steps(
+#[allow(clippy::too_many_arguments)]
+fn demix_segmented_with_steps_and_scale(
     session: &mut MdxSession,
     mix: &[Vec<f32>; 2],
     segment_steps: usize,
+    inv_scale: f32,
     progress: &dyn Fn(f32) -> bool,
     sink: Option<&dyn SegmentSink>,
     priority: Option<&dyn Fn() -> usize>,
@@ -1347,12 +1721,13 @@ fn demix_segmented_with_steps(
         n,
         |seg| {
             let base = done as f32;
-            // **المصرف يُسلَّم داخل `demix_segment`** لأن الإصدار صار **بالنافذة**
-            // لا بالمقطع: ما صار نهائياً بعد كل نافذة يخرج فوراً.
-            let part = demix_segment(
+            // **المصرف يُسلَّم داخل `demix_segment_with_scale`** لأن الإصدار صار **بالنافذة**
+            // لا بالمقطع: ما صار نهائياً بعد كل نافذة يخرج فوراً بمقياس الملف.
+            let part = demix_segment_with_scale(
                 session,
                 mix,
                 seg,
+                inv_scale,
                 &|p| progress((base + p) / segments),
                 sink,
             );
@@ -1363,6 +1738,18 @@ fn demix_segmented_with_steps(
         |_seg, _part| Ok(()),
         priority,
     )
+}
+
+#[cfg(test)]
+fn demix_segmented_with_steps(
+    session: &mut MdxSession,
+    mix: &[Vec<f32>; 2],
+    segment_steps: usize,
+    progress: &dyn Fn(f32) -> bool,
+    sink: Option<&dyn SegmentSink>,
+    priority: Option<&dyn Fn() -> usize>,
+) -> Result<[Vec<f32>; 2], SepError> {
+    demix_segmented_with_steps_and_scale(session, mix, segment_steps, 1.0, progress, sink, priority)
 }
 
 /// Expert D2أ/D2ب: whole-mix analysis from the normalized WAV (seconds
@@ -1471,13 +1858,17 @@ pub fn scan_wav_streaming(path: &Path) -> Result<(WavStreamInfo, f32, MixAnalysi
         if a > cursor {
             let (gl, gr, _) = read_wav_range(path, cursor, a - cursor)?;
             for &v in gl.iter().chain(gr.iter()) {
-                peak = peak.max(v.abs());
+                if v.is_finite() {
+                    peak = peak.max(v.abs());
+                }
             }
             rms.push(&gl, &gr);
         }
         let (bl, br, _) = read_wav_range(path, a, b - a)?;
         for &v in bl.iter().chain(br.iter()) {
-            peak = peak.max(v.abs());
+            if v.is_finite() {
+                peak = peak.max(v.abs());
+            }
         }
         rms.push(&bl, &br);
         let m = livemap::map_chunk_silence(&bl, &br, sr, idx, start, &mcfg);
@@ -1489,7 +1880,9 @@ pub fn scan_wav_streaming(path: &Path) -> Result<(WavStreamInfo, f32, MixAnalysi
     if cursor < n {
         let (tl, tr, _) = read_wav_range(path, cursor, n - cursor)?;
         for &v in tl.iter().chain(tr.iter()) {
-            peak = peak.max(v.abs());
+            if v.is_finite() {
+                peak = peak.max(v.abs());
+            }
         }
         rms.push(&tl, &tr);
     }
@@ -1511,7 +1904,9 @@ fn scan_wav_peak_streaming(path: &Path) -> Result<(WavStreamInfo, f32), SepError
         let take = block.min(info.total_frames - pos);
         let (l, r, _) = read_wav_range(path, pos, take)?;
         for &v in l.iter().chain(r.iter()) {
-            peak = peak.max(v.abs());
+            if v.is_finite() {
+                peak = peak.max(v.abs());
+            }
         }
         pos += take;
     }
@@ -1692,7 +2087,7 @@ pub fn separate_streaming_with_chunks(
     }
 
     let t_build = std::time::Instant::now();
-    let mut session = MdxSession::load(use_cuda)?;
+    let mut session = acquire_mdx_session(use_cuda)?;
     let build_ms = t_build.elapsed().as_secs_f32() * 1000.0;
 
     let mut stem_guard = StemCleanupGuard {
@@ -1720,7 +2115,14 @@ pub fn separate_streaming_with_chunks(
             seg,
             &|p| progress((base + p) / segments),
             sink,
-        )?;
+        );
+        if let Err(e) = chunk_stems {
+            if matches!(e, SepError::Inference(_)) {
+                session.poison();
+            }
+            return Err(e);
+        }
+        let chunk_stems = chunk_stems.expect("checked ok above");
         vocals_writer.write_at(
             seg.emit_start,
             &chunk_stems.vocals[0],
@@ -1774,11 +2176,12 @@ pub fn separate_with_samples(
     tracing::info!(target: "sep", "mix loaded: {} samples @{}", mix[0].len(), sample_rate);
     let mut mix = mix;
     let peak = normalize(&mut mix);
+    let (_scale_in, inv_scale) = normalization_scales(peak);
     tracing::info!(
         target: "sep",
         "level: peak={peak:.4} ({:.2} dBFS) attenuated={}",
         if peak > 0.0 { 20.0 * peak.log10() } else { -120.0 },
-        peak > 0.9
+        peak > NORMALIZATION_THRESHOLD
     );
     let n = mix[0].len();
 
@@ -1797,7 +2200,7 @@ pub fn separate_with_samples(
 
     // Expert D2ب A/B split: session build timed APART from inference.
     let t_build = std::time::Instant::now();
-    let mut session = MdxSession::load(use_cuda)?;
+    let mut session = acquire_mdx_session(use_cuda)?;
     let build_ms = t_build.elapsed().as_secs_f32() * 1000.0;
 
     // UVR5 :499 — whole-file inference on short inputs (identity path inside
@@ -1808,8 +2211,27 @@ pub fn separate_with_samples(
     let mut vocals_src = match sink {
         // الإصدار التدريجي: كل مقطع يُسلَّم لحظة اكتماله (المرحلة ٤أ)،
         // وترتيبُ المعالجة يسأل الأولوية قبل كل مقطع (٤-ب).
-        Some(s) => demix_segmented_to(&mut session, &mix, &|p| progress(p), s, priority)?,
-        None => demix_segmented(&mut session, &mix, &|p| progress(p))?,
+        Some(s) => {
+            let r =
+                demix_segmented_to(&mut session, &mix, inv_scale, &|p| progress(p), s, priority);
+            if let Err(e) = r {
+                if matches!(e, SepError::Inference(_)) {
+                    session.poison();
+                }
+                return Err(e);
+            }
+            r.expect("checked ok above")
+        }
+        None => {
+            let r = demix_segmented(&mut session, &mix, &|p| progress(p));
+            if let Err(e) = r {
+                if matches!(e, SepError::Inference(_)) {
+                    session.poison();
+                }
+                return Err(e);
+            }
+            r.expect("checked ok above")
+        }
     };
     let inference_ms = t_inf.elapsed().as_secs_f32() * 1000.0;
     tracing::info!(
@@ -1825,17 +2247,10 @@ pub fn separate_with_samples(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "audio".into());
 
-    // م٢/أ١-ب — إعادة الاستعمال **داخل هذا النداء وحده** (لا مخزن مشترك بين
-    // النداءات، ولا شرط تطابق بايت): الجذعان يُبنَان في مكانهما فلا تخصيصان
-    // كاملان إضافيّان. الغناء يتضاعف في `vocals_src` نفسه (كان تخصيصاً ثانياً
-    // كامل الحجم)، والمُرافق يُحسب في `mix` نفسه (لا استعمال له بعد حسابه —
-    // كان تخصيصاً ثالثاً). الرياضيات بالحرف نفسها: غناء = مصدر × peak،
-    // مُرافق = مزيج − غناء × COMPENSATE، والـzip الحدّ المشترك (درس أ6).
-    for chan in &mut vocals_src {
-        for v in chan.iter_mut() {
-            *v *= peak;
-        }
-    }
+    // م٢/أ١-ب + F-P1-27: استعادة مقياس الغناء بـ`inv_scale` الدقيقة (`peak / 0.9`
+    // عند التخفيض و`1.0` دونه)، ثم استعادة المزيج الأصلي (`* inv_scale`) قبل
+    // طرح `vocals * COMPENSATE` حتى لا يحدث تسرب للغناء الهادئ أو انعكاس طور عند > 1.0.
+    rescale_stems_in_place(&mut vocals_src, inv_scale);
     if let Some(s) = sink {
         for seg in crate::segments::plan_stream_chunks(n, CHUNK_SIZE) {
             if seg.emit_start == 0 && seg.emit_end == n {
@@ -1849,11 +2264,7 @@ pub fn separate_with_samples(
             }
         }
     }
-    for c in 0..2 {
-        for (m, v) in mix[c].iter_mut().zip(vocals_src[c].iter()) {
-            *m -= *v * COMPENSATE;
-        }
-    }
+    subtract_vocals_from_normalized_mix(&mut mix, &vocals_src, inv_scale);
 
     std::fs::create_dir_all(out_dir)?;
     let vocals_path = out_dir.join(format!("{stem_name}_(Vocals)_haramlite.wav"));
@@ -2177,20 +2588,24 @@ mod tests {
         let res = crate::pipeline::process_file(
             &mp4,
             &out_dir,
-            crate::pipeline::Mode::Clip,
-            crate::pipeline::OutKind::Audio {
-                fmt: crate::pipeline::OutFormat::Wav,
+            crate::pipeline::SeparateOptions {
+                mode: crate::pipeline::Mode::Clip,
+                kind: crate::pipeline::OutKind::Audio {
+                    fmt: crate::pipeline::OutFormat::Wav,
+                },
+                keep_instrumental: true, // keep the instrumental too
+                keep_vocals: true,       // keep vocals
+                use_cuda: false,         // CPU/DirectML — the GPU paths have their own live tests
             },
-            true,  // keep the instrumental too
-            true,  // keep vocals
-            false, // CPU/DirectML — the GPU paths have their own live tests
             // رمز إلغاء طازج لا يُضبط أبداً: هذا الاختبار يقيس خطّ الأنابيب
             // نفسه (ونظيره الذي يقيس الإلغاء في `pipeline.rs` و`slots.rs`).
             &crate::proc::CancelToken::new(),
-            &|_| true,
-            &|_, _| {},
-            None,
-            None,
+            crate::pipeline::SeparateHooks {
+                progress: &|_| true,
+                stage: &|_, _| {},
+                sink: None,
+                priority: None,
+            },
         )
         .expect("full pipeline must succeed on a generated mp4");
 
@@ -2374,6 +2789,53 @@ mod tests {
         assert_eq!(inference_threads(4), 4);
         assert_eq!(inference_threads(2), 2);
         assert_eq!(inference_threads(1), 1);
+    }
+
+    /// Session cache key must encode provider/CUDA/model identity so switching
+    /// any of them cannot silently reuse a mismatched ONNX session.
+    #[test]
+    fn session_cache_key_distinguishes_provider_cuda_and_model_changes() {
+        let p1 = Path::new("models/a.onnx");
+        let p2 = Path::new("models/b.onnx");
+        let plan_dml = crate::cuda_runtime::CudaPlan {
+            attempt_cuda: false,
+            provider_chain: "DirectML -> CPU",
+            cpu_only: false,
+        };
+        let plan_cpu = crate::cuda_runtime::CudaPlan {
+            attempt_cuda: false,
+            provider_chain: "CPU",
+            cpu_only: true,
+        };
+        let k_base = SessionCacheKey::build(p1, None, false, None, &plan_dml);
+        let k_cuda_req = SessionCacheKey::build(p1, None, true, None, &plan_dml);
+        let k_forced_cpu = SessionCacheKey::build(
+            p1,
+            None,
+            false,
+            Some(crate::cuda_runtime::ForcedChain::Cpu),
+            &plan_cpu,
+        );
+        let k_other_model = SessionCacheKey::build(p2, None, false, None, &plan_dml);
+        assert_eq!(
+            k_base,
+            SessionCacheKey::build(p1, None, false, None, &plan_dml)
+        );
+        assert_ne!(k_base, k_cuda_req);
+        assert_ne!(k_base, k_forced_cpu);
+        assert_ne!(k_base, k_other_model);
+        assert_eq!(k_forced_cpu.provider_chain, "CPU");
+        assert!(k_forced_cpu.cpu_only);
+    }
+
+    #[test]
+    fn active_provider_rwlock_updates_cleanly() {
+        set_active_provider("DirectML");
+        assert_eq!(active_provider().as_deref(), Some("DirectML"));
+        set_active_provider("CUDA");
+        assert_eq!(active_provider().as_deref(), Some("CUDA"));
+        set_active_provider("CPU");
+        assert_eq!(active_provider().as_deref(), Some("CPU"));
     }
 
     /// Functional fix: the EP watcher must catch ORT error events (the exact
@@ -2605,7 +3067,7 @@ mod tests {
             let _ = demix(&mut session, &span_mix, &|_| true).expect("span inference");
         }
         let inf_ms = t_inf.elapsed().as_secs_f32() * 1000.0;
-        let provider = ACTIVE_PROVIDER.get().cloned().unwrap_or_else(|| "?".into());
+        let provider = active_provider().unwrap_or_else(|| "?".into());
         println!("SEPARATE-AB-REPORT provider={provider} session_build_ms={build_ms:.0} inference_ms={inf_ms:.0} spans={} scored={}",
             analysis.suspect.len(), analysis.scored_windows);
 
@@ -4071,6 +4533,142 @@ mod tests {
         for w in sorted.windows(2) {
             assert_eq!(w[0].2, w[1].1, "chunks must partition [0..n) cleanly");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalization_scales_round_trip_and_reject_non_finite() {
+        // F-P1-27 regression: exact round-trip gain across peak ∈ {0.25, 0.9, 1.0, 1.2, INFINITY}.
+        for peak in [0.25f32, 0.9, 1.0, 1.2] {
+            let mut mix = [
+                vec![peak, -0.5 * peak, 0.1 * peak],
+                vec![0.5 * peak, peak, 0.0],
+            ];
+            let orig = mix.clone();
+            let got_peak = normalize(&mut mix);
+            assert!((got_peak - peak).abs() < 1e-6, "peak={peak} got={got_peak}");
+            let (scale_in, inv_scale) = normalization_scales(got_peak);
+            assert!((scale_in * inv_scale - 1.0).abs() < 1e-5, "peak={peak}");
+            // Ideal vocal separator returns normalized mix unchanged for vocal-only input.
+            let mut vocals = mix.clone();
+            rescale_stems_in_place(&mut vocals, inv_scale);
+            for c in 0..2 {
+                for i in 0..orig[c].len() {
+                    assert!(
+                        (vocals[c][i] - orig[c][i]).abs() < 1e-5,
+                        "vocals mismatch at peak={peak}: got {} expected {}",
+                        vocals[c][i],
+                        orig[c][i]
+                    );
+                }
+            }
+            subtract_vocals_from_normalized_mix(&mut mix, &vocals, inv_scale);
+            for c in 0..2 {
+                for i in 0..orig[c].len() {
+                    let expected_instr = orig[c][i] * (1.0 - COMPENSATE);
+                    assert!(
+                        mix[c][i].is_finite() && (mix[c][i] - expected_instr).abs() < 1e-5,
+                        "instr mismatch at peak={peak}: got {} expected {}",
+                        mix[c][i],
+                        expected_instr
+                    );
+                }
+            }
+        }
+
+        // Non-finite input samples (INFINITY / NaN) must be sanitized and never poison peak or output.
+        assert_eq!(normalization_scales(f32::INFINITY), (1.0, 1.0));
+        assert_eq!(normalization_scales(f32::NAN), (1.0, 1.0));
+        let mut poison = [
+            vec![f32::INFINITY, 0.4, f32::NAN, -0.6],
+            vec![f32::NEG_INFINITY, 0.25, 0.5, 0.0],
+        ];
+        let p = normalize(&mut poison);
+        assert!((p - 0.6).abs() < 1e-6, "finite peak expected, got {p}");
+        assert!(poison[0]
+            .iter()
+            .chain(poison[1].iter())
+            .all(|v| v.is_finite()));
+        assert_eq!(poison[0][0], 0.0);
+        assert_eq!(poison[0][2], 0.0);
+        assert_eq!(poison[1][0], 0.0);
+    }
+
+    #[test]
+    fn resolve_model_in_honors_git_boundary_data_dir_and_sha256() {
+        use sha2::{Digest, Sha256};
+
+        let root = std::env::temp_dir().join(format!("hl_model_resolve_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let project = root.join("project");
+        let exe_dir = project
+            .join("src-tauri")
+            .join("target")
+            .join("debug")
+            .join("deps");
+        let data_dir = root.join("appdata");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::write(project.join(".git"), b"gitdir: elsewhere\n").unwrap();
+
+        let good_bytes = b"valid-model-fixture";
+        let good_sha = format!("{:x}", Sha256::digest(good_bytes));
+
+        // 1. Model above .git boundary must NEVER be picked even with valid SHA.
+        let above = root.join("models").join(MODEL_FILENAME);
+        std::fs::create_dir_all(above.parent().unwrap()).unwrap();
+        std::fs::write(&above, good_bytes).unwrap();
+        assert!(resolve_model_in(None, Some(&exe_dir), &data_dir, None, Some(&good_sha)).is_err());
+
+        // 2. Tampered file in data_dir/models must be rejected when SHA mismatches.
+        let data_model = data_dir.join("models").join(MODEL_FILENAME);
+        std::fs::create_dir_all(data_model.parent().unwrap()).unwrap();
+        std::fs::write(&data_model, b"tampered-model").unwrap();
+        assert!(resolve_model_in(None, Some(&exe_dir), &data_dir, None, Some(&good_sha)).is_err());
+
+        // 3. Valid model in data_dir/models wins over ancestor project/models.
+        let proj_model = project.join("models").join(MODEL_FILENAME);
+        std::fs::create_dir_all(proj_model.parent().unwrap()).unwrap();
+        std::fs::write(&proj_model, good_bytes).unwrap();
+        std::fs::write(&data_model, good_bytes).unwrap();
+        let chosen =
+            resolve_model_in(None, Some(&exe_dir), &data_dir, None, Some(&good_sha)).unwrap();
+        assert_eq!(chosen, data_model);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_wav_stereo_caps_preallocation_for_forged_header() {
+        let dir = std::env::temp_dir().join(format!("hl_forged_wav_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("forged.wav");
+        // Header claims ~2 GiB of f32 stereo samples, but file only holds 44 header + 16 payload bytes.
+        let mut bytes = build_wav_f32_header(44100, 0x7FFF_0000).to_vec();
+        bytes.extend_from_slice(&0.25f32.to_le_bytes());
+        bytes.extend_from_slice(&(-0.25f32).to_le_bytes());
+        bytes.extend_from_slice(&0.5f32.to_le_bytes());
+        bytes.extend_from_slice(&(-0.5f32).to_le_bytes());
+        std::fs::write(&wav, &bytes).unwrap();
+
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 44100,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        assert_eq!(
+            max_frames_from_file_size(&wav, spec),
+            2,
+            "preallocation cap must be bounded by physical file size on disk"
+        );
+        // Must return a clean InvalidInput error on truncated payload without OOM-panicking
+        // in `Vec::with_capacity` for the forged 2 GiB header length.
+        let res = read_wav_stereo(&wav);
+        assert!(
+            matches!(res, Err(SepError::InvalidInput(_))),
+            "forged truncated WAV must return InvalidInput without OOM: {res:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

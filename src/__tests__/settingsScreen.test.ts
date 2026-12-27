@@ -25,6 +25,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import indexHtml from '../../index.html?raw';
 import libRs from '../../src-tauri/src/lib.rs?raw';
+import settingsCmdRs from '../../src-tauri/src/commands/settings.rs?raw';
 import capJson from '../../src-tauri/capabilities/default.json?raw';
 import screenTs from '../settingsScreen.ts?raw';
 import { SETTINGS_TAB_MAP } from '../settingsTabMap';
@@ -363,7 +364,8 @@ describe('لا نافذة ثانية · النافذة واحدة والوضع �
     expect(cap.windows, 'قدرة نافذة واحدة (لا `settings`)').toEqual(['main']);
     // **ولا باني نافذة في الإنتاج**: `WebviewWindowBuilder` لا يبقى إلا في
     // اختبارات الرست (نافذة `main` المصنوعة للقياس) — فيُحكم بحدّ الشيفرة.
-    const prodPart = libRs.split('#[cfg(test)]')[0];
+    const prodPart =
+      libRs.split('#[cfg(test)]')[0] + '\n' + settingsCmdRs.split('#[cfg(test)]')[0];
     expect(
       prodPart.includes('WebviewWindowBuilder'),
       'لا بناء نافذة في شيفرة الإنتاج (المسار الثاني أُزيل)',

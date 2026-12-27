@@ -1,12 +1,20 @@
 //! STFT / ISTFT — surgical port of `uvr_lib_v5/stft.py` semantics
 //! (torch.stft / torch.istft with center=True, reflect padding, periodic Hann).
 //!
-//! CRITICAL: the FFT buffer must have its upper half cleared before every
-//! inverse call. `process()` overwrites the entire buffer, so stale values
-//! from the previous frame's output would feed the butterflies and overflow
-//! to inf within ~20 frames.
+//! Upgraded from complex `rustfft` to `realfft` with reusable buffers inside
+//! `StftPlan` and flat zero-allocation helpers (`forward_into_flat` /
+//! `inverse_from_flat`) for `MdxSession::run_model`.
+//!
+//! CRITICAL: `realfft` requires Hermitian-conjugate bins (`im[0] = 0`,
+//! `im[N_BINS - 1] = 0`) and zeroed bins `DIM_F..N_BINS` before every inverse
+//! call. `realfft`'s `ComplexToReal` already applies Hermitian weighting
+//! (DC and Nyquist once, AC bins twice — matching `torch.istft`), so no extra
+//! ×2 factor is applied.
 
-use rustfft::{num_complex::Complex, FftPlanner};
+use std::sync::Arc;
+
+use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use rustfft::num_complex::Complex;
 
 pub const N_FFT: usize = 7680;
 pub const HOP: usize = 1024;
@@ -37,9 +45,15 @@ fn reflect_pad(data: &[f32], pad: usize) -> Vec<f32> {
 }
 
 pub struct StftPlan {
-    forward: std::sync::Arc<dyn rustfft::Fft<f32>>,
-    inverse: std::sync::Arc<dyn rustfft::Fft<f32>>,
+    forward: Arc<dyn RealToComplex<f32>>,
+    inverse: Arc<dyn ComplexToReal<f32>>,
     window: Vec<f32>,
+    time_buf: Vec<f32>,
+    spec_buf: Vec<Complex<f32>>,
+    fwd_scratch: Vec<Complex<f32>>,
+    inv_scratch: Vec<Complex<f32>>,
+    acc_buf: Vec<f32>,
+    env_buf: Vec<f32>,
 }
 
 impl Default for StftPlan {
@@ -50,17 +64,125 @@ impl Default for StftPlan {
 
 impl StftPlan {
     pub fn new() -> Self {
-        let mut planner = FftPlanner::<f32>::new();
+        let mut planner = RealFftPlanner::<f32>::new();
+        let forward = planner.plan_fft_forward(N_FFT);
+        let inverse = planner.plan_fft_inverse(N_FFT);
+        let fwd_len = forward.get_scratch_len();
+        let inv_len = inverse.get_scratch_len();
         Self {
-            forward: planner.plan_fft_forward(N_FFT),
-            inverse: planner.plan_fft_inverse(N_FFT),
+            forward,
+            inverse,
             window: hann_periodic(N_FFT),
+            time_buf: vec![0.0f32; N_FFT],
+            spec_buf: vec![Complex::new(0.0, 0.0); N_BINS],
+            fwd_scratch: vec![Complex::new(0.0, 0.0); fwd_len],
+            inv_scratch: vec![Complex::new(0.0, 0.0); inv_len],
+            acc_buf: Vec::new(),
+            env_buf: Vec::new(),
         }
+    }
+
+    /// Forward STFT of one channel into flat row-major buffers `re_out` / `im_out`
+    /// of shape `[DIM_F][frames]` (index = `f * frames + t`). Bins below
+    /// `zero_low_bins` (3 in UVR5) are written as `0.0` without an extra pass.
+    pub fn forward_into_flat(
+        &mut self,
+        channel: &[f32],
+        frames: usize,
+        re_out: &mut [f32],
+        im_out: &mut [f32],
+        zero_low_bins: usize,
+    ) {
+        let pad = TRIM.min(channel.len().saturating_sub(1));
+        let padded = reflect_pad(channel, pad);
+        let bins_to_write = DIM_F.min(N_BINS);
+        let low = zero_low_bins.min(bins_to_write);
+
+        for t in 0..frames {
+            let start = t * HOP;
+            for n in 0..N_FFT {
+                let idx = start + n;
+                let s = if idx < padded.len() { padded[idx] } else { 0.0 };
+                self.time_buf[n] = s * self.window[n];
+            }
+            self.forward
+                .process_with_scratch(
+                    &mut self.time_buf,
+                    &mut self.spec_buf,
+                    &mut self.fwd_scratch,
+                )
+                .expect("realfft forward buffers match N_FFT/N_BINS");
+            for f in 0..low {
+                re_out[f * frames + t] = 0.0;
+                im_out[f * frames + t] = 0.0;
+            }
+            for f in low..bins_to_write {
+                re_out[f * frames + t] = self.spec_buf[f].re;
+                im_out[f * frames + t] = self.spec_buf[f].im;
+            }
+        }
+    }
+
+    /// Inverse STFT from flat row-major one-sided spectra `spec_re` / `spec_im`
+    /// of shape `[DIM_F][frames]`. Returns `frames.saturating_sub(1) * HOP` samples.
+    pub fn inverse_from_flat(
+        &mut self,
+        spec_re: &[f32],
+        spec_im: &[f32],
+        frames: usize,
+    ) -> Vec<f32> {
+        let out_len = frames.saturating_sub(1) * HOP;
+        let total = out_len + N_FFT;
+        self.acc_buf.clear();
+        self.acc_buf.resize(total, 0.0);
+        self.env_buf.clear();
+        self.env_buf.resize(total, 0.0);
+
+        let bins_read = DIM_F.min(N_BINS);
+        let inv_n = 1.0f32 / N_FFT as f32;
+
+        for t in 0..frames {
+            for f in 0..bins_read {
+                self.spec_buf[f] = Complex::new(spec_re[f * frames + t], spec_im[f * frames + t]);
+            }
+            for f in bins_read..N_BINS {
+                self.spec_buf[f] = Complex::new(0.0, 0.0);
+            }
+            // realfft requires DC and Nyquist bins to have zero imaginary part.
+            self.spec_buf[0].im = 0.0;
+            self.spec_buf[N_BINS - 1].im = 0.0;
+
+            self.inverse
+                .process_with_scratch(
+                    &mut self.spec_buf,
+                    &mut self.time_buf,
+                    &mut self.inv_scratch,
+                )
+                .expect("realfft inverse buffers Hermitian-valid");
+
+            let base = t * HOP;
+            for n in 0..N_FFT {
+                self.acc_buf[base + n] += self.time_buf[n] * inv_n * self.window[n];
+                self.env_buf[base + n] += self.window[n] * self.window[n];
+            }
+        }
+
+        (TRIM..TRIM + out_len)
+            .map(|i| {
+                let e = self.env_buf[i];
+                if e > 1e-9 {
+                    self.acc_buf[i] / e
+                } else {
+                    0.0
+                }
+            })
+            .collect()
     }
 
     /// Forward STFT of one channel.
     /// Returns (re, im) each [DIM_F][frames]; frames = len/HOP + 1
     /// (valid when len % HOP == 0, guaranteed by the demix chunking).
+    #[cfg(test)]
     pub fn forward(&self, channel: &[f32]) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
         let pad = TRIM.min(channel.len().saturating_sub(1));
         let padded = reflect_pad(channel, pad);
@@ -68,20 +190,23 @@ impl StftPlan {
 
         let mut re = vec![vec![0.0f32; frames]; DIM_F];
         let mut im = vec![vec![0.0f32; frames]; DIM_F];
-        let mut buf: Vec<Complex<f32>> = Vec::with_capacity(N_FFT);
+        let mut time_buf = vec![0.0f32; N_FFT];
+        let mut spec_buf = vec![Complex::new(0.0, 0.0); N_BINS];
+        let mut scratch = vec![Complex::new(0.0, 0.0); self.forward.get_scratch_len()];
 
         for t in 0..frames {
             let start = t * HOP;
-            buf.clear();
-            for n in 0..N_FFT {
+            for (n, slot) in time_buf.iter_mut().enumerate() {
                 let idx = start + n;
                 let s = if idx < padded.len() { padded[idx] } else { 0.0 };
-                buf.push(Complex::new(s * self.window[n], 0.0));
+                *slot = s * self.window[n];
             }
-            self.forward.process(&mut buf);
+            self.forward
+                .process_with_scratch(&mut time_buf, &mut spec_buf, &mut scratch)
+                .expect("realfft forward buffers match N_FFT/N_BINS");
             for f in 0..DIM_F.min(N_BINS) {
-                re[f][t] = buf[f].re;
-                im[f][t] = buf[f].im;
+                re[f][t] = spec_buf[f].re;
+                im[f][t] = spec_buf[f].im;
             }
         }
         (re, im)
@@ -89,6 +214,7 @@ impl StftPlan {
 
     /// Inverse STFT. `spec_re/spec_im`: [DIM_F][frames] one-sided spectrum.
     /// Returns exactly `(frames-1)*HOP` samples (torch.istft center=True).
+    #[cfg(test)]
     pub fn inverse(&self, spec_re: &[Vec<f32>], spec_im: &[Vec<f32>], frames: usize) -> Vec<f32> {
         // `frames` is caller-supplied (`separator.rs` derives it from DIM_T), and
         // 0 is a value a caller reaches for an empty chunk. `frames - 1` must not
@@ -100,39 +226,29 @@ impl StftPlan {
         let mut acc = vec![0.0f32; total];
         let mut env = vec![0.0f32; total];
 
-        // One full spectrum buffer; upper half re-zeroed every frame (see
-        // module docs).
-        let mut frame: Vec<Complex<f32>> = vec![Complex::new(0.0, 0.0); N_FFT];
-
-        // torch.istft internally uses irfft, which exploits Hermitian symmetry:
-        // AC bins contribute twice, DC and Nyquist once. Our plain complex
-        // IDFT of the one-sided spectrum needs the same weighting explicitly,
-        // otherwise every stem comes out at exactly half amplitude.
-        let bin_weight = |f: usize| -> f32 {
-            if f == 0 || f == N_BINS - 1 {
-                1.0
-            } else {
-                2.0
-            }
-        };
+        let mut spec_buf = vec![Complex::new(0.0, 0.0); N_BINS];
+        let mut time_buf = vec![0.0f32; N_FFT];
+        let mut scratch = vec![Complex::new(0.0, 0.0); self.inverse.get_scratch_len()];
+        let inv_n = 1.0f32 / N_FFT as f32;
+        let bins_read = DIM_F.min(N_BINS);
 
         for t in 0..frames {
-            for f in 0..N_BINS {
-                frame[f] = if f < DIM_F {
-                    Complex::new(spec_re[f][t], spec_im[f][t]) * bin_weight(f)
-                } else {
-                    Complex::new(0.0, 0.0) // freq padding done by python inverse
-                };
+            for f in 0..bins_read {
+                spec_buf[f] = Complex::new(spec_re[f][t], spec_im[f][t]);
             }
-            for f in frame.iter_mut().take(N_FFT).skip(N_BINS) {
-                *f = Complex::new(0.0, 0.0);
+            for slot in spec_buf.iter_mut().skip(bins_read) {
+                *slot = Complex::new(0.0, 0.0);
             }
+            spec_buf[0].im = 0.0;
+            spec_buf[N_BINS - 1].im = 0.0;
 
-            self.inverse.process(&mut frame);
+            self.inverse
+                .process_with_scratch(&mut spec_buf, &mut time_buf, &mut scratch)
+                .expect("realfft inverse buffers Hermitian-valid");
 
             let base = t * HOP;
-            for n in 0..N_FFT {
-                acc[base + n] += frame[n].re / N_FFT as f32 * self.window[n];
+            for (n, slot) in time_buf.iter().enumerate() {
+                acc[base + n] += slot * inv_n * self.window[n];
                 env[base + n] += self.window[n] * self.window[n];
             }
         }
@@ -174,10 +290,6 @@ mod tests {
         let bad = y.iter().filter(|v| !v.is_finite()).count();
         assert_eq!(bad, 0, "non-finite outputs: {bad}");
 
-        // interior region (away from reflect-padded edges) must match closely
-        // Cross-correlation note: for multi-tone signals the correlation
-        // landscape has many near-equal peaks, so a single argmax lag is not
-        // evidence of misalignment. We rely on direct sample comparison below.
         let mut max_err: f32 = 0.0;
         let mut worst = 0usize;
         for i in (TRIM..len - TRIM).step_by(7) {
@@ -187,7 +299,6 @@ mod tests {
                 worst = i;
             }
         }
-        // Error profile: sample three bands (start/middle/end of interior)
         let band = |a: usize, b: usize| -> f32 {
             (a..b)
                 .step_by(11)
@@ -202,6 +313,47 @@ mod tests {
             band(len / 2 - 10000, len / 2 + 10000),
             band(len - TRIM - 20000, len - TRIM)
         );
+    }
+
+    #[test]
+    fn flat_forward_inverse_roundtrip_matches_and_zeroes_low_bins() {
+        let mut plan = StftPlan::new();
+        let len = HOP * 128;
+        let x: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f32 / 44100.0;
+                0.35 * (2.0 * std::f32::consts::PI * 523.25 * t).sin()
+                    + 0.15 * (2.0 * std::f32::consts::PI * 2093.0 * t).cos()
+            })
+            .collect();
+        let frames = len / HOP + 1;
+        let mut re = vec![0.0f32; DIM_F * frames];
+        let mut im = vec![0.0f32; DIM_F * frames];
+        plan.forward_into_flat(&x, frames, &mut re, &mut im, 3);
+
+        // Bins 0..3 must be zeroed exactly.
+        for f in 0..3 {
+            for t in 0..frames {
+                assert_eq!(re[f * frames + t], 0.0);
+                assert_eq!(im[f * frames + t], 0.0);
+            }
+        }
+
+        let y = plan.inverse_from_flat(&re, &im, frames);
+        assert_eq!(y.len(), len);
+        assert!(y.iter().all(|v| v.is_finite()));
+
+        let max_err = (TRIM..len - TRIM)
+            .step_by(7)
+            .map(|i| (x[i] - y[i]).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_err < 2e-3,
+            "flat round-trip error {max_err} exceeded 2e-3"
+        );
+        // frames=0 and frames=1 safe on flat path too.
+        assert!(plan.inverse_from_flat(&re, &im, 0).is_empty());
+        assert!(plan.inverse_from_flat(&re, &im, 1).is_empty());
     }
 
     #[test]
@@ -268,7 +420,6 @@ mod spectral_purity {
         let (re, im) = plan.forward(&x);
         let t = 128;
 
-        // collect energies per bin
         let mut peaks: Vec<(usize, f32)> = (0..DIM_F)
             .map(|f| {
                 let m = (re[f][t] * re[f][t] + im[f][t] * im[f][t]).sqrt();
@@ -276,10 +427,6 @@ mod spectral_purity {
             })
             .collect();
         peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-        eprintln!(
-            "PURE TONE top bins: {:?} {:?} {:?} (expect dominant near k={k})",
-            peaks[0], peaks[1], peaks[2]
-        );
         assert!(
             peaks[0].0.abs_diff(k) <= 1 || peaks[0].0.abs_diff(N_FFT - k) <= 1,
             "energy leaked: dominant bin {}",

@@ -3,18 +3,18 @@
   "id": "browser.popup",
   "title": "المنبثقة (popup.html + popup.js)",
   "evaluator": "scripts/check-browser-rows.mjs",
-  "evaluator_sha256": "d026d20023aab95278a5a93c338b6a00f10a05a26ccae3dd32d08de6ecc83ea8",
+  "evaluator_sha256": "305288115c0d20023023ece32329f9482d9f3789d7dd04baaf3fe88ad3c212d5",
   "engine": "jsdom",
   "measured": true,
   "verdict": "pass",
   "outputs": [
     {
       "key": "fields",
-      "value": 8
+      "value": 9
     },
     {
       "key": "buttons",
-      "value": 6
+      "value": 7
     },
     {
       "key": "roleButtons",
@@ -22,11 +22,11 @@
     },
     {
       "key": "i18nBoundNodes",
-      "value": 27
+      "value": 28
     },
     {
       "key": "i18nBoundNodesNaiveRegex",
-      "value": 27
+      "value": 28
     },
     {
       "key": "dirAr",
@@ -89,23 +89,23 @@
       "value": "clip"
     }
   ],
-  "outputs_sha256": "84367544635a5d3141b0ecee9d907cf571152793d6f2905a86dcec93ae26ed72",
+  "outputs_sha256": "46402625b5417ec47db331068f83db22136aab35ac511b9014d5adb309e3fe72",
   "surface": [
     {
       "path": "browser-extension/popup.html",
-      "sha256": "f92befeb170f075c7a05b1bba75e6f19108acd28d7204124160ce1f9fe032983"
+      "sha256": "51d57bcd314325ffc6eaac7e953d852b1ce1f8e9f799f536af0e088e61769146"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "ff5dff8d9e0476634f58a027c7e69fb213882a560afdf48fd23c16f981a91d5b"
+      "sha256": "c9164bf57bc89e53a04a7b87e2596769b03998925d3cdad5f85b4f6225c74ba5"
     },
     {
       "path": "browser-extension/manifest.json",
-      "sha256": "98793da71f2ef9dab41625546a2cd399b7130b72ac8eac4b5d1323d144ca37c1"
+      "sha256": "e9c0d0983ff6a578d2a7ce271fe0362097dae1e002f6ed8fd53dc6fbfaf3515f"
     },
     {
       "path": "scripts/check-browser-rows.mjs",
-      "sha256": "d026d20023aab95278a5a93c338b6a00f10a05a26ccae3dd32d08de6ecc83ea8"
+      "sha256": "305288115c0d20023023ece32329f9482d9f3789d7dd04baaf3fe88ad3c212d5"
     }
   ]
 }

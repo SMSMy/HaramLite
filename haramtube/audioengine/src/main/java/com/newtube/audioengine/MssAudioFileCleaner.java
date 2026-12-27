@@ -26,7 +26,9 @@ import java.util.concurrent.CancellationException;
 public final class MssAudioFileCleaner {
     private static final String TAG = "MssOfflineCleaner";
     private static final long CODEC_TIMEOUT_US = 10_000L;
+    private static final long CODEC_STALL_TIMEOUT_NS = 10_000_000_000L;
     private static final int ENCODER_MAX_INPUT_BYTES = 65_536;
+    private static final float SQRT_HALF = 0.70710678f;
 
     public interface ProgressListener {
         /**
@@ -53,6 +55,7 @@ public final class MssAudioFileCleaner {
         MediaExtractor extractor = new MediaExtractor();
         MediaCodec decoder = null;
         AacEncoderSink encoderSink = null;
+        MssModelEngine.Session session = null;
         boolean succeeded = false;
 
         try {
@@ -78,7 +81,8 @@ public final class MssAudioFileCleaner {
             long firstPtsUs = Math.max(0L, extractor.getSampleTime());
 
             MssModelEngine engine = MssModelEngine.instance();
-            MssModelEngine.Session session = engine.openSession(context);
+            session = engine.openSession(context);
+            final MssModelEngine.Session activeSession = session;
 
             decoder = MediaCodec.createDecoderByType(mime);
             decoder.configure(inputFormat, null, null, 0);
@@ -87,6 +91,10 @@ public final class MssAudioFileCleaner {
             int decodedSampleRate = fallbackSampleRate;
             int decodedChannels = fallbackChannels;
             int decodedPcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            int encoderSampleRate = 0;
+            int encoderChannels = 0;
+            int processorSampleRate = 0;
+            int processorInputChannels = 0;
             MssOfflineStreamProcessor processor = null;
             boolean[] cancelled = {false};
 
@@ -102,15 +110,19 @@ public final class MssAudioFileCleaner {
             boolean inputDone = false;
             boolean outputDone = false;
             long[] lastProgressUs = {-1L};
+            long[] priorEncodedFrames = {0L};
+            long lastDecoderProgressNs = System.nanoTime();
 
             while (!outputDone) {
                 if (cancelCheck.isCancelled()) {
                     throw new CancellationException("MSS offline music removal cancelled");
                 }
+                boolean madeProgress = false;
 
                 if (!inputDone) {
                     int inIndex = decoder.dequeueInputBuffer(CODEC_TIMEOUT_US);
                     if (inIndex >= 0) {
+                        madeProgress = true;
                         ByteBuffer inBuffer = decoder.getInputBuffer(inIndex);
                         if (inBuffer == null) {
                             throw new IOException("Decoder returned null input buffer");
@@ -131,6 +143,7 @@ public final class MssAudioFileCleaner {
 
                 int outIndex = decoder.dequeueOutputBuffer(decoderInfo, CODEC_TIMEOUT_US);
                 if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    madeProgress = true;
                     MediaFormat outFormat = decoder.getOutputFormat();
                     if (outFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                         decodedSampleRate = outFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE);
@@ -145,24 +158,48 @@ public final class MssAudioFileCleaner {
                     Log.i(TAG, "decoder_format rate=" + decodedSampleRate
                             + " channels=" + decodedChannels
                             + " encoding=" + decodedPcmEncoding);
+                    int nextProcessorChannels = decodedChannels > 2 ? 2 : decodedChannels;
+                    if (processor != null
+                            && (decodedSampleRate != processorSampleRate
+                                    || nextProcessorChannels != processorInputChannels)) {
+                        processor.finish();
+                        priorEncodedFrames[0] += processor.outputFramesEmitted();
+                        activeSession.reset();
+                        processor = null;
+                    }
                 } else if (outIndex >= 0) {
+                    madeProgress = true;
                     boolean eos = (decoderInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     if (decoderInfo.size > 0
                             && (decoderInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        if (decodedSampleRate <= 0 || decodedChannels <= 0) {
+                            throw new IOException("Invalid decoded audio format: rate="
+                                    + decodedSampleRate + " channels=" + decodedChannels);
+                        }
+                        int nextProcessorChannels = decodedChannels > 2 ? 2 : decodedChannels;
+                        if (encoderSink == null) {
+                            encoderSampleRate = decodedSampleRate;
+                            encoderChannels = nextProcessorChannels;
+                            int targetBitrate = resolveTargetBitrate(containerBitrate, encoderChannels);
+                            encoderSink = new AacEncoderSink(outputM4aFile, encoderSampleRate,
+                                    encoderChannels, targetBitrate, firstPtsUs, cancelCheck);
+                        }
                         if (processor == null) {
-                            int targetBitrate = resolveTargetBitrate(containerBitrate, decodedChannels);
-                            encoderSink = new AacEncoderSink(outputM4aFile, decodedSampleRate,
-                                    decodedChannels, targetBitrate, firstPtsUs);
                             final AacEncoderSink sinkRef = encoderSink;
-                            final int rateRef = decodedSampleRate;
+                            final int outRateRef = encoderSampleRate;
+                            processorSampleRate = decodedSampleRate;
+                            processorInputChannels = nextProcessorChannels;
                             processor = new MssOfflineStreamProcessor(
                                     decodedSampleRate,
-                                    decodedChannels,
-                                    block -> engine.removeMusic(session, block),
+                                    nextProcessorChannels,
+                                    encoderSampleRate,
+                                    encoderChannels,
+                                    block -> engine.removeMusic(activeSession, block),
                                     (pcm, sampleCount, totalEmittedFrames) -> {
                                         sinkRef.feedPcm16(pcm, sampleCount);
                                         if (progressListener != null) {
-                                            long processedUs = (totalEmittedFrames * 1_000_000L) / rateRef;
+                                            long totalFrames = priorEncodedFrames[0] + totalEmittedFrames;
+                                            long processedUs = (totalFrames * 1_000_000L) / outRateRef;
                                             if (processedUs - lastProgressUs[0] >= 500_000L
                                                     || lastProgressUs[0] < 0) {
                                                 lastProgressUs[0] = processedUs;
@@ -179,6 +216,9 @@ public final class MssAudioFileCleaner {
                         if (outBuffer != null) {
                             short[] pcm = extractPcm16(outBuffer, decoderInfo.offset,
                                     decoderInfo.size, decodedPcmEncoding);
+                            if (decodedChannels > 2) {
+                                pcm = downmixToStereo(pcm, decodedChannels);
+                            }
                             processor.processPcm16(pcm, pcm.length);
                         }
                     }
@@ -187,20 +227,29 @@ public final class MssAudioFileCleaner {
                         outputDone = true;
                     }
                 }
+
+                if (madeProgress) {
+                    lastDecoderProgressNs = System.nanoTime();
+                } else if (System.nanoTime() - lastDecoderProgressNs >= CODEC_STALL_TIMEOUT_NS) {
+                    throw new IOException("Audio decoder timed out waiting for MediaCodec buffers");
+                }
             }
 
-            if (processor == null || encoderSink == null) {
+            if (encoderSink == null) {
                 return false;
             }
-            processor.finish();
+            if (processor != null) {
+                processor.finish();
+                priorEncodedFrames[0] += processor.outputFramesEmitted();
+            }
             encoderSink.finish();
-            if (progressListener != null) {
-                long finalUs = (processor.outputFramesEmitted() * 1_000_000L) / decodedSampleRate;
+            if (progressListener != null && encoderSampleRate > 0) {
+                long finalUs = (priorEncodedFrames[0] * 1_000_000L) / encoderSampleRate;
                 progressListener.onProgress(finalUs, Math.max(containerDurationUs, finalUs));
             }
             succeeded = true;
-            Log.i(TAG, "offline_clean_done frames=" + processor.outputFramesEmitted()
-                    + " rate=" + decodedSampleRate + " channels=" + decodedChannels
+            Log.i(TAG, "offline_clean_done frames=" + priorEncodedFrames[0]
+                    + " rate=" + encoderSampleRate + " channels=" + encoderChannels
                     + " outBytes=" + outputM4aFile.length());
             return true;
         } finally {
@@ -216,6 +265,9 @@ public final class MssAudioFileCleaner {
             }
             if (encoderSink != null) {
                 encoderSink.close();
+            }
+            if (session != null) {
+                session.close();
             }
             try {
                 extractor.release();
@@ -260,7 +312,7 @@ public final class MssAudioFileCleaner {
             int count = size / Float.BYTES;
             short[] pcm = new short[count];
             for (int i = 0; i < count; i++) {
-                float value = Math.max(-1f, Math.min(1f, slice.getFloat()));
+                float value = MssDsp.clamp(slice.getFloat());
                 pcm[i] = (short) Math.round(value * 32767f);
             }
             return pcm;
@@ -274,6 +326,86 @@ public final class MssAudioFileCleaner {
         return pcm;
     }
 
+    /** Downmixes interleaved multi-channel PCM-16 ({@code sourceChannels > 2}) to stereo. */
+    static short[] downmixToStereo(short[] pcm, int sourceChannels) {
+        if (sourceChannels <= 2) {
+            return pcm;
+        }
+        int frames = pcm.length / sourceChannels;
+        short[] stereo = new short[frames * 2];
+        if (sourceChannels == 3) {
+            // L, R, C
+            float norm = 1f / (1f + SQRT_HALF);
+            for (int f = 0; f < frames; f++) {
+                int base = f * 3;
+                float c = pcm[base + 2] * SQRT_HALF;
+                stereo[f * 2] = clampToShort((pcm[base] + c) * norm);
+                stereo[f * 2 + 1] = clampToShort((pcm[base + 1] + c) * norm);
+            }
+            return stereo;
+        }
+        if (sourceChannels == 4) {
+            // FL, FR, BL, BR
+            float norm = 1f / (1f + SQRT_HALF);
+            for (int f = 0; f < frames; f++) {
+                int base = f * 4;
+                stereo[f * 2] = clampToShort((pcm[base] + pcm[base + 2] * SQRT_HALF) * norm);
+                stereo[f * 2 + 1] = clampToShort((pcm[base + 1] + pcm[base + 3] * SQRT_HALF) * norm);
+            }
+            return stereo;
+        }
+        if (sourceChannels == 6) {
+            // 5.1: FL, FR, FC, LFE, BL, BR (ITU-R BS.775 normalized fold-down)
+            float norm = 1f / (1f + SQRT_HALF + SQRT_HALF);
+            for (int f = 0; f < frames; f++) {
+                int base = f * 6;
+                float fc = pcm[base + 2] * SQRT_HALF;
+                stereo[f * 2] = clampToShort((pcm[base] + fc + pcm[base + 4] * SQRT_HALF) * norm);
+                stereo[f * 2 + 1] = clampToShort((pcm[base + 1] + fc + pcm[base + 5] * SQRT_HALF) * norm);
+            }
+            return stereo;
+        }
+        if (sourceChannels == 8) {
+            // 7.1: FL, FR, FC, LFE, BL, BR, SL, SR
+            float norm = 1f / (1f + SQRT_HALF + SQRT_HALF + SQRT_HALF);
+            for (int f = 0; f < frames; f++) {
+                int base = f * 8;
+                float fc = pcm[base + 2] * SQRT_HALF;
+                float left = pcm[base] + fc + pcm[base + 4] * SQRT_HALF + pcm[base + 6] * SQRT_HALF;
+                float right = pcm[base + 1] + fc + pcm[base + 5] * SQRT_HALF + pcm[base + 7] * SQRT_HALF;
+                stereo[f * 2] = clampToShort(left * norm);
+                stereo[f * 2 + 1] = clampToShort(right * norm);
+            }
+            return stereo;
+        }
+        // Generic balanced fold-down for uncommon channel layouts.
+        int leftCount = (sourceChannels + 1) / 2;
+        int rightCount = sourceChannels / 2;
+        for (int f = 0; f < frames; f++) {
+            int base = f * sourceChannels;
+            float left = 0f;
+            float right = 0f;
+            for (int ch = 0; ch < sourceChannels; ch++) {
+                if ((ch & 1) == 0) {
+                    left += pcm[base + ch];
+                } else {
+                    right += pcm[base + ch];
+                }
+            }
+            stereo[f * 2] = clampToShort(left / leftCount);
+            stereo[f * 2 + 1] = clampToShort(right / rightCount);
+        }
+        return stereo;
+    }
+
+    private static short clampToShort(float value) {
+        if (!Float.isFinite(value)) {
+            return 0;
+        }
+        int rounded = Math.round(value);
+        return (short) Math.max(Short.MIN_VALUE, Math.min(Short.MAX_VALUE, rounded));
+    }
+
     private static final class AacEncoderSink {
         private final MediaCodec encoder;
         private final MediaMuxer muxer;
@@ -281,16 +413,19 @@ public final class MssAudioFileCleaner {
         private final int sampleRate;
         private final int channels;
         private final long basePtsUs;
+        private final MssOfflineStreamProcessor.CancellationCheck cancelCheck;
         private long encodedFrames;
         private int muxerTrack = -1;
         private boolean muxerStarted;
         private long lastMuxedPtsUs = -1L;
 
-        AacEncoderSink(File outputFile, int sampleRate, int channels, int bitrate, long basePtsUs)
+        AacEncoderSink(File outputFile, int sampleRate, int channels, int bitrate, long basePtsUs,
+                       MssOfflineStreamProcessor.CancellationCheck cancelCheck)
                 throws IOException {
             this.sampleRate = sampleRate;
             this.channels = channels;
             this.basePtsUs = basePtsUs;
+            this.cancelCheck = cancelCheck;
 
             MediaFormat format = MediaFormat.createAudioFormat(
                     MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels);
@@ -329,10 +464,17 @@ public final class MssAudioFileCleaner {
 
         void feedPcm16(short[] pcm, int sampleCount) throws IOException {
             int offset = 0;
+            long lastProgressNs = System.nanoTime();
             while (offset < sampleCount) {
-                drain(false);
+                checkCancelled();
+                if (drain(false)) {
+                    lastProgressNs = System.nanoTime();
+                }
                 int inIndex = encoder.dequeueInputBuffer(CODEC_TIMEOUT_US);
                 if (inIndex < 0) {
+                    if (System.nanoTime() - lastProgressNs >= CODEC_STALL_TIMEOUT_NS) {
+                        throw new IOException("AAC encoder timed out waiting for input buffer");
+                    }
                     continue;
                 }
                 ByteBuffer inBuffer = encoder.getInputBuffer(inIndex);
@@ -349,19 +491,29 @@ public final class MssAudioFileCleaner {
                 encoder.queueInputBuffer(inIndex, 0, bytes, ptsUs, 0);
                 offset += count;
                 encodedFrames += count / channels;
-                drain(false);
+                lastProgressNs = System.nanoTime();
+                if (drain(false)) {
+                    lastProgressNs = System.nanoTime();
+                }
             }
         }
 
         void finish() throws IOException {
+            long lastProgressNs = System.nanoTime();
             while (true) {
-                drain(false);
+                checkCancelled();
+                if (drain(false)) {
+                    lastProgressNs = System.nanoTime();
+                }
                 int inIndex = encoder.dequeueInputBuffer(CODEC_TIMEOUT_US);
                 if (inIndex >= 0) {
                     long ptsUs = basePtsUs + (encodedFrames * 1_000_000L) / sampleRate;
                     encoder.queueInputBuffer(inIndex, 0, 0, ptsUs,
                             MediaCodec.BUFFER_FLAG_END_OF_STREAM);
                     break;
+                }
+                if (System.nanoTime() - lastProgressNs >= CODEC_STALL_TIMEOUT_NS) {
+                    throw new IOException("AAC encoder timed out queueing end-of-stream");
                 }
             }
             drain(true);
@@ -371,20 +523,23 @@ public final class MssAudioFileCleaner {
             }
         }
 
-        private void drain(boolean untilEos) throws IOException {
-            int tryAgainCount = 0;
+        private boolean drain(boolean untilEos) throws IOException {
+            boolean madeProgress = false;
+            long lastProgressNs = System.nanoTime();
             while (true) {
+                checkCancelled();
                 int outIndex = encoder.dequeueOutputBuffer(outputInfo,
                         untilEos ? CODEC_TIMEOUT_US : 0L);
                 if (outIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
                     if (!untilEos) {
-                        return;
+                        return madeProgress;
                     }
-                    if (++tryAgainCount > 500) { // >5s without any frame after EOS
+                    if (System.nanoTime() - lastProgressNs >= CODEC_STALL_TIMEOUT_NS) {
                         throw new IOException("AAC encoder timed out waiting for EOS");
                     }
                 } else if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    tryAgainCount = 0;
+                    madeProgress = true;
+                    lastProgressNs = System.nanoTime();
                     if (muxerStarted) {
                         throw new IOException("AAC encoder output format changed twice");
                     }
@@ -392,7 +547,8 @@ public final class MssAudioFileCleaner {
                     muxer.start();
                     muxerStarted = true;
                 } else if (outIndex >= 0) {
-                    tryAgainCount = 0;
+                    madeProgress = true;
+                    lastProgressNs = System.nanoTime();
                     boolean eos = (outputInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
                     boolean codecConfig = (outputInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                     if (!codecConfig && outputInfo.size > 0) {
@@ -412,9 +568,18 @@ public final class MssAudioFileCleaner {
                     }
                     encoder.releaseOutputBuffer(outIndex, false);
                     if (eos) {
-                        return;
+                        return true;
                     }
+                } else if (untilEos
+                        && System.nanoTime() - lastProgressNs >= CODEC_STALL_TIMEOUT_NS) {
+                    throw new IOException("AAC encoder timed out draining output");
                 }
+            }
+        }
+
+        private void checkCancelled() {
+            if (cancelCheck.isCancelled()) {
+                throw new CancellationException("MSS offline music removal cancelled");
             }
         }
 

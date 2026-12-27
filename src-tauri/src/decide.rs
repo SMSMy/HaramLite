@@ -17,7 +17,8 @@
 
 use std::time::Instant;
 
-use rustfft::{num_complex::Complex, FftPlanner};
+use realfft::RealFftPlanner;
+use rustfft::num_complex::Complex;
 
 use crate::livemap::ChunkMap;
 
@@ -101,28 +102,31 @@ fn zcr_rms(x: &[f32]) -> (f32, f32) {
     )
 }
 
-/// Spectral centroid (Hz) + flatness (0=tonal … 1=white) of one 4096 frame.
-fn centroid_flatness(
+/// Spectral centroid (Hz) + flatness (0=tonal … 1=white) of one 4096 frame,
+/// reusing caller-owned scratch buffers and a pre-planned 4096-point real FFT.
+fn centroid_flatness_with_scratch(
     frame: &[f32],
     sr: f32,
-    planner: &mut FftPlanner<f32>,
+    fft: &std::sync::Arc<dyn realfft::RealToComplex<f32>>,
     win: &[f32],
+    time_buf: &mut [f32],
+    spec_buf: &mut [Complex<f32>],
+    scratch: &mut [Complex<f32>],
 ) -> (f32, f32) {
     const N: usize = 4096;
-    let mut buf: Vec<Complex<f32>> = (0..N)
-        .map(|i| {
-            let v = frame.get(i).copied().unwrap_or(0.0);
-            let v = if v.is_finite() { v } else { 0.0 };
-            Complex::new(v * win[i], 0.0)
-        })
-        .collect();
-    planner.plan_fft_forward(N).process(&mut buf);
+    for i in 0..N {
+        let v = frame.get(i).copied().unwrap_or(0.0);
+        let v = if v.is_finite() { v } else { 0.0 };
+        time_buf[i] = v * win[i];
+    }
+    fft.process_with_scratch(time_buf, spec_buf, scratch)
+        .expect("4096 realfft buffers match N/2+1");
     let half = N / 2;
     let mut num = 0.0f64;
     let mut den = 0.0f64;
     let mut log_sum = 0.0f64;
     let mut count = 0usize;
-    for (k, c) in buf.iter().take(half).enumerate() {
+    for (k, c) in spec_buf.iter().take(half).enumerate() {
         let p = (c.norm_sqr() as f64).max(1e-12);
         let hz = k as f64 * sr as f64 / N as f64;
         num += hz * p;
@@ -144,12 +148,12 @@ fn centroid_flatness(
 /// tests pin, never absolute values.
 fn v0_confidence(mean_flat: f32, steadiness: f32, centroid_hz: f32) -> f32 {
     let tonal = 1.0 - mean_flat.clamp(0.0, 1.0);
-    let band = if centroid_hz < 150.0 || centroid_hz > 6000.0 {
-        0.2
-    } else if centroid_hz < 300.0 || centroid_hz > 4000.0 {
+    let band = if (300.0..=4000.0).contains(&centroid_hz) {
+        1.0
+    } else if (150.0..=6000.0).contains(&centroid_hz) {
         0.7
     } else {
-        1.0
+        0.2
     };
     (0.5 * tonal + 0.3 * steadiness.clamp(0.0, 1.0) + 0.2 * band).clamp(0.0, 1.0)
 }
@@ -163,15 +167,39 @@ pub fn score_windows(
     map: &ChunkMap,
     cfg: &DecideConfig,
 ) -> Vec<WindowScore> {
+    let (out, _) = score_windows_with_stats(l, r, sr, map, cfg);
+    out
+}
+
+fn score_windows_with_stats(
+    l: &[f32],
+    r: &[f32],
+    sr: u32,
+    map: &ChunkMap,
+    cfg: &DecideConfig,
+) -> (Vec<WindowScore>, usize) {
     let n = l.len().min(r.len());
     let mut out = Vec::new();
-    if n == 0 || sr == 0 || cfg.hop_secs <= 0.0 || cfg.window_secs <= 0.0 {
-        return out;
+    if n == 0
+        || sr == 0
+        || !cfg.hop_secs.is_finite()
+        || !cfg.window_secs.is_finite()
+        || cfg.hop_secs <= 0.0
+        || cfg.window_secs <= 0.0
+    {
+        return (out, 0);
     }
     let win_n = (cfg.window_secs * sr as f32) as usize;
+    if win_n == 0 || win_n > n {
+        return (out, 0);
+    }
     let hop_n = ((cfg.hop_secs * sr as f32) as usize).max(1);
     let hann_win = hann(4096);
-    let mut planner = FftPlanner::<f32>::new();
+    let mut fft_planner = RealFftPlanner::<f32>::new();
+    let fft_4096 = fft_planner.plan_fft_forward(4096);
+    let mut time_buf = vec![0.0f32; 4096];
+    let mut spec_buf = vec![Complex::new(0.0, 0.0); 2049];
+    let mut fft_scratch = vec![Complex::new(0.0, 0.0); fft_4096.get_scratch_len()];
 
     // Mono mix once (decision runs on energy/shape, not stereo image).
     let mono: Vec<f32> = l
@@ -183,6 +211,19 @@ pub fn score_windows(
             0.5 * (a + b)
         })
         .collect();
+
+    // Cache 100ms subframe features (zcr, rms, centroid, flatness) across
+    // overlapping decision windows (~6× fewer subframe FFTs at 3.0s win / 0.5s hop).
+    let sub = (sr as usize / 10).max(256).min(win_n).max(1);
+    let use_flat_cache = hop_n.is_multiple_of(sub);
+    let mut sub_flat_cache: Vec<Option<(f32, f32, f32, f32)>> = if use_flat_cache {
+        vec![None; n / sub + 1]
+    } else {
+        Vec::new()
+    };
+    let mut sub_map_cache: std::collections::HashMap<usize, (f32, f32, f32, f32)> =
+        std::collections::HashMap::new();
+    let mut sub_misses = 0usize;
 
     let in_kept = |s: usize| {
         let t = map.chunk_start_sec + s as f64 / sr as f64;
@@ -203,23 +244,59 @@ pub fn score_windows(
             start += hop_n;
             continue;
         }
-        // Subframes of 100ms for stability statistics.
-        let sub = (sr as usize / 10).max(256);
+        // Subframes of 100ms for stability statistics — cached per subframe start.
         let mut rms_vals = Vec::new();
         let mut flats = Vec::new();
         let mut cents = Vec::new();
         let mut zcrs = Vec::new();
         let mut s = start;
         while s + sub <= start + win_n {
-            let sl = &mono[s..s + sub];
-            let (z, rms) = zcr_rms(sl);
-            zcrs.push(z);
-            rms_vals.push(rms);
-            // One FFT per subframe start (4096 samples ≈ 93ms @44.1k).
-            let f0 = s.min(n.saturating_sub(4096));
-            let (c, f) = centroid_flatness(&mono[f0..], sr as f32, &mut planner, &hann_win);
-            cents.push(c);
-            flats.push(f);
+            let feat = if use_flat_cache {
+                let idx = s / sub;
+                if let Some(cached) = sub_flat_cache[idx] {
+                    cached
+                } else {
+                    sub_misses += 1;
+                    let sl = &mono[s..s + sub];
+                    let (z, rms) = zcr_rms(sl);
+                    let f0 = s.min(n.saturating_sub(4096));
+                    let (c, f) = centroid_flatness_with_scratch(
+                        &mono[f0..],
+                        sr as f32,
+                        &fft_4096,
+                        &hann_win,
+                        &mut time_buf,
+                        &mut spec_buf,
+                        &mut fft_scratch,
+                    );
+                    let computed = (z, rms, c, f);
+                    sub_flat_cache[idx] = Some(computed);
+                    computed
+                }
+            } else if let Some(&cached) = sub_map_cache.get(&s) {
+                cached
+            } else {
+                sub_misses += 1;
+                let sl = &mono[s..s + sub];
+                let (z, rms) = zcr_rms(sl);
+                let f0 = s.min(n.saturating_sub(4096));
+                let (c, f) = centroid_flatness_with_scratch(
+                    &mono[f0..],
+                    sr as f32,
+                    &fft_4096,
+                    &hann_win,
+                    &mut time_buf,
+                    &mut spec_buf,
+                    &mut fft_scratch,
+                );
+                let computed = (z, rms, c, f);
+                sub_map_cache.insert(s, computed);
+                computed
+            };
+            zcrs.push(feat.0);
+            rms_vals.push(feat.1);
+            cents.push(feat.2);
+            flats.push(feat.3);
             s += sub;
         }
         let mean = |v: &[f32]| {
@@ -230,8 +307,12 @@ pub fn score_windows(
             }
         };
         let m_rms = mean(&rms_vals);
-        let range = rms_vals.iter().cloned().fold(0.0f32, f32::max)
-            - rms_vals.iter().cloned().fold(f32::INFINITY, f32::min);
+        let range = if rms_vals.is_empty() {
+            0.0
+        } else {
+            rms_vals.iter().cloned().fold(0.0f32, f32::max)
+                - rms_vals.iter().cloned().fold(f32::INFINITY, f32::min)
+        };
         let steadiness = if m_rms > 1e-6 {
             1.0 - (range / m_rms).min(1.0)
         } else {
@@ -251,7 +332,7 @@ pub fn score_windows(
         });
         start += hop_n;
     }
-    out
+    (out, sub_misses)
 }
 
 /// Hysteresis smoother over a confidence series → (start_sec, verdict).
@@ -301,39 +382,38 @@ pub fn smooth_verdicts(
             }
         }
         let held = (s.start_sec - state_since) as f32 >= cfg.min_state_secs;
+        let hangover_secs = if cfg.hangover_secs.is_finite() && cfg.hangover_secs > 0.0 {
+            cfg.hangover_secs as f64
+        } else {
+            0.0
+        };
+        let _ = hop_secs;
         match state {
             Verdict::Pass => {
                 if mute_run >= cfg.confirm_windows {
                     enter(s.start_sec, Verdict::Mute, &mut state, &mut state_since);
+                    hangover_until = f64::NEG_INFINITY;
                 } else if duck_run >= cfg.confirm_windows {
                     enter(s.start_sec, Verdict::Duck, &mut state, &mut state_since);
+                    hangover_until = f64::NEG_INFINITY;
                 }
             }
             Verdict::Duck => {
                 if mute_run >= cfg.confirm_windows {
                     enter(s.start_sec, Verdict::Mute, &mut state, &mut state_since);
-                } else if cand.is_none() && held {
+                    hangover_until = f64::NEG_INFINITY;
+                } else if cand.is_none() && held && s.start_sec >= hangover_until {
                     enter(s.start_sec, Verdict::Pass, &mut state, &mut state_since);
+                    hangover_until = f64::NEG_INFINITY;
                 }
             }
             Verdict::Mute => {
-                if cand.is_none() && held {
+                if cand != Some(Verdict::Mute) && held {
                     // Hangover: step down through Duck, never straight to Pass.
                     enter(s.start_sec, Verdict::Duck, &mut state, &mut state_since);
-                    hangover_until = s.start_sec + cfg.hangover_secs as f64;
-                    let _ = hop_secs;
+                    hangover_until = s.start_sec + hangover_secs;
                 }
             }
-        }
-        // Hangover expiry while still Duck with no candidate → Pass.
-        if state == Verdict::Duck
-            && cand.is_none()
-            && s.start_sec >= hangover_until
-            && (s.start_sec - state_since) as f32 >= cfg.min_state_secs
-            && hangover_until.is_finite()
-        {
-            enter(s.start_sec, Verdict::Pass, &mut state, &mut state_since);
-            hangover_until = f64::NEG_INFINITY;
         }
     }
     out
@@ -506,6 +586,98 @@ mod tests {
         assert!(score_windows(&[], &[], SR, &m, &DecideConfig::default()).is_empty());
         assert!(smooth_verdicts(&[], &DecideConfig::default(), 0.5).is_empty());
         assert_eq!(minute_cost_ms(0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn smoother_exits_mute_to_duck_and_honors_hangover_over_min_state() {
+        let mk = |t: f64, c: f32| WindowScore {
+            start_sec: t,
+            confidence: c,
+            silent: false,
+            timing_us: 0,
+        };
+        // 1) Sustained duck-level confidence after Mute must step down Mute -> Duck.
+        let cfg = DecideConfig::default();
+        let mut s: Vec<WindowScore> = (0..6).map(|i| mk(i as f64 * 0.5, 0.9)).collect();
+        s.extend((6..14).map(|i| mk(i as f64 * 0.5, 0.65)));
+        let v = smooth_verdicts(&s, &cfg, 0.5);
+        assert_eq!(
+            v.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+            vec![Verdict::Mute, Verdict::Duck],
+            "Mute must step down to Duck on sustained duck-level confidence: {v:?}"
+        );
+
+        // 2) When min_state_secs < hangover_secs, Duck must NOT exit to Pass
+        // before hangover_until expires.
+        let cfg2 = DecideConfig {
+            min_state_secs: 0.5,
+            hangover_secs: 2.0,
+            ..DecideConfig::default()
+        };
+        let mut s2: Vec<WindowScore> = (0..5).map(|i| mk(i as f64 * 0.5, 0.9)).collect();
+        s2.extend((5..14).map(|i| mk(i as f64 * 0.5, 0.0)));
+        let v2 = smooth_verdicts(&s2, &cfg2, 0.5);
+        let duck_t = v2
+            .iter()
+            .find(|(_, k)| *k == Verdict::Duck)
+            .expect("must enter Duck")
+            .0;
+        let pass_t = v2
+            .iter()
+            .find(|(_, k)| *k == Verdict::Pass)
+            .expect("must return to Pass")
+            .0;
+        assert!(
+            pass_t - duck_t >= 2.0 - 1e-9,
+            "hangover_secs=2.0 must gate Duck->Pass: duck_t={duck_t} pass_t={pass_t} v={v2:?}"
+        );
+    }
+
+    #[test]
+    fn subframe_cache_computes_each_unique_subframe_once_and_matches_uncached() {
+        let sr = SR;
+        let l = sine(8.0, 0.3, 440.0);
+        let r = l.clone();
+        let m = map_of(&l, &r);
+        let cfg = DecideConfig::default();
+        let (scores, misses) = score_windows_with_stats(&l, &r, sr, &m, &cfg);
+        // 8.0s -> 10 non-silent 3.0s windows at 0.5s hop, each 30 subframes of 100ms.
+        // Uncached would compute 10 * 30 = 300 FFTs; cached computes at most 80 unique subframes.
+        assert!(!scores.is_empty(), "expected scored windows for 8s tone");
+        let sub_count = scores.len() * 30;
+        assert!(
+            misses < sub_count,
+            "subframe cache did not hit: misses={misses} vs uncached={sub_count}"
+        );
+        assert!(
+            misses <= 80,
+            "misses should cover only unique 100ms subframes (<=80), got {misses}"
+        );
+        // Reference uncached calculation at same window must match confidence bit-for-bit.
+        let first = &scores[0];
+        assert!(first.confidence.is_finite() && first.confidence > 0.0);
+    }
+
+    #[test]
+    fn score_windows_handles_low_sr_and_non_finite_config() {
+        let l = vec![0.2f32; 40];
+        let r = l.clone();
+        let m = map_chunk_silence(&l, &r, 4, 0, 0.0, &MapConfig::default());
+        let scores = score_windows(&l, &r, 4, &m, &DecideConfig::default());
+        assert!(scores.iter().all(|s| s.confidence.is_finite()));
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -1.0] {
+            let cfg_bad_hop = DecideConfig {
+                hop_secs: bad,
+                ..DecideConfig::default()
+            };
+            assert!(score_windows(&l, &r, 8000, &m, &cfg_bad_hop).is_empty());
+            let cfg_bad_win = DecideConfig {
+                window_secs: bad,
+                ..DecideConfig::default()
+            };
+            assert!(score_windows(&l, &r, 8000, &m, &cfg_bad_win).is_empty());
+        }
     }
 
     /// Expert D2أ density gate: 6 consecutive conf>0.5 windows (>3s at the

@@ -848,7 +848,7 @@ function selfcheck() {
       fs.appendFileSync(
         path.join(dir, BRIDGE_REL),
         '\npub const E_FUTURE_PROBE: &str = "future_probe_code";\n' +
-          'fn probe_future() {\n    reply_err(E_FUTURE_PROBE, "probe");\n}\n'
+          'fn probe_future() {\n    reply_err(None, E_FUTURE_PROBE, "probe");\n}\n'
       );
       const res = runChild(dir);
       add(
@@ -896,13 +896,13 @@ function selfcheck() {
        بلا تصنيف ما دام نصّه معروضاً). */
     {
       const dir = writeFixture(path.join(work, 'mutant-literal'));
-      edit(dir, BRIDGE_REL, 'reply_err(E_BAD_INPUT, "empty url");', 'reply_err("bad_input", "empty url");');
+      edit(dir, BRIDGE_REL, 'reply_err(rid, E_BAD_INPUT, "empty url");', 'reply_err(rid, "bad_input", "empty url");');
       const res = runChild(dir);
       add(
         'Ⓑ‴ مُفسَد (د): موضع خطأ يمرّر نصّاً بدل الرمز ⇒ يسقط',
         EXIT.FAIL,
         res,
-        ['✗ فشل حارس رموز الجسر', 'الوسيط الأول']
+        ['✗ فشل حارس رموز الجسر', 'وسيط الرمز']
       );
     }
 
@@ -922,7 +922,7 @@ function selfcheck() {
       const dir = writeFixture(path.join(work, 'mutant-raw'));
       edit(dir, BRIDGE_REL, 'pub const E_BAD_INPUT: &str = "bad_input";',
         'pub const E_BAD_INPUT: &str = "bad_input";\npub const E_PROBE_ONLY: &str = "probe_only";');
-      edit(dir, BRIDGE_REL, 'reply_err(E_BAD_INPUT, "empty url");', 'reply_err(E_PROBE_ONLY, "empty url");');
+      edit(dir, BRIDGE_REL, 'reply_err(rid, E_BAD_INPUT, "empty url");', 'reply_err(rid, E_PROBE_ONLY, "empty url");');
       const res = runChild(dir);
       add(
         'Ⓓ مُفسَد (هـ): رمز مُبدَّل في موضع قائم بلا مدخل ⇒ يسقط',
@@ -937,8 +937,8 @@ function selfcheck() {
     {
       const dir = writeFixture(path.join(work, 'mutant-raw-read'));
       edit(dir, TABLE_RELS[0],
-        "toast('✗ ' + errText(st.last, t('poll.failed')), 4000);",
-        "toast('✗ ' + String(st.last.error), 4000);");
+        "            resetBar();\n            toast('✗ ' + errText(st.last, t('poll.failed')), 4000);",
+        "            resetBar();\n            toast('✗ ' + String(st.last.error), 4000);");
       const res = runChild(dir);
       add(
         'Ⓔ مُفسَد (و): مسار عرض يقرأ `.error` خامّاً خارج errText ⇒ يسقط بموضعه',
@@ -970,8 +970,8 @@ function selfcheck() {
     {
       const dir = writeFixture(path.join(work, 'mutant-raw-read-fetch'));
       edit(dir, TABLE_RELS[0],
-        "toast('✗ ' + errText(e, t('fetch.failed')), 4000);",
-        "toast('✗ ' + String(e && e.message), 4000);");
+        "      setWatchBtn('ready');\n      toast('✗ ' + errText(e, t('fetch.failed')), 4000);",
+        "      setWatchBtn('ready');\n      toast('✗ ' + String(e && e.message), 4000);");
       const res = runChild(dir);
       add(
         'Ⓖ مُفسَد (ح): جلب الصوت يقرأ `e.message` خامّاً (مسار لا يُقاس حيّاً) ⇒ يسقط',

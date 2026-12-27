@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     // ── existing UI preferences ──
@@ -77,6 +77,49 @@ pub struct Settings {
     pub telegram_managed_bot_id: String,
     /// سرّ تدوير التوكن: يُختم بـ DPAPI على القرص ولا يغادر Rust إلى الواجهة أبداً.
     pub telegram_rotate_token: String,
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mask = |v: &str| {
+            if v.is_empty() {
+                ""
+            } else {
+                crate::tg_managed::REDACTED
+            }
+        };
+        f.debug_struct("Settings")
+            .field("lang", &self.lang)
+            .field("cuda", &self.cuda)
+            .field("notify", &self.notify)
+            .field("keep_instrumental", &self.keep_instrumental)
+            .field("log_open", &self.log_open)
+            .field("max_concurrent_jobs", &self.max_concurrent_jobs)
+            .field("ytdlp_auto_update", &self.ytdlp_auto_update)
+            .field("watch_enabled", &self.watch_enabled)
+            .field("watch_path", &self.watch_path)
+            .field("watch_mode", &self.watch_mode)
+            .field("watch_out_kind", &self.watch_out_kind)
+            .field("watch_max_size_mb", &self.watch_max_size_mb)
+            .field("watch_rescan_secs", &self.watch_rescan_secs)
+            .field("bridge_enabled", &self.bridge_enabled)
+            .field("bridge_auto_asked", &self.bridge_auto_asked)
+            .field("bridge_hint_dismissed", &self.bridge_hint_dismissed)
+            .field("autostart_asked", &self.autostart_asked)
+            .field("telegram_enabled", &self.telegram_enabled)
+            .field("telegram_token", &mask(&self.telegram_token))
+            .field("telegram_user_id", &self.telegram_user_id)
+            .field("telegram_audio_only", &self.telegram_audio_only)
+            .field("telegram_api_id", &self.telegram_api_id)
+            .field("telegram_api_hash", &mask(&self.telegram_api_hash))
+            .field("telegram_local_url", &self.telegram_local_url)
+            .field("telegram_group_mode", &self.telegram_group_mode)
+            .field("telegram_bot_identity", &self.telegram_bot_identity)
+            .field("telegram_managed", &self.telegram_managed)
+            .field("telegram_managed_bot_id", &self.telegram_managed_bot_id)
+            .field("telegram_rotate_token", &mask(&self.telegram_rotate_token))
+            .finish()
+    }
 }
 
 impl Default for Settings {
@@ -152,11 +195,39 @@ impl Settings {
     }
 }
 
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Process-wide serialization lock for `settings.json` read-modify-write cycles.
+pub fn write_lock() -> &'static std::sync::Mutex<()> {
+    &WRITE_LOCK
+}
+
 pub fn load(app_data: &Path) -> Settings {
     let p = path(app_data);
     match std::fs::read_to_string(&p) {
         Ok(s) => {
-            let mut v: Settings = serde_json::from_str(&s).unwrap_or_default();
+            let mut v: Settings = match serde_json::from_str::<Settings>(&s) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    tracing::warn!(
+                        target: "app",
+                        "ملف الإعدادات تالف — حفظ نسخة احتياطية والعودة إلى الافتراضي: {err}"
+                    );
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    let backup = app_data.join(format!("settings.json.corrupt.{ts}"));
+                    if let Err(copy_err) = std::fs::copy(&p, &backup) {
+                        tracing::warn!(
+                            target: "app",
+                            "تعذر نسخ ملف الإعدادات التالف إلى {}: {copy_err}",
+                            backup.display()
+                        );
+                    }
+                    Settings::default()
+                }
+            };
             // حماية الترقية: ملف قديم يحمل توكن بوت قائم ولا يذكر `telegram_bot_identity`
             // صراحةً يُبقي الهوية مُطفأة كي لا نكتب فوق اسم وصورة بوت قائم دون علم صاحبه.
             if let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(&s) {
@@ -194,9 +265,12 @@ pub fn save(app_data: &Path, s: &Settings) -> std::io::Result<()> {
     // Never write a secret in the clear: seal a COPY, leaving the caller's
     // in-memory value (and the running worker) untouched.
     let mut on_disk = s.clone();
-    on_disk.telegram_token = crate::seal::seal_setting(&s.telegram_token);
-    on_disk.telegram_api_hash = crate::seal::seal_setting(&s.telegram_api_hash);
-    on_disk.telegram_rotate_token = crate::seal::seal_setting(&s.telegram_rotate_token);
+    on_disk.telegram_token =
+        crate::seal::seal_setting(&s.telegram_token).map_err(std::io::Error::other)?;
+    on_disk.telegram_api_hash =
+        crate::seal::seal_setting(&s.telegram_api_hash).map_err(std::io::Error::other)?;
+    on_disk.telegram_rotate_token =
+        crate::seal::seal_setting(&s.telegram_rotate_token).map_err(std::io::Error::other)?;
     // و-٦: نفس نمط tmp+rename، لكن عبر المساعد الموحّد الذي يضيف `sync_all`
     // قبل النقل — الإعدادات أهمّ ملف في التطبيق، وانقطاع التيار في اللحظة
     // الحرجة كان يفقد آخر كتابة (الملف المقطوع كان محفوظاً أصلاً).
@@ -539,6 +613,26 @@ mod tests {
         )
         .unwrap();
         assert!(needs_sealing(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_settings_json_is_backed_up_and_never_silently_lost() {
+        let dir = tmp("corrupt_backup");
+        std::fs::write(path(&dir), "{ not valid json").unwrap();
+        let loaded = load(&dir);
+        assert_eq!(loaded.lang, "ar");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(
+            entries.iter().any(|e| e
+                .file_name()
+                .to_string_lossy()
+                .starts_with("settings.json.corrupt.")),
+            "corrupt settings must be copied to settings.json.corrupt.<ts>: {entries:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

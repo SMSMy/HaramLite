@@ -1,6 +1,6 @@
 [package]
 name = "haramlite-rs"
-version = "0.3.3"
+version = "0.4.0"
 description = "HaramLite — lightweight AI music removal (Rust/Tauri)"
 authors = ["HaramMute"]
 license = "MIT"
@@ -60,9 +60,11 @@ tracing-appender = "0.2"
 # + خطوة في `.github/workflows/release.yml` تقرأ `main.wxs` المُولَّد فعلاً.
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "tracing", "download-binaries", "directml", "cuda"] }
 rustfft = "6"
+realfft = "3"
 hound = "3"
 rayon = "1"
-ureq = { version = "2", features = ["json"] }
+ureq = { version = "3", features = ["json"] }
+url = "2"
 sha2 = "0.10"
 flate2 = "1"
 crc32fast = "1"
@@ -72,7 +74,7 @@ crc32fast = "1"
 # the lockfile only gains the direct edge.
 getrandom = "0.3"
 qrcode = { version = "0.14", default-features = false }
-dirs = "5.0"
+dirs = "6"
 notify = "6"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
@@ -88,7 +90,7 @@ path = "src/main.rs"
 # Win32_UI_WindowsAndMessaging (0.2.6، تكملة و-٤): صندوق `MessageBoxW` الذي
 # يقول «نسخة أخرى تعمل» في لحظة تسبق بناء تطبيق Tauri كله — لا نافذة ولا سجل.
 windows-sys = { version = "0.59", features = ["Win32_System_Console", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_Security_Cryptography", "Win32_UI_WindowsAndMessaging"] }
-winreg = "0.52"
+winreg = "0.55"
 
 [profile.release]
 lto = true

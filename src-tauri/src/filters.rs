@@ -25,9 +25,26 @@ impl Biquad {
         }
     }
 
+    fn safe_sr_freq(sr: f64, freq: f64) -> (f64, f64) {
+        let sr = if sr.is_finite() && sr > 2.0 {
+            sr
+        } else {
+            44100.0
+        };
+        let max_f = 0.49 * sr;
+        let min_f = 1.0_f64.min(max_f);
+        let f = if freq.is_finite() {
+            freq.clamp(min_f, max_f)
+        } else {
+            min_f
+        };
+        (sr, f)
+    }
+
     /// RBJ highpass, Q ≈ 0.707 (Butterworth).
     pub fn highpass(sr: f32, freq: f32) -> Self {
-        let w0 = 2.0 * std::f64::consts::PI * freq as f64 / sr as f64;
+        let (sr, freq) = Self::safe_sr_freq(sr as f64, freq as f64);
+        let w0 = 2.0 * std::f64::consts::PI * freq / sr;
         let (s, c) = w0.sin_cos();
         let alpha = s / (2.0 * 0.7071135624381276);
         Self::from_coeffs(
@@ -42,8 +59,14 @@ impl Biquad {
 
     /// RBJ high-shelf (+gain_db above corner freq), S=1 — K-weighting stage 1.
     pub fn high_shelf(sr: u32, freq: f32, gain_db: f32) -> Self {
-        let a = 10f64.powf(gain_db as f64 / 40.0);
-        let w0 = 2.0 * std::f64::consts::PI * freq as f64 / sr as f64;
+        let (sr, freq) = Self::safe_sr_freq(sr as f64, freq as f64);
+        let gain_db = if gain_db.is_finite() {
+            gain_db.clamp(-60.0, 60.0) as f64
+        } else {
+            0.0
+        };
+        let a = 10f64.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f64::consts::PI * freq / sr;
         let (s, c) = w0.sin_cos();
         let sq_a = a.sqrt();
         let alpha = s / 2.0 * std::f64::consts::SQRT_2; // cookbook S=1 form
@@ -158,5 +181,33 @@ mod tests {
         }
         let mag = (s1 * s1 + s2 * s2 - coeff * s1 * s2).sqrt() / (n as f32 / 2.0);
         assert!(mag > 5e-4, "9kHz harmonic too weak: {mag}");
+    }
+
+    #[test]
+    fn biquad_and_exciter_stay_stable_at_low_sr_and_non_finite_inputs() {
+        for &sr in &[8000u32, 4u32, 0u32] {
+            let mut hp = Biquad::highpass(sr as f32, 5000.0);
+            let mut shelf = Biquad::high_shelf(sr, 1680.0, 4.0);
+            let mut ex = Exciter::new(sr, 0.35);
+            for i in 0..512 {
+                let x = ((i as f32) * 0.25).sin() * 0.5;
+                let a = hp.process(x);
+                let b = shelf.process(x);
+                let c = ex.process(x);
+                assert!(a.is_finite() && a.abs() < 10.0, "hp unstable @sr={sr}: {a}");
+                assert!(
+                    b.is_finite() && b.abs() < 10.0,
+                    "shelf unstable @sr={sr}: {b}"
+                );
+                assert!(
+                    c.is_finite() && c.abs() < 20.0,
+                    "exciter unstable @sr={sr}: {c}"
+                );
+            }
+        }
+        let mut hp_nan = Biquad::highpass(f32::NAN, f32::INFINITY);
+        assert!(hp_nan.process(0.5).is_finite());
+        let mut shelf_nan = Biquad::high_shelf(44100, f32::NAN, f32::INFINITY);
+        assert!(shelf_nan.process(0.5).is_finite());
     }
 }

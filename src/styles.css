@@ -70,10 +70,6 @@ body.settings-mode .settings-tab-panel:not([hidden]) {
   grid-row: 2;
   grid-column: 2;
 }
- * مخرج tailwind — نثبّت الحسم صراحةً بدل الاعتماد على ترتيب التوليد. */
-#settings-menu.hidden {
-  display: none;
-}
 /* الرأس يبقى (فيه زرّ اللغة وشارة الإصدار)، والمحتوى الرئيسي يُخفى. */
 body.settings-mode main {
   display: none;
@@ -232,6 +228,15 @@ body.settings-mode .settings-tab-panel:not([hidden]) {
     border-color: rgba(218, 119, 86, 0.4);
     color: #da7756;
     font-weight: 700;
+}
+.kind-card.dimmed {
+    opacity: 0.45;
+    cursor: not-allowed;
+    pointer-events: auto;
+}
+:focus-visible {
+    outline: 2px solid #da7756;
+    outline-offset: 2px;
 }
 #logcard.collapsed #log-view {
     display: none !important;

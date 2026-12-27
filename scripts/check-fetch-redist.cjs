@@ -268,7 +268,8 @@ function selfcheck(work) {
   };
 
   /* ── environmentally-safe args: كل تشغيل موجَّه إلى منفذ ميت ── */
-  const noNet = (extra) => [`--asset-url-base=${DEAD_BASE}`, ...(extra || [])];
+  const DUMMY_REDIST_SHA = sha256OfBuf(Buffer.alloc(BIG_DUMMY, 7));
+  const noNet = (extra) => [`--asset-url-base=${DEAD_BASE}`, `--redist-sha256=${DUMMY_REDIST_SHA}`, ...(extra || [])];
   const redistOk = (dir) => writeFile(dir, REDIST_REL, Buffer.alloc(BIG_DUMMY, 7));
 
   /* Ⓐ ضابط: ملف مصنوع موجود وبصمته مطابقة ⇒ يمرّ بلا تنزيل ولا كتابة. */
@@ -336,6 +337,90 @@ function selfcheck(work) {
       if (!res.out.includes(t)) problems.push(`المخرَج لا يحوي «${t}»`);
     }
     record('Ⓒ مُفسَد: vc_redist تحت أرضية الحجم ⇒ يسقط', problems.length === 0, problems.join(' · '));
+  }
+
+  /* Ⓒ′ مُفسَد: vc_redist.x64.exe بطول صحيح (6MB) بلا توقيع Authenticode ولا بصمة مثبَّتة ⇒ يسقط. */
+  {
+    const dir = fixtureRoot('redist-unsigned');
+    writeFile(dir, REDIST_REL, Buffer.alloc(BIG_DUMMY, 7));
+    const res = runScript(scriptPath, dir, [`--asset-url-base=${DEAD_BASE}`, '--verify']);
+    const problems = [];
+    if (res.status !== EXIT.FAIL) problems.push(`رمز الخروج ${res.status} بدل ${EXIT.FAIL}`);
+    for (const t of ['✗', 'vc_redist.x64.exe', 'Authenticode']) {
+      if (!res.out.includes(t)) problems.push(`المخرَج لا يحوي «${t}»`);
+    }
+    record('Ⓒ′ مُفسَد: vc_redist بطول صحيح بلا توقيع Authenticode ⇒ يسقط', problems.length === 0, problems.join(' · '));
+  }
+
+  /* Ⓒ″ مُفسَد: vc_redist.x64.exe بصمة SHA-256 مثبَّتة مخالفة ⇒ يسقط. */
+  {
+    const dir = fixtureRoot('redist-wrong-sha');
+    writeFile(dir, REDIST_REL, Buffer.alloc(BIG_DUMMY, 7));
+    const res = runScript(scriptPath, dir, [`--asset-url-base=${DEAD_BASE}`, '--verify', `--redist-sha256=${'a'.repeat(64)}`]);
+    const problems = [];
+    if (res.status !== EXIT.FAIL) problems.push(`رمز الخروج ${res.status} بدل ${EXIT.FAIL}`);
+    for (const t of ['✗', 'vc_redist.x64.exe', 'SHA-256 mismatch']) {
+      if (!res.out.includes(t)) problems.push(`المخرَج لا يحوي «${t}»`);
+    }
+    record('Ⓒ″ مُفسَد: vc_redist ببصمة SHA-256 مخالفة ⇒ يسقط', problems.length === 0, problems.join(' · '));
+  }
+
+  /* Ⓙ عقد yt-dlp onedir: بيان qa/yt-dlp-manifest.json يتحقق من كل ملف فعلياً.
+     · الضابط: ملفان (yt-dlp.exe + _internal/mod.pyd) تطابق البصمات ⇒ يمرّ.
+     · المُفسَد: بايت واحد مختلف في _internal/mod.pyd ⇒ يسقط.
+     · المُفسَد: وجود .source.sha256 داخل bin/yt-dlp/ ⇒ يسقط. */
+  {
+    const exeBytes = Buffer.from('FAKE_YTDLP_EXE', 'utf8');
+    const modBytes = Buffer.from('FAKE_INTERNAL_MOD', 'utf8');
+    const archiveSha = sha256OfBuf(Buffer.from('fake-archive'));
+    const manifest = {
+      archive: 'yt-dlp_win.zip',
+      archive_sha256: archiveSha,
+      files: [
+        { path: '_internal/mod.pyd', size: modBytes.length, sha256: sha256OfBuf(modBytes) },
+        { path: 'yt-dlp.exe', size: exeBytes.length, sha256: sha256OfBuf(exeBytes) },
+      ],
+    };
+    const ytdlpRow = [{ asset: 'yt-dlp_win.zip', local: 'yt-dlp/yt-dlp.exe', subdir: 'bin', sha256: archiveSha }];
+    const makeYtdlpFixture = (name) => {
+      const dir = fixtureRoot(name);
+      redistOk(dir);
+      writeFile(dir, path.join('bin', 'yt-dlp', 'yt-dlp.exe'), exeBytes);
+      writeFile(dir, path.join('bin', 'yt-dlp', '_internal', 'mod.pyd'), modBytes);
+      writeFile(dir, path.join('qa', 'yt-dlp-manifest.json'), Buffer.from(JSON.stringify(manifest), 'utf8'));
+      const copy = writeFile(dir, path.join('scripts', 'fetch_redist.js'), scriptWithFixturePins(src, ytdlpRow));
+      return { dir, copy };
+    };
+    {
+      const { dir, copy } = makeYtdlpFixture('ytdlp-ok');
+      const res = runScript(copy, dir, noNet(['--verify']));
+      const problems = [];
+      if (res.status !== EXIT.PASS) problems.push(`رمز الخروج ${res.status} بدل ${EXIT.PASS}`);
+      if (!res.out.includes('per-file SHA-256 manifest')) problems.push('المخرَج لا يذكر التحقق من البيان الفردي');
+      record('Ⓙ ضابط: yt-dlp onedir يطابق qa/yt-dlp-manifest.json ⇒ يمرّ', problems.length === 0, problems.join(' · '));
+    }
+    {
+      const { dir, copy } = makeYtdlpFixture('ytdlp-tampered');
+      writeFile(dir, path.join('bin', 'yt-dlp', '_internal', 'mod.pyd'), Buffer.from('TAMPERED_INTERNAL', 'utf8'));
+      const res = runScript(copy, dir, noNet(['--verify']));
+      const problems = [];
+      if (res.status !== EXIT.FAIL) problems.push(`رمز الخروج ${res.status} بدل ${EXIT.FAIL}`);
+      for (const t of ['✗', 'hash mismatch: _internal/mod.pyd']) {
+        if (!res.out.includes(t)) problems.push(`المخرَج لا يحوي «${t}»`);
+      }
+      record('Ⓙ′ مُفسَد: تعديل بايت في yt-dlp/_internal/mod.pyd ⇒ يسقط', problems.length === 0, problems.join(' · '));
+    }
+    {
+      const { dir, copy } = makeYtdlpFixture('ytdlp-stamp');
+      writeFile(dir, path.join('bin', 'yt-dlp', '.source.sha256'), Buffer.from(archiveSha + '\n', 'utf8'));
+      const res = runScript(copy, dir, noNet(['--verify']));
+      const problems = [];
+      if (res.status !== EXIT.FAIL) problems.push(`رمز الخروج ${res.status} بدل ${EXIT.FAIL}`);
+      for (const t of ['✗', '.source.sha256']) {
+        if (!res.out.includes(t)) problems.push(`المخرَج لا يحوي «${t}»`);
+      }
+      record('Ⓙ″ مُفسَد: وجود .source.sha256 داخل bin/yt-dlp/ ⇒ يسقط', problems.length === 0, problems.join(' · '));
+    }
   }
 
   /* Ⓓ صفر مدخل: مجلد بلا موارد + --verify ⇒ فشل مسمّى (لا نجاح فارغ). */

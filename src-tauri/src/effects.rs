@@ -276,11 +276,11 @@ pub fn enhance_song_streaming(
         }
     }
     let measured = lufs_meter.finish();
-    let gain = if measured <= -69.9 {
+    let gain = if !measured.is_finite() || measured <= -69.9 {
         tracing::warn!(target: "dsp", "loudness measurement silent ({measured}) — skipping normalize");
         1.0
     } else {
-        let gain_db = cfg.target_lufs - measured;
+        let gain_db = (cfg.target_lufs - measured).min(crate::loudness::MAX_NORMALIZE_GAIN_DB);
         tracing::info!(target: "dsp", "loudness gain {gain_db:+.2} dB → {} LUFS", cfg.target_lufs);
         10f32.powf(gain_db / 20.0)
     };

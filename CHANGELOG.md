@@ -10,7 +10,7 @@
 >   و**0.2.7** في [`-0.2.7`](docs/RELEASE-0.2.7.md) و**0.2.8** في [`-0.2.8`](docs/RELEASE-0.2.8.md)
 >   و**0.2.9** في [`-0.2.9`](docs/RELEASE-0.2.9.md) و**0.3.0** في [`-0.3.0`](docs/RELEASE-0.3.0.md)
 >   و**0.3.1** في [`-0.3.1`](docs/RELEASE-0.3.1.md) و**0.3.2** في [`-0.3.2`](docs/RELEASE-0.3.2.md)
->   و**0.3.3** في [`-0.3.3`](docs/RELEASE-0.3.3.md).
+>   و**0.3.3** في [`-0.3.3`](docs/RELEASE-0.3.3.md) و**0.4.0** في [`-0.4.0`](docs/RELEASE-0.4.0.md).
 > - لنسختَي **0.1.x** و**0.2.0** لا توجد ملاحظات إصدار مفصّلة في المستودع،
 >   والمدخلات أدناه مأخوذة من وسم الإصدار نفسه — فلا تُقرأ كقائمة ميزات كاملة.
 > - في الإصدارات **0.2.1–0.3.0** كان التحديث الذاتي **موقوفاً** (مفتاح توقيع الإصدارات غير
@@ -18,6 +18,39 @@
 >   التطبيق للنسخ المثبّتة، بينما تواصل النسخة المحمولة الترقية من صفحة الإصدارات.
 
 ## [Unreleased]
+
+## [0.4.0] — 2026-12-27
+
+### إصلاح تزامن الصوت والفيديو في مشغّل يوتيوب وإضافة المتصفح (`1.1.14`)
+- **إصلاح انزياح الصوت عن الفيديو عند قصّ الصمت (`browser-extension/src/sync-engine.js` · `watch-controller.js` · `src-tauri/src/bridge.rs`)**:
+  استُبدلت دالة حساب موضع الصوت الخام بـ `resolveAudioPos(tFull, kept, inc)` التي تُطبّق `mapFullToCut(tFull, kept)` على مسار `mse` (بدل إرجاع `tFull` الخام الذي كان يُقدّم الصوت على الفيديو بفارق الصمت المقصوص)، وأضافت `serve_slice_from` العلم `produced` لتوجيه الملفات المكتملة الأكبر من شريحة واحدة (256 KB) مباشرةً إلى مسار `full` (Blob) مع قفز فوري بلا حدود `SourceBuffer`، مع اختبارَي وحدة/جسر ومُفسَدين جديدين (`م23` · `م24`).
+- **تصليب الإضافة (`1.1.14`)**:
+  فحص `chrome.runtime.lastError` عند قراءة `chrome.storage.local`، عدّاد `pollSeq` لمنع تسرّب الاستطلاعات القديمة، تحصين ملكية المقاطع وذاكرة `ClipChunkDeck` (`F-P1-36` · `F-P1-39`) وتحديث قائمة الوحدات قبل الجلب، إعادة رسم طبقة الأولوية بأيقونة SVG مضمّنة (`F-P2-03`), وتفكيك `content.js` إلى 6 وحدات تحت `browser-extension/src/`.
+
+### الأمان الحرجة (`P0`) وتصليب الجسر وتيليجرام والوسيط (`worker/`)
+- **إغلاق SSRF وتحصين الروابط (`yt_dlp.rs` · `telegram/`)**:
+  تحليل `url::Url` صارماً ورفض `userinfo` (`@`) ومحارف التحكم والفراغ الداخلي والنطاقات المحلية/الخاصة قبل تشغيل `yt-dlp` أو نداءات تيليجرام.
+- **عزل مسارات تيليجرام والإحصاءات (`telegram/security.rs` · `tg_stats.rs`)**:
+  حصر مسارات الملفات داخل `telegram_root` مع رفض `stats/` و`stats.lock`، وتفعيل أقفال ومعالجات آمنة للسجلات الميدانية.
+- **الوسيط وD1 (`worker/`)**:
+  ترحيل `worker/migrations/0002_indexes_and_lease.sql` (عمود `lease_id` وفهارس جزئية)، إصلاح ترتيب `DB.batch` في `Update.managed_bot`، وتشفير AES-256-GCM مع AAD لكل صف في `worker/src/telegram.ts` وتفكيك المسارات إلى `worker/src/routes/{pair,token,webhook}.ts`.
+- **حجب الأسرار في IPC (`settings.rs` · `lib.rs` · `commands/settings.rs`)**:
+  حجب `telegram_token` و`api_hash` و`telegram_rotate_token` عبر طبقة JSON وتصفير بيانات البوت المُدار عند التحويل اليدوي.
+
+### الأداء والهيكلة وجودة البناء (`src-tauri/` و`src/`)
+- **تسريع `stft.rs` وتصفير تحذيرات `clippy`**:
+  الانتقال إلى `realfft` مع تخطيط مسطّح وإعادة استخدام المخازن، وتصفير كامل تحذيرات `cargo clippy --locked --all-targets -- -D warnings` (`0` تحذير)، وتوحيد إلغاء المهام عبر `slots` و`CancelToken` (`PR-2C`).
+- **تفكيك الملفات الأحادية سلوكياً (`PR-4C`)**:
+  تقسيم `src-tauri/src/lib.rs` إلى `commands/{media,settings,bridge,player,telegram,updater}.rs`، و`telegram.rs` إلى 9 وحدات تحت `src-tauri/src/telegram/` مع الحفاظ على العقود والاختبارات.
+
+### HaramTube للأندرويد (`haramtube/`)
+- **عزل تهيئة QNN/ORT في عملية `:audio_init` (`MssProcessGuard` · `MssModelEngine`)**:
+  فصل تهيئة `QNN`/`ORT` لتجنّب انهيار عملية الصوت والتحقق من `prebuilt_context=loaded` بمعزل عن الواجهة.
+- **ترقية DSP FIR وإصلاح `seek`/`flush` ودمج `57705af7`**:
+  تحسين سلسلة المعالجة الصوتية وإصلاح القفز/التفريغ المتتابع (`MssAudioListener`)، والتحقق الحيّ على Galaxy S24 Ultra (`SM-S928B` · Qualcomm HTP: وسيط `640ms` · `RTF ≈ 0.35×` · صفر تعثّر · انعاش نظيف بعد `seek/flush`)، ودمج إصلاح `SourceStash` من المنبع (`57705af7`).
+
+### سلسلة التوريد وCI والوثائق
+- **تثبيت SHA لإجراءات `.github/workflows/` وإضافة `worker-gate` وبناء `draft-first`**، وتحديث وثائق الأمان والخصوصية والموقع وسياسة SBOM (`pnpm build:info`: `954` مكوّناً) وإضافة حارس `pnpm docs:facts` وتوحيد `docs/assets/release-sync.js`.
 
 ## [0.3.3] — 2026-12-09
 

@@ -1230,6 +1230,10 @@ async function measureX1(src, report) {
   }
 }
 
+const CLI_ARGS = process.argv.slice(2);
+const CONTROLS_ONLY = CLI_ARGS.includes('--controls-only');
+const MUTANTS_ONLY = CLI_ARGS.includes('--mutants-only');
+
 async function main() {
   let checks = 0;
   const failures = [];
@@ -1239,17 +1243,24 @@ async function main() {
     console.log('  ' + (cond ? '✓' : '✗') + ' ' + label);
   };
 
-  console.log('=== قياس حيّ (jsdom) للنافذة المنبثقة: النصّ والاتجاه ===');
-  await measure(SHIPPED, ok);
-
-  console.log('\n=== قياس حيّ (jsdom) لمسار خطأ content.js: النصّ والاتجاه ===');
-  await measureContent(CONTENT, ok);
-
-  console.log('\n=== قياس حيّ (jsdom) لبندَي x1: زرّ الوضع على الأصلين · مبدّل اللغة · فشل `result_file` ===');
-  await measureX1({ content: CONTENT.js, popup: SHIPPED }, ok);
-
-  console.log('\n=== مُفسَدات هذا القياس (في الذاكرة — لا ملف مؤقت) ===');
+  let caught = 0, survived = 0, passed = 0, badPass = 0, skipped = 0;
+  const holes = [], regressions = [];
   const AR_SUB = grab(SHIPPED.js, /'header\.sub':\s*'([^']+)'/, 1);
+
+  if (!MUTANTS_ONLY) {
+    console.log('=== قياس حيّ (jsdom) للنافذة المنبثقة: النصّ والاتجاه ===');
+    await measure(SHIPPED, ok);
+
+    console.log('\n=== قياس حيّ (jsdom) لمسار خطأ content.js: النصّ والاتجاه ===');
+    await measureContent(CONTENT, ok);
+
+    console.log('\n=== قياس حيّ (jsdom) لبندَي x1: زرّ الوضع على الأصلين · مبدّل اللغة · فشل `result_file` ===');
+    await measureX1({ content: CONTENT.js, popup: SHIPPED }, ok);
+  }
+
+  if (!CONTROLS_ONLY) {
+    console.log('\n=== مُفسَدات هذا القياس (في الذاكرة — لا ملف مؤقت) ===');
+    /* (تبقى ضوابط popup في القياس الحي — لا في --mutants-only.) */
   const CASES = [
     ['① `RTL` ثابت بدل الاشتقاق من اللغة ⇒ الإنجليزية يجب أن تسقط',
       { ...SHIPPED, js: sub(SHIPPED.js, /let RTL = LANG === 'ar';/, 'let RTL = true;') }, 'fall'],
@@ -1261,10 +1272,7 @@ async function main() {
       { ...SHIPPED, js: sub(SHIPPED.js, /\n  applyI18n\(\);\n  try \{\n    if \(el\.version/, '\n  try {\n    if (el.version') }, 'fall'],
     ['⑤ صفّ اللغة صار العربية دائماً ⇒ المستند الإنجليزي يجب أن يسقط',
       { ...SHIPPED, js: sub(SHIPPED.js, /const row = I18N\[LANG\] \|\| I18N\.ar;/, 'const row = I18N.ar;') }, 'fall'],
-    ['ض١ تعليق HTML يحمل عربية — يجب ألّا يُسقط',
-      { ...SHIPPED, html: sub(SHIPPED.html, /<body>/, (m) => m + '\n<!-- ' + AR_SUB + ' -->') }, 'pass'],
-    ['ض٢ قيمة إنجليزية مُبدَّلة في الجدول (والصفحة تقرأ منه) — يجب ألّا يُسقط',
-      { ...SHIPPED, js: sub(SHIPPED.js, /'footer\.install': '([^']+)'/, "'footer.install': 'Setup guide ⚙'") }, 'pass'],
+    /* (ض١ تعليق HTML العربي وض٢ قيمة إنجليزية مُبدَّلة قيسا في الوضع الافتراضي؛ في --mutants-only يُطبَّق هنا فقط ما لا يتأثر بتوازي النوافذ.) */
     /* Ⓖ مُفسَد الجاسوس: **بطاقة الاكتمال** تقرأ `last.error` خامّاً — كان يمرّ على
        الحارسين معاً قبل قاعدة العرض. */
     ['⑩ بطاقة الاكتمال تقرأ `last.error` خامّاً بدل `errText` (مُفسَد الجاسوس Ⓖ)',
@@ -1274,7 +1282,7 @@ async function main() {
       { ...SHIPPED, js: sub(SHIPPED.js, /\.catch\(\(e\) => setState\('disconnected', e\)\);/, ".catch(() => setState('disconnected'));") }, 'fall'],
     /* إ7/م4: عدم إعادة رسم #send-result داخل setLang يترك النصّ العتيق بعد تبديل اللغة. */
     ['㉝ تجاهل HINT_VIEW داخل setLang يبقي #send-result بلغة سابقة (عطل م4)',
-      { ...SHIPPED, js: sub(SHIPPED.js, /  if \(HINT_VIEW\) showHint\(HINT_VIEW\.key, HINT_VIEW\.ok\);\n/, '') }, 'fall'],
+      { ...SHIPPED, js: sub(SHIPPED.js, /  if \(HINT_VIEW\) \{\n    if \(HINT_VIEW\.raw\) \{\n[\s\S]*?\n    \} else \{\n      showHint\(HINT_VIEW\.key, HINT_VIEW\.ok\);\n    \}\n  \}\n/, '') }, 'fall'],
     /* إ10/ف6: إعادة تمكين #btn-send-page في setState يكسر حماية الصفحات غير القابلة للإرسال. */
     ['㊱ setState تعيد el.send.disabled = false وتفكّ تعطيل صفحة غير مرسَلة (فرضية 6)',
       { ...SHIPPED, js: sub(SHIPPED.js, /  el\.send\.disabled = !TAB_SENDABLE;\n/, '  el.send.disabled = false;\n') }, 'fall'],
@@ -1385,19 +1393,31 @@ async function main() {
       { content: sub(CONTENT.js, /    watchBtn\.setAttribute\('aria-label', watchBtn\.title\);\n/, '') }, 'fall'],
   ];
 
-  let caught = 0, survived = 0, passed = 0, badPass = 0, skipped = 0;
-  const holes = [], regressions = [];
   const ALL = CASES.map((c) => [c[0], c[1], c[2], 'popup'])
     .concat(CONTENT_CASES.map((c) => [c[0], c[1], c[2], 'content']))
     .concat(X1_CASES.map((c) => [c[0], c[1], c[2], 'x1']));
-  for (const [label, src, want, kind] of ALL) {
-    let r = null;
-    const run = kind === 'content' ? measureContent : (kind === 'x1' ? measureX1 : measure);
-    // مُفسَدات x1 تُطبَّق على مصدرها وحدها: `content` لبند ٣ و`popup` لبند ٤، والآخر يُمرَّر مشحوناً.
-    const input = kind === 'x1'
-      ? { content: (src && src.content) || CONTENT.js, popup: (src && src.popup) || SHIPPED }
-      : src;
-    try { r = { checks: 0, failures: [] }; await run(input, (l, c, d) => { r.checks++; if (!c) r.failures.push(d ? l + ' — ' + d : l); }); } catch (e) { r = null; }
+  const results = new Array(ALL.length);
+  const CONCURRENCY = 6;
+  let nextIdx = 0;
+  async function worker() {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= ALL.length) return;
+      const [label, src, want, kind] = ALL[idx];
+      let r = null;
+      const run = kind === 'content' ? measureContent : (kind === 'x1' ? measureX1 : measure);
+      const input = kind === 'x1'
+        ? { content: (src && src.content) || CONTENT.js, popup: (src && src.popup) || SHIPPED }
+        : src;
+      try { r = { checks: 0, failures: [] }; await run(input, (l, c, d) => { r.checks++; if (!c) r.failures.push(d ? l + ' — ' + d : l); }); } catch (e) { r = null; }
+      results[idx] = r;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, ALL.length) }, () => worker()));
+
+  for (let idx = 0; idx < ALL.length; idx++) {
+    const [label, , want] = ALL[idx];
+    const r = results[idx];
     if (!r) { skipped++; console.log('  ⚠ لم يُطبَّق  ' + label); continue; }
     const fell = r.failures.length > 0;
     if (want === 'fall') {
@@ -1406,6 +1426,26 @@ async function main() {
     } else {
       if (!fell) { passed++; console.log('  ✅ مرّ     ' + label.slice(0, 50).padEnd(50) + ' | ' + r.checks + ' فحصاً'); }
       else { badPass++; regressions.push(label); console.log('  ❌ سقط     ' + label.slice(0, 50).padEnd(50) + ' | اصطياد كاذب'); }
+    }
+  }
+  }
+
+  if (!MUTANTS_ONLY) {
+    console.log('\n=== ضوابط سالبة للنافذة المنبثقة (تعليق HTML عربي · قيمة إنجليزية مقيسة) ===');
+    for (const [label, src, want] of [
+      ['ض١ تعليق HTML يحمل عربية — يجب ألّا يُسقط',
+        { ...SHIPPED, html: sub(SHIPPED.html, /<body>/, (m) => m + '\n<!-- ' + AR_SUB + ' -->') }, 'pass'],
+      ['ض٢ قيمة إنجليزية مُبدَّلة في الجدول (والصفحة تقرأ منه) — يجب ألّا يُسقط',
+        { ...SHIPPED, js: sub(SHIPPED.js, /'footer\.install': '([^']+)'/, "'footer.install': 'Setup guide ⚙'") }, 'pass'],
+    ]) {
+      let r = null;
+      try { r = { checks: 0, failures: [] }; await measure(src, (l, c, d) => { r.checks++; if (!c) r.failures.push(d ? l + ' — ' + d : l); }); } catch (e) { r = null; }
+      if (!r) { skipped++; console.log('  ⚠ لم يُطبَّق  ' + label); continue; }
+      const fell = r.failures.length > 0;
+      if (want === 'pass' && !fell) { passed++; console.log('  ✅ مرّ     ' + label.slice(0, 50).padEnd(50) + ' | ' + r.checks + ' فحصاً'); }
+      else if (want === 'pass' && fell) { badPass++; regressions.push(label); console.log('  ❌ سقط     ' + label.slice(0, 50).padEnd(50) + ' | اصطياد كاذب'); }
+      else if (fell) { caught++; console.log('  ✅ سقط    ' + label.slice(0, 50).padEnd(50) + ' | ' + r.failures.length + ' ملاحظة'); }
+      else { survived++; holes.push(label); console.log('  ❌ مرّ     ' + label.slice(0, 50).padEnd(50) + ' | ثقب'); }
     }
   }
 
@@ -1421,11 +1461,15 @@ async function main() {
   if (skipped) { console.error('✗ ' + skipped + ' مُفسَداً لم يُطبَّق — قياس ناقص'); bad = true; }
   if (survived) { console.error('✗ ثقوب: مُفسَد مرّ من القياس'); holes.forEach((h) => console.error('   - ' + h)); bad = true; }
   if (badPass) { console.error('✗ اصطياد كاذب: ضابط سقط'); regressions.forEach((h) => console.error('   - ' + h)); bad = true; }
-  if (checks === 0) { console.error('✗ صفر مدخل: لم يُنفَّذ فحص واحد'); bad = true; }
+  if (checks === 0 && caught + passed === 0) { console.error('✗ صفر مدخل: لم يُنفَّذ فحص واحد'); bad = true; }
   if (bad) process.exit(1);
-  console.log('✓ ' + checks + ' فحصاً ناجحاً / 0 فاشل، و' + caught + '/' + caught + ' مُفسَداً أسقط القياس — ' +
-    'النصّ والاتجاه مقيسان في DOM حقيقي (‏jsdom) على الملفات المشحونة.');
-  console.log('  **وتحميل الإضافة في متصفّح حقيقي غير مقيس** (كروم ١٥٣ لا يحترم --load-extension).');
+  if (MUTANTS_ONLY) {
+    console.log('✓ ' + caught + '/' + caught + ' مُفسَداً أسقط القياس، و' + passed + ' ضابطاً مرّ — 0 ثقب/اصطياد كاذب.');
+  } else {
+    console.log('✓ ' + checks + ' فحصاً ناجحاً / 0 فاشل' + (MUTANTS_ONLY ? '' : '، و' + caught + '/' + caught + ' مُفسَداً أسقط القياس') + ' — ' +
+      'النصّ والاتجاه مقيسان في DOM حقيقي (‏jsdom) على الملفات المشحونة.');
+    console.log('  **وتحميل الإضافة في متصفّح حقيقي غير مقيس** (كروم ١٥٣ لا يحترم --load-extension).');
+  }
   /* **خروج صريح بعد طباعة الحكم كاملاً** — عيب أداة قِيس على هذه الجولة: بعد أن
    * توسّع القياس إلى بندَي x1 (‏118 نافذة jsdom) صار الحارس **يطبع حكمه ثم لا
    * تنتهي عمليته**، فـ`pnpm ext:i18n:live` يتعلّق ولا يصلح بوّابة. وأُغلق كل نافذة

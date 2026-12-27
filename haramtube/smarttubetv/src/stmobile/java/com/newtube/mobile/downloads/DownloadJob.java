@@ -63,6 +63,13 @@ final class DownloadJob {
         File cleanAudioPart = new File(DownloadRegistry.partsDir(mContext), mItem.id + ".clean.m4a");
 
         try {
+            boolean musicRemovalRequested = mItem.removeMusic
+                    || MssAudioPreferences.isRemoveMusicFromDownloadsEnabled(mContext);
+            mItem.removeMusic = musicRemovalRequested;
+            if (musicRemovalRequested && !MssModelEngine.isContextReady(mContext)) {
+                throw new MusicRemovalNotReadyException();
+            }
+
             fetchThumbnail();
             fetchParts(videoPart, audioPart);
             if (mItem.cancelRequested) {
@@ -71,10 +78,10 @@ final class DownloadJob {
 
             File audioForMux = audioPart;
             boolean musicRemoved = false;
-            boolean shouldRemoveMusic = MssAudioPreferences.isRemoveMusicFromDownloadsEnabled(mContext)
-                    && MssModelEngine.isContextReady(mContext);
-            mItem.removeMusic = shouldRemoveMusic;
-            if (shouldRemoveMusic) {
+            if (musicRemovalRequested) {
+                if (!MssModelEngine.isContextReady(mContext)) {
+                    throw new MusicRemovalNotReadyException();
+                }
                 File audioSource = audioPart != null ? audioPart : videoPart;
                 if (audioSource != null) {
                     musicRemoved = removeMusicFromPart(audioSource, cleanAudioPart);
@@ -97,6 +104,11 @@ final class DownloadJob {
             deleteParts(videoPart, audioPart, cleanAudioPart);
             mRegistry.remove(mItem);
             return;
+        } catch (MusicRemovalNotReadyException e) {
+            Log.w(TAG, "download music removal requested but QNN context is not ready");
+            deleteFileQuietly(cleanAudioPart);
+            mItem.processingPercent = -1;
+            fail(mContext.getString(R.string.mobile_download_error_music_removal_not_ready));
         } catch (MusicRemovalFailedException e) {
             Log.e(TAG, "download music removal failed", e);
             deleteFileQuietly(cleanAudioPart);
@@ -163,6 +175,9 @@ final class DownloadJob {
         MusicRemovalFailedException(Throwable cause) {
             super(cause);
         }
+    }
+
+    private static final class MusicRemovalNotReadyException extends Exception {
     }
 
     private void fail(String message) {

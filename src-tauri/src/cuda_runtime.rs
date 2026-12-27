@@ -1038,6 +1038,22 @@ mod provider_bridge_iat {
     static BRIDGE_MUTEX: Mutex<()> = Mutex::new(());
     static ORIG_LOAD_LIBRARY_EX_W: AtomicUsize = AtomicUsize::new(0);
     static REDIRECT_CTX: AtomicPtr<RedirectTable> = AtomicPtr::new(ptr::null_mut());
+    static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+
+    struct InFlightGuard;
+
+    impl InFlightGuard {
+        fn enter() -> Self {
+            IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            Self
+        }
+    }
+
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 
     fn current_module_dir() -> Option<PathBuf> {
         let mut buf = vec![0u16; 32768];
@@ -1056,21 +1072,32 @@ mod provider_bridge_iat {
         dw_flags: u32,
     ) -> *mut c_void {
         let orig_addr = ORIG_LOAD_LIBRARY_EX_W.load(Ordering::Acquire);
+        if orig_addr == 0 {
+            return ptr::null_mut();
+        }
         let orig: LoadLibraryExWFn = std::mem::transmute(orig_addr);
 
-        let ctx_ptr = REDIRECT_CTX.load(Ordering::Acquire);
-        if !ctx_ptr.is_null() && !lp_lib_file_name.is_null() {
-            let mut len = 0usize;
-            while len < 32768 && *lp_lib_file_name.add(len) != 0 {
-                len += 1;
-            }
-            let req = wide_to_lower_norm(std::slice::from_raw_parts(lp_lib_file_name, len));
-            let ctx = &*ctx_ptr;
-            for (from_lower, to_nul) in &ctx.pairs {
-                if req == *from_lower {
-                    return orig(to_nul.as_ptr(), h_file, dw_flags);
+        let redirected: Option<Vec<u16>> = {
+            let _in_flight = InFlightGuard::enter();
+            let ctx_ptr = REDIRECT_CTX.load(Ordering::SeqCst);
+            if !ctx_ptr.is_null() && !lp_lib_file_name.is_null() {
+                let mut len = 0usize;
+                while len < 32768 && *lp_lib_file_name.add(len) != 0 {
+                    len += 1;
                 }
+                let req = wide_to_lower_norm(std::slice::from_raw_parts(lp_lib_file_name, len));
+                let ctx = &*ctx_ptr;
+                ctx.pairs
+                    .iter()
+                    .find(|(from_lower, _)| req == *from_lower)
+                    .map(|(_, to_nul)| to_nul.clone())
+            } else {
+                None
             }
+        };
+
+        if let Some(to_nul) = redirected {
+            return orig(to_nul.as_ptr(), h_file, dw_flags);
         }
         orig(lp_lib_file_name, h_file, dw_flags)
     }
@@ -1152,7 +1179,8 @@ mod provider_bridge_iat {
                         &mut old,
                     ) != 0
                     {
-                        ptr::write_volatile(slot, orig);
+                        let slot_atomic = AtomicUsize::from_ptr(slot);
+                        slot_atomic.swap(orig, Ordering::AcqRel);
                         let mut dummy = 0u32;
                         let _ = VirtualProtect(
                             slot.cast(),
@@ -1163,7 +1191,10 @@ mod provider_bridge_iat {
                     }
                 }
             }
-            REDIRECT_CTX.store(ptr::null_mut(), Ordering::Release);
+            REDIRECT_CTX.store(ptr::null_mut(), Ordering::SeqCst);
+            while IN_FLIGHT.load(Ordering::SeqCst) != 0 {
+                std::hint::spin_loop();
+            }
             if !self.ctx_ptr.is_null() {
                 unsafe {
                     drop(Box::from_raw(self.ctx_ptr));
@@ -1191,12 +1222,13 @@ mod provider_bridge_iat {
             return f();
         }
         let ctx_ptr = Box::into_raw(Box::new(RedirectTable { pairs }));
-        REDIRECT_CTX.store(ctx_ptr, Ordering::Release);
+        REDIRECT_CTX.store(ctx_ptr, Ordering::SeqCst);
         let hook_addr = hooked_load_library_ex_w as *const () as usize;
         let mut saved = Vec::new();
         for slot in slots {
             unsafe {
-                let orig = ptr::read_volatile(slot);
+                let slot_atomic = AtomicUsize::from_ptr(slot);
+                let orig = slot_atomic.load(Ordering::Acquire);
                 if orig != hook_addr {
                     let _ = ORIG_LOAD_LIBRARY_EX_W.compare_exchange(
                         0,
@@ -1212,7 +1244,7 @@ mod provider_bridge_iat {
                         &mut old,
                     ) != 0
                     {
-                        ptr::write_volatile(slot, hook_addr);
+                        slot_atomic.swap(hook_addr, Ordering::AcqRel);
                         let mut dummy = 0u32;
                         let _ = VirtualProtect(
                             slot.cast(),
@@ -1277,17 +1309,20 @@ pub fn install(progress: &dyn Fn(&str, f32)) -> Result<(), String> {
     //    داخل التنفيذي، فلا يفيد مهاجم الإصدارَ أن يضع مانيفستاً بمحتوى آخر.
     let manifest_url = format!("{}/{}", crate::repair::ASSET_BASE, MANIFEST_ASSET);
     let resp = ureq::get(&manifest_url)
-        .timeout(std::time::Duration::from_secs(30))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(30)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| match e {
             // 404 = the repo/CI hasn't published the assets yet — a distinct,
             // honest message, not a scary network error.
-            ureq::Error::Status(404, _) => "مكتبات التسريع لم تُنشر بعد في المستودع (assets-v1) — ستتوفر تلقائياً بعد أول إصدار رسمي".to_string(),
+            ureq::Error::StatusCode(404) => "مكتبات التسريع لم تُنشر بعد في المستودع (assets-v1) — ستتوفر تلقائياً بعد أول إصدار رسمي".to_string(),
             other => format!("تعذر الوصول لمنفست مكونات CUDA: {other}"),
         })?;
     let body = resp
-        .into_string()
+        .into_body()
+        .read_to_string()
         .map_err(|e| format!("منفست غير مقروء: {e}"))?;
     let manifest: Manifest = serde_json::from_str(&body).map_err(|e| format!("منفست تالف: {e}"))?;
     // Forward-compatible: the manifest may carry MORE files than this build
@@ -1306,25 +1341,26 @@ pub fn install(progress: &dyn Fn(&str, f32)) -> Result<(), String> {
         }
     }
 
-    // 2) كل ملف: البصمة المثبَّتة في الكود هي المرجع. إن كان موجوداً وبصمته
-    //    سليمة → تخطَّه (لا إعادة تنزيل بعد انهيار مفاجئ)؛ وإلا تنزيل مؤقت →
-    //    SHA-256 → نقل ذري.
-    let total = manifest.files.len();
-    for (idx, entry) in manifest.files.iter().enumerate() {
+    // 2) كل ملف من `CUDA_FILES` المعروفة لهذا البناء (توافق أمامي: الملفات
+    //    الزائدة في مانيفست أحدث تُتجاهل ولا تُفشِل التثبيت).
+    //    البصمة المثبَّتة في الكود هي المرجع. إن كان موجوداً وبصمته سليمة →
+    //    تخطَّه (لا إعادة تنزيل بعد انهيار مفاجئ)؛ وإلا تنزيل مؤقت → SHA-256 → نقل ذري.
+    let total = CUDA_FILES.len();
+    for (idx, &name) in CUDA_FILES.iter().enumerate() {
         let base = idx as f32 / total as f32;
         let span = 1.0 / total as f32;
-        let pinned = pinned_sha(&entry.name)
-            .ok_or_else(|| format!("ملف في المنفست بلا بصمة مثبَّتة في التطبيق: {}", entry.name))?;
-        let dest = dir.join(&entry.name);
+        let pinned = pinned_sha(name)
+            .ok_or_else(|| format!("ملف في المنفست بلا بصمة مثبَّتة في التطبيق: {name}"))?;
+        let dest = dir.join(name);
         if file_matches(&dest, pinned) {
-            progress(&entry.name, base + span);
+            progress(name, base + span);
             continue;
         }
         download_verified(
-            &format!("{}/{}", crate::repair::ASSET_BASE, entry.name),
+            &format!("{}/{}", crate::repair::ASSET_BASE, name),
             &dest,
             pinned,
-            &|p| progress(&entry.name, base + p * span),
+            &|p| progress(name, base + p * span),
         )?;
     }
     apply_dll_path_for(&dir);
@@ -1359,15 +1395,19 @@ fn download_verified(
 ) -> Result<(), String> {
     let tmp = dest.with_extension("download");
     let resp = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(600))
-        .set("User-Agent", USER_AGENT)
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(600)))
+        .build()
+        .header("User-Agent", USER_AGENT)
         .call()
         .map_err(|e| format!("فشل التنزيل: {e}"))?;
     let total = resp
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|h| h.to_str().ok())
         .and_then(|h| h.parse::<u64>().ok())
         .unwrap_or(0);
-    let reader = resp.into_reader();
+    let reader = resp.into_body().into_reader();
     write_verified(reader, &tmp, dest, total, expected_sha, progress)
 }
 

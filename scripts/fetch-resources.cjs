@@ -38,6 +38,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const { sliceConst, readField: field } = require('./lib/rust-const.cjs');
 const https = require('node:https');
 const path = require('node:path');
 const zlib = require('node:zlib');
@@ -51,9 +52,10 @@ const ASSET_BASE = `https://github.com/${REPO}/releases/download/${TAG}`;
 // Direct release URL by design: `gh` is NOT assumed to exist (release CI uses
 // it, a dev machine may not). GitHub answers this URL with a 302 to the asset
 // host, which httpGet() follows — no CLI, no token, no npm package.
-const ROOT = path.resolve(__dirname, '..');
-const REPAIR_RS = path.join(ROOT, 'src-tauri', 'src', 'repair.rs');
-const CUDA_RS = path.join(ROOT, 'src-tauri', 'src', 'cuda_runtime.rs');
+let ROOT = path.resolve(__dirname, '..');
+function repairRsPath() { return path.join(ROOT, 'src-tauri', 'src', 'repair.rs'); }
+function cudaRsPath() { return path.join(ROOT, 'src-tauri', 'src', 'cuda_runtime.rs'); }
+function ytdlpManifestPath() { return path.join(ROOT, 'qa', 'yt-dlp-manifest.json'); }
 const USER_AGENT = 'HaramLite-fetch-resources/0.2';
 const SHA_RE = /^[0-9a-f]{64}$/;
 // Mirror of cuda_runtime.rs::asset_name_ok — every name we join onto bin/ must
@@ -70,16 +72,17 @@ const USAGE = `الاستعمال: node scripts/fetch-resources.cjs [خيارا�
   --list            اطبع ما سيُجلب ثم اخرج (بلا شبكة)
   --only=<names>    اقتصر على أصول بعينها (key أو اسم محلي أو اسم الأصل)
   --force           أعد التنزيل حتى لو كان الملف موجوداً
+  --root=<dir>      جذر المستودع (افتراضاً جذر السكربت)
   --help, -h        هذه الرسالة`;
 
 function parseArgs(argv) {
-  const opts = { verifyOnly: false, cuda: false, list: false, force: false, help: false, only: null };
+  const opts = { verifyOnly: false, cuda: false, list: false, force: false, help: false, only: null, root: ROOT };
   for (let i = 0; i < argv.length; i += 1) {
     const raw = argv[i];
     const eq = raw.indexOf('=');
     const name = eq === -1 ? raw : raw.slice(0, eq);
     let value = eq === -1 ? null : raw.slice(eq + 1);
-    if (value === null && (name === '--only') && argv[i + 1] && !argv[i + 1].startsWith('--')) {
+    if (value === null && (name === '--only' || name === '--root') && argv[i + 1] && !argv[i + 1].startsWith('--')) {
       value = argv[++i];
     }
     switch (name) {
@@ -88,6 +91,11 @@ function parseArgs(argv) {
       case '--list': opts.list = true; break;
       case '--force': opts.force = true; break;
       case '--help': case '-h': opts.help = true; break;
+      case '--root': {
+        if (!value) usageError('--root يحتاج مساراً');
+        opts.root = path.resolve(value);
+        break;
+      }
       case '--only': {
         /* **الرايات تتراكم ولا يُستبدل بعضها بعضاً (2026-10-03).**
          * العطل المقيس: كان السطر `opts.only = value.split(...)` **إسناداً** ⇒
@@ -117,23 +125,19 @@ function usageError(msg) {
 }
 
 // ── Reading the pinned fingerprints out of the Rust source ──────────────────
-function sliceConst(source, decl) {
-  const start = source.indexOf(decl);
-  if (start === -1) fail(`لم أجد «${decl}» — هل تغيّر اسم الثابت في الكود؟`);
-  const end = source.indexOf('\n];', start);
-  if (end === -1) fail(`لم أجد نهاية المصفوفة بعد «${decl}»`);
-  return source.slice(start, end);
-}
-
-function field(block, name) {
-  const m = new RegExp(`\\b${name}\\s*:\\s*"([^"]*)"`).exec(block);
-  return m ? m[1] : null;
+function mustSliceConst(source, decl) {
+  const block = sliceConst(source, decl);
+  if (block === null) {
+    if (source.indexOf(decl) === -1) fail(`لم أجد «${decl}» — هل تغيّر اسم الثابت في الكود؟`);
+    fail(`لم أجد نهاية المصفوفة بعد «${decl}»`);
+  }
+  return block;
 }
 
 /** The four core assets: repair.rs → COMPONENTS (fields key/asset/local/sha256/subdir). */
-function readComponents() {
-  const src = fs.readFileSync(REPAIR_RS, 'utf8');
-  const block = sliceConst(src, 'pub const COMPONENTS');
+function readComponents(repairRs = repairRsPath()) {
+  const src = fs.readFileSync(repairRs, 'utf8');
+  const block = mustSliceConst(src, 'pub const COMPONENTS');
   const comps = [];
   for (const m of block.matchAll(/Component\s*\{([\s\S]*?)\}/g)) {
     const body = m[1];
@@ -154,11 +158,11 @@ function readComponents() {
 }
 
 /** The 16 CUDA names + pinned digests: cuda_runtime.rs → CUDA_FILES / CUDA_FILE_SHA256. */
-function readCudaPins() {
-  const src = fs.readFileSync(CUDA_RS, 'utf8').replace(/^\s*\/\/.*$/gm, '');
-  const names = [...sliceConst(src, 'pub const CUDA_FILES').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+function readCudaPins(cudaRs = cudaRsPath()) {
+  const src = fs.readFileSync(cudaRs, 'utf8').replace(/^\s*\/\/.*$/gm, '');
+  const names = [...mustSliceConst(src, 'pub const CUDA_FILES').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   const pins = new Map();
-  for (const m of sliceConst(src, 'pub const CUDA_FILE_SHA256').matchAll(
+  for (const m of mustSliceConst(src, 'pub const CUDA_FILE_SHA256').matchAll(
     /\(\s*"([^"]+)"\s*,\s*"([0-9a-f]{64})"\s*,?\s*\)/g,
   )) {
     pins.set(m[1], m[2]);
@@ -173,9 +177,9 @@ function isSafeRelPath(rel) {
 }
 
 /** Sanity-check the parsed pins before anything touches the disk. */
-function validatePins(components, cuda) {
+function validatePins(components, cuda, repairRs = repairRsPath(), cudaRs = cudaRsPath()) {
   for (const c of components) {
-    if (!SHA_RE.test(c.sha256)) fail(`بصمة ${c.key} في ${REPAIR_RS} ليست SHA-256 سداسية عشرية`);
+    if (!SHA_RE.test(c.sha256)) fail(`بصمة ${c.key} في ${repairRs} ليست SHA-256 سداسية عشرية`);
     if (!ALLOWED_SUBDIRS.has(c.subdir)) fail(`مجلد ${c.key} غير مسموح: ${c.subdir} (المسموح bin|models)`);
     if (!isSafeRelPath(c.local) || !SAFE_NAME_RE.test(c.asset)) fail(`اسم غير آمن في ${c.key}`);
   }
@@ -183,7 +187,7 @@ function validatePins(components, cuda) {
     if (!SAFE_NAME_RE.test(n)) fail(`اسم CUDA غير آمن: ${n}`);
   }
   if (cuda.names.length !== cuda.pins.size) {
-    fail(`CUDA_FILES (${cuda.names.length}) و CUDA_FILE_SHA256 (${cuda.pins.size}) غير متطابقين — راجع ${CUDA_RS}`);
+    fail(`CUDA_FILES (${cuda.names.length}) و CUDA_FILE_SHA256 (${cuda.pins.size}) غير متطابقين — راجع ${cudaRs}`);
   }
   const dupes = new Set();
   for (const c of components) {
@@ -440,6 +444,106 @@ function legacyOnefilePath(c) {
   return path.join(ROOT, c.subdir, path.basename(c.local));
 }
 
+function walkDirFiles(dir, base = dir, acc = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkDirFiles(abs, base, acc);
+    else if (entry.isFile()) {
+      acc.push({
+        rel: path.relative(base, abs).split(path.sep).join('/'),
+        abs,
+        size: fs.statSync(abs).size,
+      });
+    }
+  }
+  return acc.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function readYtdlpManifest(expectArchiveSha) {
+  const p = ytdlpManifestPath();
+  if (!fs.existsSync(p)) return { ok: false, reason: `بيان البصمات مفقود: ${rel(p)}` };
+  let parsed;
+  try { parsed = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) {
+    return { ok: false, reason: `بيان البصمات غير مقروء (${rel(p)}): ${e.message}` };
+  }
+  if (!parsed || typeof parsed !== 'object' || !SHA_RE.test(parsed.archive_sha256 || '')) {
+    return { ok: false, reason: `archive_sha256 غير صالح في ${rel(p)}` };
+  }
+  if (expectArchiveSha && parsed.archive_sha256 !== expectArchiveSha) {
+    return { ok: false, reason: `archive_sha256 في ${rel(p)} (${parsed.archive_sha256}) لا تطابق repair.rs (${expectArchiveSha})` };
+  }
+  if (!Array.isArray(parsed.files) || parsed.files.length === 0) {
+    return { ok: false, reason: `قائمة files فارغة في ${rel(p)}` };
+  }
+  const byPath = new Map();
+  for (const f of parsed.files) {
+    if (!f || typeof f.path !== 'string' || !isSafeRelPath(f.path) || !SHA_RE.test(f.sha256 || '')) {
+      return { ok: false, reason: `مدخل غير صالح في ${rel(p)}: ${JSON.stringify(f)}` };
+    }
+    byPath.set(f.path, f.sha256);
+  }
+  if (!byPath.has('yt-dlp.exe') || ![...byPath.keys()].some((k) => k.startsWith('_internal/'))) {
+    return { ok: false, reason: `البيان ${rel(p)} لا يحوي yt-dlp.exe وملفات _internal/` };
+  }
+  return { ok: true, manifest: { archive_sha256: parsed.archive_sha256, files: byPath } };
+}
+
+function writeYtdlpManifest(stagingDir, archiveSha) {
+  const p = ytdlpManifestPath();
+  const files = [];
+  for (const item of walkDirFiles(stagingDir)) {
+    if (item.rel === '.source.sha256') continue;
+    files.push({ path: item.rel, size: item.size, sha256: null, _abs: item.abs });
+  }
+  return Promise.all(files.map(async (f) => ({
+    path: f.path,
+    size: f.size,
+    sha256: await sha256File(f._abs),
+  }))).then((resolved) => {
+    const data = {
+      archive: 'yt-dlp_win.zip',
+      archive_sha256: archiveSha,
+      files: resolved,
+    };
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    const tmp = `${p}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, p);
+    return data;
+  });
+}
+
+async function verifyYtdlpDir(installDir, archiveSha) {
+  const loaded = readYtdlpManifest(archiveSha);
+  if (!loaded.ok) return { ok: false, reason: loaded.reason };
+  const { files } = loaded.manifest;
+  const dirFiles = walkDirFiles(installDir);
+  const actualByRel = new Map(dirFiles.map((f) => [f.rel, f]));
+  const problems = [];
+  let totalBytes = 0;
+  for (const [relPath, expectSha] of files) {
+    const found = actualByRel.get(relPath);
+    if (!found) { problems.push(`مفقود: ${relPath}`); continue; }
+    const got = await sha256File(found.abs);
+    if (got !== expectSha) {
+      problems.push(`مخالف: ${relPath} (${got} ≠ ${expectSha})`);
+      continue;
+    }
+    totalBytes += found.size;
+  }
+  for (const f of dirFiles) {
+    if (f.rel === '.source.sha256') {
+      problems.push(`ملف طابع قديم يجب ألا يُشحَن: ${f.rel}`);
+    } else if (!files.has(f.rel)) {
+      problems.push(`ملف زائد غير مُدرَج في البيان: ${f.rel}`);
+    }
+  }
+  if (problems.length > 0) {
+    return { ok: false, reason: problems.slice(0, 4).join(' · ') + (problems.length > 4 ? ` (+${problems.length - 4})` : '') };
+  }
+  return { ok: true, totalBytes, fileCount: files.size, archiveSha };
+}
+
 async function handleComponent(c, opts, results) {
   const dest = targetPath(c.subdir, c.local);
   const relPath = rel(dest);
@@ -460,20 +564,17 @@ async function handleComponent(c, opts, results) {
         console.log(`  تم حذف الملف القديم الزائد ${rel(legacy)}`);
       }
       const installDir = path.dirname(dest);
-      const stampPath = path.join(installDir, '.source.sha256');
-      const actual = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, 'utf8').trim() : '(بلا .source.sha256)';
-      const hasInternal = fs.existsSync(path.join(installDir, '_internal'));
-      const size = fs.statSync(dest).size;
-      if (actual === c.sha256 && hasInternal) {
-        console.log(`✔ ${relPath} — موجود ومطابق للأرشيف · ${size} bytes · archive sha256 ${actual}`);
-        results.ok.push({ label: relPath, size, sha256: actual, action: 'موجود ومطابق' });
+      const check = await verifyYtdlpDir(installDir, c.sha256);
+      if (check.ok) {
+        console.log(`✔ ${relPath} — موجود ومطابق لبيان SHA-256 الفردي · ${check.fileCount} ملفاً · ${check.totalBytes} bytes`);
+        results.ok.push({ label: relPath, size: check.totalBytes, sha256: c.sha256, action: 'موجود ومطابق' });
         return;
       }
       results.bad.push(relPath);
       console.error(
-        `✖ ${relPath} — بصمة الأرشيف المثبَّتة لا تطابق (أو _internal مفقود)\n`
-        + `    المتوقَّع: ${c.sha256}\n`
-        + `    المقروء:  ${actual}\n`
+        `✖ ${relPath} — بصمة الملفات الفردية لا تطابق ${rel(ytdlpManifestPath())}\n`
+        + `    السبب: ${check.reason}\n`
+        + `    archive sha256: ${c.sha256}\n`
         + `    الملف الموجود لم يُلمس. للإصلاح: node scripts/fetch-resources.cjs --force --only=${c.key}`,
       );
       return;
@@ -510,7 +611,18 @@ async function handleComponent(c, opts, results) {
       const stagingDir = `${installDir}.staging-${process.pid}`;
       fs.rmSync(stagingDir, { recursive: true, force: true });
       extractZipSafely(zipDest, stagingDir);
-      fs.writeFileSync(path.join(stagingDir, '.source.sha256'), c.sha256);
+      fs.rmSync(path.join(stagingDir, '.source.sha256'), { force: true });
+      const existingManifest = readYtdlpManifest(c.sha256);
+      if (existingManifest.ok) {
+        const stagedCheck = await verifyYtdlpDir(stagingDir, c.sha256);
+        if (!stagedCheck.ok) {
+          fs.rmSync(stagingDir, { recursive: true, force: true });
+          fs.rmSync(zipDest, { force: true });
+          throw new Error(`الأرشيف المستخرج يخالف ${rel(ytdlpManifestPath())}: ${stagedCheck.reason}`);
+        }
+      } else {
+        await writeYtdlpManifest(stagingDir, c.sha256);
+      }
       fs.rmSync(installDir, { recursive: true, force: true });
       fs.renameSync(stagingDir, installDir);
       fs.unlinkSync(zipDest);
@@ -535,7 +647,7 @@ async function handleComponent(c, opts, results) {
 // ── Optional: CUDA runtime (16 DLLs, ~2.3GB) ────────────────────────────────
 async function fetchCudaManifest(pins) {
   const url = `${ASSET_BASE}/cuda-runtime-manifest.json`;
-  console.log(`↓ cuda-runtime-manifest.json (للأسماء والروابط فقط — البصمات من ${rel(CUDA_RS)})`);
+  console.log(`↓ cuda-runtime-manifest.json (للأسماء والروابط فقط — البصمات من ${rel(cudaRsPath())})`);
   let parsed;
   try {
     parsed = JSON.parse(await httpGetText(url));
@@ -549,7 +661,7 @@ async function fetchCudaManifest(pins) {
     const name = f?.name;
     if (typeof name !== 'string' || !SAFE_NAME_RE.test(name)) fail(`اسم غير آمن في منفست CUDA: ${JSON.stringify(name)}`);
     const pinned = pins.pins.get(name);
-    if (!pinned) fail(`منفست CUDA يذكر ${name} وهو ليس من الستة عشر المثبَّتة في ${rel(CUDA_RS)} — أُلغيت العملية`);
+    if (!pinned) fail(`منفست CUDA يذكر ${name} وهو ليس من الستة عشر المثبَّتة في ${rel(cudaRsPath())} — أُلغيت العملية`);
     if (String(f.sha256).toLowerCase() !== pinned) {
       fail(`منفست CUDA يخالف البصمة المثبَّتة في التنفيذي لـ${name}\n`
         + `    في الكود:    ${pinned}\n`
@@ -632,16 +744,19 @@ function selectCuda(names, only) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.help) { console.log(USAGE); return; }
+  ROOT = opts.root;
+  const repairRs = repairRsPath();
+  const cudaRs = cudaRsPath();
 
   // Source of truth must exist before we claim to verify anything.
-  for (const f of [REPAIR_RS, CUDA_RS]) {
+  for (const f of [repairRs, cudaRs]) {
     if (!fs.existsSync(f)) fail(`لم أجد ${f} — شغّل السكربت من داخل المستودع`);
   }
-  const components = readComponents();
-  const cuda = readCudaPins();
-  validatePins(components, cuda);
-  console.log(`ℹ البصمات: ${components.length} من ${rel(REPAIR_RS)} (COMPONENTS: key/asset/local/sha256/subdir)`
-    + ` · ${cuda.pins.size} من ${rel(CUDA_RS)} (CUDA_FILES + CUDA_FILE_SHA256)`);
+  const components = readComponents(repairRs);
+  const cuda = readCudaPins(cudaRs);
+  validatePins(components, cuda, repairRs, cudaRs);
+  console.log(`ℹ البصمات: ${components.length} من ${rel(repairRs)} (COMPONENTS: key/asset/local/sha256/subdir)`
+    + ` · ${cuda.pins.size} من ${rel(cudaRs)} (CUDA_FILES + CUDA_FILE_SHA256)`);
 
   const picked = selectComponents(components, opts.only);
   const cudaNames = opts.cuda ? selectCuda(cuda.names, opts.only) : [];

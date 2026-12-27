@@ -17,11 +17,21 @@
  */
 
 import { listen } from '@tauri-apps/api/event';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { invoke } from '@tauri-apps/api/core';
 import { currentLang, errText, t } from './i18n';
-import { pushSettings, setAutostartAsked, setBridgeAutoAsked, setTelegramApiHash, setTelegramManaged, setTelegramToken } from './settings';
-import { playDing, showToast, trapFocus } from './util';
+import {
+  hasStoredTelegramToken,
+  isTelegramApiHashDirty,
+  isTelegramTokenDirty,
+  pushSettings,
+  setAutostartAsked,
+  setBridgeAutoAsked,
+  setHasTelegramSecrets,
+  setTelegramApiHash,
+  setTelegramManaged,
+  setTelegramToken,
+} from './settings';
+import { parseProgressPayload, playDing, safeOpenExternalUrl, safePushLog, showToast, trapFocus } from './util';
 import * as session from './session';
 import {
   TELEGRAM_MAX_ROWS,
@@ -181,35 +191,39 @@ export function wireExtJobs(): void {
       pct: null,
     });
     renderExtJobs();
-  });
+  }).catch(() => {});
   void listen<{ name: string }>('bridge-done', () => {
     for (const key of [...extJobs.keys()]) {
       if (key.startsWith('bridge:')) extJobs.delete(key);
     }
     renderExtJobs();
-  });
+  }).catch(() => {});
   // Global progress bars also move during bridge jobs — mirror them unless a
   // GUI job owns the bar right now (avoids cross-talk on overlap).
-  void listen<number>('dl-progress', (ev) => {
-    if (session.getSingleRunning() || session.getBatchRunning()) return;
+  void listen<unknown>('dl-progress', (ev) => {
+    const p = parseProgressPayload(ev?.payload);
+    if (!p || p.pct === null) return;
+    if (!(p.source === 'bridge' || (p.source === null && !session.getSingleRunning() && !session.getBatchRunning()))) return;
     for (const job of extJobs.values()) {
-      if (job.kind === 'bridge' && job.pct === null) job.pct = ev.payload * 0.2;
+      if (job.kind === 'bridge' && (job.pct === null || job.pct <= 0.2)) job.pct = p.pct * 0.2;
     }
     renderExtJobs();
-  });
-  void listen<number>('sep-progress', (ev) => {
-    if (session.getSingleRunning() || session.getBatchRunning()) return;
+  }).catch(() => {});
+  void listen<unknown>('sep-progress', (ev) => {
+    const p = parseProgressPayload(ev?.payload);
+    if (!p || p.pct === null) return;
+    if (!(p.source === 'bridge' || (p.source === null && !session.getSingleRunning() && !session.getBatchRunning()))) return;
     for (const job of extJobs.values()) {
-      if (job.kind === 'bridge') job.pct = 0.2 + ev.payload * 0.8;
+      if (job.kind === 'bridge') job.pct = 0.2 + p.pct * 0.8;
     }
     renderExtJobs();
-  });
+  }).catch(() => {});
   void listen<{ path: string }>('watch-start', (ev) => {
     extJobs.set(`watch:${ev.payload.path}`, {
       kind: 'watch', name: ev.payload.path, detail: t('ext_watch_detail'), pct: 0,
     });
     renderExtJobs();
-  });
+  }).catch(() => {});
   void listen<{ path: string; pct: number }>('watch-progress', (ev) => {
     const job = extJobs.get(`watch:${ev.payload.path}`);
     if (job) {
@@ -217,11 +231,11 @@ export function wireExtJobs(): void {
       job.detail = t('ext_watch_detail');
       renderExtJobs();
     }
-  });
+  }).catch(() => {});
   void listen<{ path: string }>('watch-done', (ev) => {
     extJobs.delete(`watch:${ev.payload.path}`);
     renderExtJobs();
-  });
+  }).catch(() => {});
   // م٣: مهامّ بوت تلغرام — لقطة كاملة عند كل تغيّر حالة (`TelegramJob[]`).
   // ولا يُشترط نجاح التسجيل لعرض ما سبق: فشل `listen` (بناء محمول بلا IPC)
   // يُسجَّل ولا يُسقط شيئاً، والقسم يبقى كما هو بلا ادّعاء «لا مهامّ».
@@ -321,16 +335,41 @@ export function identityVerdict(id: TgIdentity | null | undefined): IdentityVerd
   return { state: id.applied ? 'on' : 'off', live, target, known: true };
 }
 
-/** حجم مقروء — بالوحدات العربية كما في `tg_stats::human_size` بالخلف.
- *  ويُحسب في الواجهة من `bytes` كي يُترجم النصّ، والنصّ الجاهز من الخلف يبقى
- *  متاحاً في `stats.text` لمن يريد رسالة تلغرام نفسها. */
+/** حجم مقروء — بالوحدات المُعرَّبة ومُترجَمة للقارئ الإنجليزي (`F-P2-29`/`F-P3-03`). */
 function humanSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 بايت';
-  const units = ['بايت', 'ك.ب', 'م.ب', 'ج.ب', 'ت.ب'];
+  const units = [t('size_b'), t('size_kb'), t('size_mb'), t('size_gb'), t('size_tb')];
+  if (!Number.isFinite(bytes) || bytes <= 0) return `0 ${units[0]}`;
   let v = bytes;
   let i = 0;
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
   return i === 0 ? `${Math.round(v)} ${units[i]}` : `${v.toFixed(1)} ${units[i]}`;
+}
+
+/** `F-P2-02`: يطبّق حالة السرّ المخزَّن في الخلف دون دسّ نصّ التوكن الخام في DOM. */
+function applyRedactedTelegramSecrets(s: RustSettings): void {
+  const token = document.getElementById('tg-token') as HTMLInputElement | null;
+  const apiHash = document.getElementById('tg-api-hash') as HTMLInputElement | null;
+  const hasTok = typeof s.has_telegram_token === 'boolean'
+    ? s.has_telegram_token
+    : Boolean(s.telegram_token);
+  const hasHash = typeof s.has_telegram_api_hash === 'boolean'
+    ? s.has_telegram_api_hash
+    : Boolean(s.telegram_api_hash);
+  setHasTelegramSecrets(hasTok, hasHash);
+  if (!isTelegramTokenDirty()) {
+    if (token) {
+      token.value = '';
+      token.placeholder = hasTok ? t('tg_secret_saved_placeholder') : '123456:ABC-DEF…';
+    }
+    setTelegramToken(null, false);
+  }
+  if (!isTelegramApiHashDirty()) {
+    if (apiHash) {
+      apiHash.value = '';
+      apiHash.placeholder = hasHash ? t('tg_secret_saved_placeholder') : 'api_hash';
+    }
+    setTelegramApiHash(null, false);
+  }
 }
 
 export function wireTelegram(): void {
@@ -346,6 +385,7 @@ export function wireTelegram(): void {
   const owner = document.getElementById('tg-owner') as HTMLInputElement | null;
   const audioOnly = document.getElementById('tg-audio-only') as HTMLInputElement | null;
   const localUrl = document.getElementById('tg-local-url') as HTMLInputElement | null;
+  const localUrlSave = document.getElementById('tg-local-save') as HTMLButtonElement | null;
   const apiId = document.getElementById('tg-api-id') as HTMLInputElement | null;
   const apiHash = document.getElementById('tg-api-hash') as HTMLInputElement | null;
   const codeEl = document.getElementById('tg-pair-code');
@@ -377,14 +417,7 @@ export function wireTelegram(): void {
   void (async () => {
     try {
       const s = await invoke<RustSettings>('get_settings');
-      if (typeof s.telegram_token === 'string' && token && !token.value) {
-        token.value = s.telegram_token;
-        setTelegramToken(s.telegram_token, false);
-      }
-      if (typeof s.telegram_api_hash === 'string' && apiHash && !apiHash.value) {
-        apiHash.value = s.telegram_api_hash;
-        setTelegramApiHash(s.telegram_api_hash, false);
-      }
+      applyRedactedTelegramSecrets(s);
       const isManaged = Boolean(s.telegram_managed);
       const botId = typeof s.telegram_managed_bot_id === 'string' ? s.telegram_managed_bot_id : '';
       setTelegramManaged(isManaged, botId);
@@ -410,7 +443,14 @@ export function wireTelegram(): void {
     pushSettings();
   });
   bindText('hl.tg_owner', owner);
-  bindText('hl.tg_local', localUrl);
+  // F-P2-27: الحفظ عند change (بعد إكمال العنوان) أو زر الحفظ لا مع كل حرف (input).
+  const saveLocalUrl = (): void => {
+    if (!localUrl) return;
+    localStorage.setItem('hl.tg_local', localUrl.value.trim());
+    pushSettings();
+  };
+  localUrl?.addEventListener('change', saveLocalUrl);
+  localUrlSave?.addEventListener('click', saveLocalUrl);
   bindText('hl.tg_api_id', apiId);
   // ج2: بعد رفض حوار تأكيد العنوان الخارجي يعيد settings.ts التخزين إلى آخر
   // قيمة مؤكَّدة (قد تكون فارغة) — والحقل هنا يعكس المحفوظ فعلاً فلا يعرض
@@ -445,7 +485,7 @@ export function wireTelegram(): void {
 
     let botLinked = false;
     const isBotLinked = (st: TgStatus): boolean =>
-      Boolean(st.running || st.paired_id || token?.value.trim());
+      Boolean(st.running || st.paired_id || token?.value.trim() || hasStoredTelegramToken());
 
     const setNote = (text: string, isError = false): void => {
       if (!note) return;
@@ -511,7 +551,7 @@ export function wireTelegram(): void {
     box.addEventListener('change', () => {
       const want = box.checked; // ما أراده المستخدم الآن
       const before = !want;     // ما كان عليه قبل الضغطة (للعودة عند الفشل)
-      const linkedNow = botLinked || Boolean(token?.value.trim());
+      const linkedNow = botLinked || Boolean(token?.value.trim() || hasStoredTelegramToken());
       if (!linkedNow) {
         localStorage.setItem('hl.tg_identity', want ? '1' : '0');
         pushSettings();
@@ -626,7 +666,7 @@ export function wireTelegram(): void {
   // (the old inline layout hid the field behind the very switch it gated).
   enable?.addEventListener('change', () => {
     localStorage.setItem('hl.tg', enable.checked ? '1' : '0');
-    if (enable.checked && !(token?.value || '').trim()) {
+    if (enable.checked && !(token?.value || '').trim() && !hasStoredTelegramToken()) {
       if (statusEl) {
         statusEl.textContent = `⚠ ${t('tg_need_token')}`;
         statusEl.className = 'font-label-sm text-label-sm text-tertiary leading-relaxed';
@@ -705,7 +745,7 @@ export function wireTelegram(): void {
 
   qrOpen?.addEventListener('click', () => {
     if (activeQrUrl) {
-      void openUrl(activeQrUrl).catch((err) => console.error('openUrl failed', err));
+      void safeOpenExternalUrl(activeQrUrl, ['https://t.me/', 'https://telegram.me/']);
     }
   });
   qrCancel?.addEventListener('click', () => stopManagedPairing(true, true));
@@ -750,14 +790,16 @@ export function wireTelegram(): void {
         const deadlineMs = Date.now() + (Math.max(30, Number(started.expires_in) || 300) + 15) * 1000;
         let consecutiveErrors = 0;
         let pollState: 'awaiting_start' | 'pending' = 'awaiting_start';
-        const schedulePoll = (): void => {
+        const schedulePoll = (overrideDelayMs?: number): void => {
           if (myRun !== pairRunToken) return;
           if (Date.now() > deadlineMs) {
             if (qrStatus) qrStatus.textContent = t('tg_managed_expired');
             stopManagedPairing(false, true);
             return;
           }
-          const delayMs = pollState === 'pending' ? 1500 : 2000;
+          const delayMs = typeof overrideDelayMs === 'number' && Number.isFinite(overrideDelayMs)
+            ? overrideDelayMs
+            : (pollState === 'pending' ? 1500 : 2000);
           pairTimer = window.setTimeout(() => {
             void (async () => {
               if (myRun !== pairRunToken) return;
@@ -771,9 +813,15 @@ export function wireTelegram(): void {
                   status: string;
                   bot_user_id?: number;
                   owner_user_id?: number;
+                  retry_after?: number;
                 }>('telegram_managed_pair_poll');
                 if (myRun !== pairRunToken) return;
                 consecutiveErrors = 0;
+                if (res.status === 'retry_later') {
+                  const secs = Number(res.retry_after || 5);
+                  schedulePoll(Math.max(2000, Math.min(30000, (Number.isFinite(secs) ? secs : 5) * 1000)));
+                  return;
+                }
                 if (res.status === 'pending') {
                   pollState = 'pending';
                   if (qrStatus) {
@@ -794,10 +842,7 @@ export function wireTelegram(): void {
                 }
                 if (res.status === 'delivered') {
                   const s = await invoke<RustSettings>('get_settings');
-                  if (typeof s.telegram_token === 'string') {
-                    if (token) token.value = s.telegram_token;
-                    setTelegramToken(s.telegram_token, false);
-                  }
+                  applyRedactedTelegramSecrets(s);
                   const ownerId = typeof s.telegram_user_id === 'string'
                     ? s.telegram_user_id
                     : String(res.owner_user_id ?? '');
@@ -846,10 +891,7 @@ export function wireTelegram(): void {
       try {
         await invoke('telegram_managed_rotate');
         const s = await invoke<RustSettings>('get_settings');
-        if (typeof s.telegram_token === 'string') {
-          if (token) token.value = s.telegram_token;
-          setTelegramToken(s.telegram_token, false);
-        }
+        applyRedactedTelegramSecrets(s);
         showToast(t('tg_managed_rotated'));
         void refresh(true);
       } catch (e) {
@@ -863,7 +905,7 @@ export function wireTelegram(): void {
   // The worker emits on exit/restart; the poll is the safety net for a pairing
   // completed in Telegram (Rust writes settings.json behind our back). It only
   // runs while the panel is actually open.
-  void listen('telegram-status', () => { void refresh(true); });
+  void listen('telegram-status', () => { void refresh(true); }).catch(() => {});
   window.setInterval(() => {
     if (document.hidden || !isOpen()) return;
     void refresh(true);
@@ -883,11 +925,11 @@ export function wireBridge(): void {
         const r1 = await invoke<string>('register_native_host', { browser: 'chrome' });
         const r2 = await invoke<string>('register_native_host', { browser: 'firefox' });
         showToast(`${r1}\n${r2}`);
-        invoke('push_log', { level: 'info', message: `${r1} / ${r2}` });
+        safePushLog('info', `${r1} / ${r2}`);
       } else {
         const r = await invoke<string>('unregister_native_host');
         showToast(r);
-        invoke('push_log', { level: 'info', message: r });
+        safePushLog('info', r);
       }
       localStorage.setItem('hl.bridge', on ? '1' : '0');
       setBridgeAutoAsked(true);
@@ -903,7 +945,7 @@ export function wireBridge(): void {
         if (cb) cb.checked = st.enabled;
       } catch { /* dev builds — leave as-is */ }
       showToast(`✗ ${errText(e).slice(0, 120)}`);
-      invoke('push_log', { level: 'error', message: `bridge toggle failed: ${e}` });
+      safePushLog('error', `bridge toggle failed: ${e}`);
       // حتى عند الفشل: اعرض الحالة الحقيقية بعد محاولة التراجع.
       await refreshBridgeExt();
     }
@@ -921,11 +963,11 @@ export function wireBridge(): void {
     ?.addEventListener('click', (e) => {
       const el = (e.target as HTMLElement).closest?.('[data-open-url]') as HTMLElement | null;
       const url = el?.getAttribute('data-open-url');
-      if (url) void openUrl(url).catch((err) => console.error('openUrl failed', err));
+      if (url) void safeOpenExternalUrl(url, ['https://haramlite.com/']);
     });
 
   document.getElementById('btn-bridge-banner-install')?.addEventListener('click', () => {
-    void openUrl('https://haramlite.com/bridge.html').catch((err) => console.error('openUrl failed', err));
+    void safeOpenExternalUrl('https://haramlite.com/bridge.html', ['https://haramlite.com/']);
   });
   document.getElementById('btn-bridge-banner-dismiss')?.addEventListener('click', () => {
     localStorage.setItem('hl.bridge_hint_dismissed', '1');
@@ -942,7 +984,7 @@ export function wireBridge(): void {
       if ((localStorage.getItem('hl.bridge') !== '0') !== st.enabled) {
         localStorage.setItem('hl.bridge', st.enabled ? '1' : '0');
         pushSettings();
-        invoke('push_log', { level: 'info', message: `bridge checkbox reconciled to ${st.enabled}` });
+        safePushLog('info', `bridge checkbox reconciled to ${st.enabled}`);
       }
     } catch { /* dev/portable builds — leave unchecked */ }
   })();
@@ -967,8 +1009,8 @@ export function wireBridge(): void {
         ? `${p.name} — ${t('bridge_done_in', { secs: p.seconds?.toFixed(1) ?? '0' })}`
         : `${p.name} — ${errText(p).slice(0, 120)}`;
       cardText.className = p.ok
-        ? 'font-body-sm text-sm text-cream-text'
-        : 'font-body-sm text-sm text-error';
+        ? 'text-sm text-cream-text'
+        : 'text-sm text-error';
       const openBtn = document.getElementById('bridge-card-open');
       if (openBtn) openBtn.style.display = p.ok ? '' : 'none';
       card.classList.remove('hidden');
@@ -977,7 +1019,7 @@ export function wireBridge(): void {
       if (bridgeCardTimer) window.clearTimeout(bridgeCardTimer);
       bridgeCardTimer = window.setTimeout(() => card.classList.add('hidden'), 8000);
     }
-  });
+  }).catch(() => {});
   const bridgeCard = document.getElementById('bridge-card');
   document.getElementById('bridge-card-close')?.addEventListener('click', () => bridgeCard?.classList.add('hidden'));
   document.getElementById('bridge-card-open')?.addEventListener('click', () => {
@@ -1105,12 +1147,6 @@ async function applyAutostart(on: boolean): Promise<void> {
 /** نقية (مُختبرة): هل يلزم التفعيل الصامت؟ لم يُسأل صاحبُه والخيار مطفأ. */
 export function autostartEnableNeeded(asked: boolean, alreadyOn: boolean): boolean {
   return !asked && !alreadyOn;
-}
-
-/** التفعيل الصامت مرة واحدة (بدل نافذة السؤال المحذوفة). */
-export function enableAutostartOnce(asked: boolean, alreadyOn: boolean): void {
-  if (!autostartEnableNeeded(asked, alreadyOn)) return;
-  void applyAutostart(true);
 }
 
 export function wireAutostart(): void {

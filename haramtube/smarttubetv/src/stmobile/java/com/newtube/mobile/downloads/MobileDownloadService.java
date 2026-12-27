@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 
 import com.liskovsoft.smartyoutubetv2.tv.R;
+import com.newtube.audioengine.MssAudioPreferences;
 import com.newtube.mobile.ui.browse.MobileBrowseActivity;
 
 import java.util.concurrent.ExecutorService;
@@ -57,6 +58,7 @@ public final class MobileDownloadService extends Service {
 
     /** Re-runs a failed item (part files, if any, resume where they stopped). */
     public static void retry(Context context, DownloadItem item) {
+        item.removeMusic = MssAudioPreferences.isRemoveMusicFromDownloadsEnabled(context);
         item.state = DownloadItem.STATE_QUEUED;
         item.processingPercent = -1;
         item.error = null;
@@ -148,6 +150,8 @@ public final class MobileDownloadService extends Service {
                 new DownloadJob(this, running, mRegistry, this::updateProgressNotification).run();
                 if (running.isDone()) {
                     postDoneNotification(running);
+                } else if (running.isFailed()) {
+                    postFailedNotification(running);
                 }
             }
         } finally {
@@ -243,6 +247,21 @@ public final class MobileDownloadService extends Service {
                 .setContentIntent(openDownloadsIntent())
                 .setAutoCancel(true)
                 .setSilent(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .build();
+        mNotifications.notify(DONE_NOTIFICATION_BASE + (item.id.hashCode() & 0xFF), notification);
+    }
+
+    private void postFailedNotification(DownloadItem item) {
+        String detail = item.error != null && !item.error.isEmpty()
+                ? item.error : getString(R.string.mobile_download_error_generic);
+        Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setContentTitle(getString(R.string.mobile_download_failed_title))
+                .setContentText(detail)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(item.title + "\n" + detail))
+                .setContentIntent(openDownloadsIntent())
+                .setAutoCancel(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .build();
         mNotifications.notify(DONE_NOTIFICATION_BASE + (item.id.hashCode() & 0xFF), notification);

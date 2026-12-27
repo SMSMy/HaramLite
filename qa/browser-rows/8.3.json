@@ -3,7 +3,7 @@
   "id": "browser.song-clip",
   "title": "فرق song/clip (عقد الجسر + عقد الإضافة)",
   "evaluator": "scripts/check-browser-rows.mjs",
-  "evaluator_sha256": "d026d20023aab95278a5a93c338b6a00f10a05a26ccae3dd32d08de6ecc83ea8",
+  "evaluator_sha256": "305288115c0d20023023ece32329f9482d9f3789d7dd04baaf3fe88ad3c212d5",
   "engine": "rust-test + jsdom + مسح المصدر",
   "measured": true,
   "verdict": "pass",
@@ -89,35 +89,35 @@
   "surface": [
     {
       "path": "browser-extension/background.js",
-      "sha256": "dd025b3628224007ce69cd3ce89d15438d0c4eac6fb166f1e312ca1e285c5339"
+      "sha256": "a015cea020a167704ac70d482e5ffed60472f516233eee948f5a944ad1ac5c0a"
     },
     {
       "path": "browser-extension/content.js",
-      "sha256": "80d419d827ec19443f9b330fb6e7c4892f56753d88e6384ceae9bd39f3a9dc68"
+      "sha256": "f5c5e877265fa0f29284f6af67de0525b123eee18d3db28dc7b3207286d7bbf3"
     },
     {
       "path": "browser-extension/popup.js",
-      "sha256": "ff5dff8d9e0476634f58a027c7e69fb213882a560afdf48fd23c16f981a91d5b"
+      "sha256": "c9164bf57bc89e53a04a7b87e2596769b03998925d3cdad5f85b4f6225c74ba5"
     },
     {
       "path": "browser-extension/popup.html",
-      "sha256": "f92befeb170f075c7a05b1bba75e6f19108acd28d7204124160ce1f9fe032983"
+      "sha256": "51d57bcd314325ffc6eaac7e953d852b1ce1f8e9f799f536af0e088e61769146"
     },
     {
       "path": "scripts/check-browser-rows.mjs",
-      "sha256": "d026d20023aab95278a5a93c338b6a00f10a05a26ccae3dd32d08de6ecc83ea8"
+      "sha256": "305288115c0d20023023ece32329f9482d9f3789d7dd04baaf3fe88ad3c212d5"
     },
     {
       "path": "src-tauri/src/bridge.rs",
-      "sha256": "d995627d7d3f6d58dc1b9d2f2ac8b808b7eb76c05da48edba931dcd909eb9185"
+      "sha256": "c5d6450cbd248b9989a2515766f97547d0c146c2c31e043a936ffe72a386772d"
     },
     {
       "path": "src-tauri/src/pipeline.rs",
-      "sha256": "5e371b93e45bb9726dfcf099290b04368494a13916ae91a3d4d51b3a36089f46"
+      "sha256": "749650fbecf0c12a150e3d162144918de2543ec24d8d7c4c129d4b579507333d"
     },
     {
       "path": "src-tauri/src/m6b_clip_guard.rs",
-      "sha256": "31825e86d26f62a5cd159648c1d06787244021505d0dedb8f05acdd9f99b230d"
+      "sha256": "43cc781060a382d69c953a64b9b849a1db6d0b5adb36396df5ec45c2d89df061"
     }
   ]
 }

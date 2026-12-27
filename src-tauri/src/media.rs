@@ -301,10 +301,23 @@ fn parse_ffprobe_json(json: &str) -> Result<(String, f64, Vec<StreamLite>), Medi
     Ok((format_name, duration_secs, streams))
 }
 
+/// Rejects non-local inputs (URLs, pipes, missing paths, directories) before
+/// handing a path to ffmpeg/ffprobe (`F-P1-06`).
+fn ensure_local_file(path: &Path) -> Result<(), MediaError> {
+    if !path.is_file() {
+        return Err(MediaError::InvalidOutput(format!(
+            "الملف غير موجود أو ليس ملفاً محلياً: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Probe + classify any input, including the "weird file" verdicts:
 /// - audio inside a video container (`audio_disguised_as_video`)
 /// - video stream that is merely cover art (`video_is_cover_art`)
 pub fn probe(input: &Path) -> Result<MediaInfo, MediaError> {
+    ensure_local_file(input)?;
     let ffprobe = resolve_tool("ffprobe")?;
     let input_str = input.to_string_lossy().into_owned();
     let json = run_tool(
@@ -312,10 +325,13 @@ pub fn probe(input: &Path) -> Result<MediaInfo, MediaError> {
         &[
             "-v",
             "error",
+            "-protocol_whitelist",
+            "file",
             "-print_format",
             "json",
             "-show_format",
             "-show_streams",
+            "-i",
             &input_str,
         ],
     )?;
@@ -385,6 +401,7 @@ fn ext_lower(path: &Path) -> String {
 /// مسار ميت، فحُذف ووُحِّدت الدالتان في واحدة (كانت `normalize_for_engine`
 /// غلافاً لـ`_limited` بالمعامل `None`، وهي مقيدة بـ`cfg(test)`).
 pub fn normalize_for_engine(input: &Path, work_dir: &Path) -> Result<PathBuf, MediaError> {
+    ensure_local_file(input)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     std::fs::create_dir_all(work_dir).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
     let stem = input
@@ -402,6 +419,8 @@ pub fn normalize_for_engine(input: &Path, work_dir: &Path) -> Result<PathBuf, Me
         "-y",
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-i",
         &input_str,
         "-vn",
@@ -442,6 +461,7 @@ pub fn extract_audio(input: &Path, format: &str, out_dir: &Path) -> Result<PathB
             )))
         }
     }
+    ensure_local_file(input)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     std::fs::create_dir_all(out_dir).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
     let stem = input
@@ -458,7 +478,16 @@ pub fn extract_audio(input: &Path, format: &str, out_dir: &Path) -> Result<PathB
 
     let input_str = input.to_string_lossy().into_owned();
     let out_str = out.to_string_lossy().into_owned();
-    let mut args: Vec<&str> = vec!["-y", "-v", "error", "-i", &input_str, "-vn"];
+    let mut args: Vec<&str> = vec![
+        "-y",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        &input_str,
+        "-vn",
+    ];
     args.extend_from_slice(codec_args);
     args.push(&out_str);
 
@@ -478,6 +507,8 @@ pub fn remux_video_with_audio(
     audio_wav: &Path,
     out_path: &Path,
 ) -> Result<PathBuf, MediaError> {
+    ensure_local_file(input)?;
+    ensure_local_file(audio_wav)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
@@ -488,8 +519,12 @@ pub fn remux_video_with_audio(
             "-y",
             "-v",
             "error",
+            "-protocol_whitelist",
+            "file",
             "-i",
             &input.to_string_lossy(),
+            "-protocol_whitelist",
+            "file",
             "-i",
             &audio_wav.to_string_lossy(),
             "-map",
@@ -540,6 +575,9 @@ pub fn concat_audio_files(
             "قائمة المقاطع للدمج فارغة".into(),
         ));
     }
+    for part in parts {
+        ensure_local_file(part)?;
+    }
     let ffmpeg = resolve_tool("ffmpeg")?;
     std::fs::create_dir_all(work_dir).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
     if let Some(parent) = out_path.parent() {
@@ -550,6 +588,7 @@ pub fn concat_audio_files(
         .unwrap_or_default()
         .as_nanos();
     let list_path = work_dir.join(format!("concat_{}_{nanos:x}.txt", std::process::id()));
+    let _list_guard = crate::scratch::ScratchGuard::new(&list_path);
     std::fs::write(&list_path, format_concat_list(parts))
         .map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
     let list_str = list_path.to_string_lossy().into_owned();
@@ -557,7 +596,19 @@ pub fn concat_audio_files(
     let res = run_ffmpeg(
         &ffmpeg,
         &[
-            "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", &list_str, "-c", "copy",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+            &list_str,
+            "-c",
+            "copy",
             &out_str,
         ],
     );
@@ -1138,48 +1189,48 @@ pub fn choose_video_encoder(nvenc_available: bool) -> VideoEncoder {
     }
 }
 
-/// Probe the bundled ffmpeg for h264_nvenc (cached — one subprocess ever).
+/// Probe the bundled ffmpeg for `encoder_name`, caching ONLY confirmed
+/// successful probe responses (`cancel = None` so a cancelled job cannot poison
+/// the process-wide capability cache — `F-P1-28`).
+fn probe_encoder_cached(cache: &std::sync::Mutex<Option<bool>>, encoder_name: &str) -> bool {
+    if let Ok(guard) = cache.lock() {
+        if let Some(v) = *guard {
+            return v;
+        }
+    }
+    let Ok(ffmpeg) = resolve_tool("ffmpeg") else {
+        return false;
+    };
+    let out = proc::run_cancellable(&ffmpeg, &["-hide_banner", "-encoders"], None);
+    match out {
+        Ok(o) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let found = text.lines().any(|l| l.contains(encoder_name));
+            if let Ok(mut guard) = cache.lock() {
+                *guard = Some(found);
+            }
+            found
+        }
+        _ => false,
+    }
+}
+
+/// Probe the bundled ffmpeg for h264_nvenc (cached once confirmed).
 /// False on missing ffmpeg, on CPU-only machines, and in containers without
 /// a GPU: every caller must treat Nvenc as an optimization, never a need.
 pub fn has_nvenc() -> bool {
-    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let Ok(ffmpeg) = resolve_tool("ffmpeg") else {
-            return false;
-        };
-        // م٢: كان `.output()` بلا مقبض — صار قابلاً للقتل مثل كل نداء أداة.
-        let out = run_tool_cancellable(&ffmpeg, &["-hide_banner", "-encoders"], false);
-        match out {
-            Ok(o) => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                text.lines().any(|l| l.contains("h264_nvenc"))
-            }
-            Err(_) => false,
-        }
-    })
+    static CACHED: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+    probe_encoder_cached(&CACHED, "h264_nvenc")
 }
 
 /// Probe the bundled ffmpeg for `h264_mf`, the software H.264 encoder of the
-/// LGPL build (cached — one subprocess ever). False on missing ffmpeg and on
+/// LGPL build (cached once confirmed). False on missing ffmpeg and on
 /// Windows **N/KN** editions, where Media Foundation ships without its media
 /// features: every caller must treat it exactly like `has_nvenc` — a fact to
 /// check, never an assumption.
 pub fn has_h264_mf() -> bool {
-    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CACHED.get_or_init(|| {
-        let Ok(ffmpeg) = resolve_tool("ffmpeg") else {
-            return false;
-        };
-        // م٢: كان `.output()` بلا مقبض — صار قابلاً للقتل مثل كل نداء أداة.
-        let out = run_tool_cancellable(&ffmpeg, &["-hide_banner", "-encoders"], false);
-        match out {
-            Ok(o) => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                text.lines().any(|l| l.contains("h264_mf"))
-            }
-            Err(_) => false,
-        }
-    })
+    static CACHED: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+    probe_encoder_cached(&CACHED, "h264_mf")
 }
 
 /// Refuse aloud when the bundled build can encode H.264 neither in hardware
@@ -1201,15 +1252,21 @@ fn ensure_h264_encoder_available() -> Result<(), MediaError> {
 /// `None` when ffprobe is missing, fails, or the file has no video — the
 /// caller is a best-effort diagnostic and must degrade, never fail, on it.
 fn ffprobe_video_encoder_info(path: &Path) -> Option<StreamLite> {
+    if !path.is_file() {
+        return None;
+    }
     let ffprobe = resolve_tool("ffprobe").ok()?;
     let json = run_tool(
         &ffprobe,
         &[
             "-v",
             "error",
+            "-protocol_whitelist",
+            "file",
             "-print_format",
             "json",
             "-show_streams",
+            "-i",
             &path.to_string_lossy(),
         ],
     )
@@ -1309,6 +1366,46 @@ fn video_encoder_args(enc: VideoEncoder, threads: &str) -> Vec<String> {
     }
 }
 
+/// Threshold above which `filter_complex` is written to a temporary file and
+/// passed via `-filter_complex_script` to stay well below Windows' 32,767-char
+/// CreateProcess command-line limit (`F-P1-06`).
+const FILTER_COMPLEX_INLINE_LIMIT: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FilterGraphArg {
+    Inline(String),
+    Script(PathBuf),
+}
+
+fn build_cut_filtergraph(kept_ranges_secs: &[(f64, f64)], max_height: Option<u32>) -> String {
+    let expr_parts: Vec<String> = kept_ranges_secs
+        .iter()
+        .map(|(a, b)| format!("between(t,{:.3},{:.3})", a, b))
+        .collect();
+    let mut chain = format!("select='{}',setpts=N/FRAME_RATE/TB", expr_parts.join("+"));
+    if let Some(h) = max_height {
+        // Never upscale inputs shorter than `h` (`F-P1-06`).
+        chain.push_str(&format!(",scale=-2:'min(ih,{h})':flags=lanczos"));
+    }
+    format!("[0:v]{chain}[v]")
+}
+
+fn prepare_filter_arg(
+    fc: &str,
+    script_dir: &Path,
+) -> Result<(FilterGraphArg, Option<crate::scratch::ScratchGuard>), MediaError> {
+    if fc.len() <= FILTER_COMPLEX_INLINE_LIMIT {
+        return Ok((FilterGraphArg::Inline(fc.to_string()), None));
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::fs::create_dir_all(script_dir).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let script_path = script_dir.join(format!("_haramlite_fc_{}_{seq}.txt", std::process::id()));
+    let guard = crate::scratch::ScratchGuard::new(&script_path);
+    std::fs::write(&script_path, fc).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
+    Ok((FilterGraphArg::Script(script_path), Some(guard)))
+}
+
 /// Shared front half of an H.264 encode: everything up to (not including) the
 /// video-encoder flags. Kept separate so both production paths build it once.
 ///
@@ -1318,18 +1415,36 @@ fn video_encoder_args(enc: VideoEncoder, threads: &str) -> Vec<String> {
 /// inputs/outputs`) — and were it tolerated, the cut and the downscale would
 /// silently vanish from every export. The byte-budget path uses `-vf`, which
 /// transforms the video stream in place, so there `0:v:0` is the correct input.
-fn input_args(video: &str, audio: &str, filter: Option<&str>, video_map: &str) -> Vec<String> {
+fn input_args_with_filter(
+    video: &str,
+    audio: &str,
+    filter: Option<&FilterGraphArg>,
+    video_map: &str,
+) -> Vec<String> {
     let mut args = vec![
         "-y".into(),
         "-v".into(),
         "error".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         video.to_string(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         audio.to_string(),
     ];
-    if let Some(f) = filter {
-        args.extend(["-filter_complex".to_string(), f.to_string()]);
+    match filter {
+        Some(FilterGraphArg::Inline(f)) => {
+            args.extend(["-filter_complex".to_string(), f.clone()]);
+        }
+        Some(FilterGraphArg::Script(p)) => {
+            args.extend([
+                "-filter_complex_script".to_string(),
+                p.to_string_lossy().into_owned(),
+            ]);
+        }
+        None => {}
     }
     args.extend([
         "-map".to_string(),
@@ -1340,18 +1455,15 @@ fn input_args(video: &str, audio: &str, filter: Option<&str>, video_map: &str) -
     args
 }
 
-/// Full ffmpeg argument list for the **normal export** path (fixed quality).
-/// Pure, so the flag guard test can assert on it without spawning ffmpeg:
-/// adding or dropping a quality flag must fail a test, not a user's export.
-fn export_args(
+fn export_args_with_filter(
     enc: VideoEncoder,
     video: &str,
     audio: &str,
-    filter: &str,
+    filter: &FilterGraphArg,
     out: &str,
     threads: &str,
 ) -> Vec<String> {
-    let mut args = input_args(video, audio, Some(filter), "[v]");
+    let mut args = input_args_with_filter(video, audio, Some(filter), "[v]");
     args.extend(video_encoder_args(enc, threads));
     // `+faststart` moves `moov` ahead of `mdat`: without it a player that
     // fetches the file progressively (Telegram, a browser) cannot start until
@@ -1367,6 +1479,28 @@ fn export_args(
         out.to_string(),
     ]);
     args
+}
+
+/// Full ffmpeg argument list for the **normal export** path (fixed quality).
+/// Pure, so the flag guard test can assert on it without spawning ffmpeg:
+/// adding or dropping a quality flag must fail a test, not a user's export.
+#[cfg(test)]
+fn export_args(
+    enc: VideoEncoder,
+    video: &str,
+    audio: &str,
+    filter: &str,
+    out: &str,
+    threads: &str,
+) -> Vec<String> {
+    export_args_with_filter(
+        enc,
+        video,
+        audio,
+        &FilterGraphArg::Inline(filter.to_string()),
+        out,
+        threads,
+    )
 }
 
 /// Rebuild a video keeping ONLY the given time ranges (seconds) of the video
@@ -1385,6 +1519,8 @@ pub fn export_video_with_cuts(
         return remux_video_with_audio(video, audio, out_path);
     }
 
+    ensure_local_file(video)?;
+    ensure_local_file(audio)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     // Refuse before writing anything when the build can encode neither way.
     ensure_h264_encoder_available()?;
@@ -1392,20 +1528,15 @@ pub fn export_video_with_cuts(
         std::fs::create_dir_all(parent).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
     }
 
-    // build select expression: between(t,a,b)+between(t,c,d)+...
-    let expr_parts: Vec<String> = kept_ranges_secs
-        .iter()
-        .map(|(a, b)| format!("between(t,{:.3},{:.3})", a, b))
-        .collect();
-    let mut chain = format!("select='{}',setpts=N/FRAME_RATE/TB", expr_parts.join("+"));
-    if let Some(h) = max_height {
-        chain.push_str(&format!(",scale=-2:{h}:flags=lanczos"));
-    }
-
     let video_str = video.to_string_lossy().into_owned();
     let audio_str = audio.to_string_lossy().into_owned();
     let out_str = out_path.to_string_lossy().into_owned();
-    let fc = format!("[0:v]{chain}[v]");
+    let fc = build_cut_filtergraph(kept_ranges_secs, max_height);
+    let script_dir = out_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let (filter_arg, _fc_guard) = prepare_filter_arg(&fc, &script_dir)?;
     // Same breathing room as ORT inference: an uncapped software encoder
     // starved the window compositor into blackouts during long exports.
     let enc_threads_str = encoder_threads_str();
@@ -1419,11 +1550,11 @@ pub fn export_video_with_cuts(
     };
     let mut last_err = String::new();
     for enc in encoders {
-        let args = export_args(
+        let args = export_args_with_filter(
             *enc,
             &video_str,
             &audio_str,
-            &fc,
+            &filter_arg,
             &out_str,
             &enc_threads_str,
         );
@@ -1515,7 +1646,7 @@ pub const MIN_WATCHABLE_VIDEO_KBPS: u32 = 300;
 /// (otherwise the file lands just over the cap and the upload is rejected).
 /// Pure and unit-tested; returns 0 when the budget cannot even carry audio.
 pub fn target_video_kbps(duration_secs: f64, target_mb: f64, audio_kbps: u32) -> u32 {
-    if !(duration_secs > 0.0) || !(target_mb > 0.0) {
+    if invalid_budget(duration_secs) || invalid_budget(target_mb) {
         return 0;
     }
     let total_kbps = (target_mb * 8192.0) / duration_secs;
@@ -1579,6 +1710,8 @@ fn transcode_args(
         "-y".into(),
         "-v".into(),
         "error".into(),
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         input.into(),
     ];
@@ -1628,6 +1761,7 @@ pub fn transcode_to_bitrate(
     audio_kbps: u32,
     max_height: Option<u32>,
 ) -> Result<PathBuf, MediaError> {
+    ensure_local_file(input)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     // Check before touching the filesystem: a caller must be able to tell
     // "cannot encode here" from "encoding failed", and must not be handed a
@@ -1638,39 +1772,56 @@ pub fn transcode_to_bitrate(
     }
     let budget = BitrateBudget::from_video_kbps(video_kbps);
     let threads = encoder_threads_str();
-    // Literal height (computed by the caller from probe) — no filter
-    // expressions, so there is no comma to escape.
-    let scale = max_height.map(|h| format!("scale=-2:{h}"));
+    let scale = max_height.map(|h| format!("scale=-2:'min(ih,{h})'"));
 
     let in_str = input.to_string_lossy().into_owned();
     let out_str = out_path.to_string_lossy().into_owned();
-    let args = transcode_args(
-        choose_video_encoder(has_nvenc()),
-        &in_str,
-        &out_str,
-        &budget,
-        audio_kbps,
-        scale.as_deref(),
-        &threads,
-    );
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let first = choose_video_encoder(has_nvenc());
+    let encoders: &[VideoEncoder] = match first {
+        VideoEncoder::Nvenc => &[VideoEncoder::Nvenc, VideoEncoder::Mf],
+        VideoEncoder::Mf => &[VideoEncoder::Mf],
+    };
+    let mut last_err = String::new();
+    for enc in encoders {
+        let args = transcode_args(
+            *enc,
+            &in_str,
+            &out_str,
+            &budget,
+            audio_kbps,
+            scale.as_deref(),
+            &threads,
+        );
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    let t0 = std::time::Instant::now();
-    // م٢: كان `.output()` بلا مقبض — صار قابلاً للقتل مثل كل نداء أداة.
-    let out = run_tool_cancellable(&ffmpeg, &arg_refs, false).map_err(cancelled_error)?;
-    if !out.status.success() {
-        let last = String::from_utf8_lossy(&out.stderr)
+        let t0 = std::time::Instant::now();
+        // م٢: كان `.output()` بلا مقبض — صار قابلاً للقتل مثل كل نداء أداة.
+        let out = run_tool_cancellable(&ffmpeg, &arg_refs, false).map_err(cancelled_error)?;
+        if out.status.success() {
+            let fell_back = *enc != first;
+            if fell_back {
+                tracing::warn!(
+                    target: "media",
+                    "NVENC bitrate transcode failed ({last_err}) — fell back to h264_mf"
+                );
+            }
+            // Same "who encoded this?" line as the export path — the cap path is the
+            // one whose output size decides whether the file can be sent at all.
+            log_encoder_diagnostic(&args, &out_str, t0.elapsed().as_secs_f32(), fell_back);
+            return Ok(out_path.to_path_buf());
+        }
+        last_err = String::from_utf8_lossy(&out.stderr)
             .lines()
             .last()
             .unwrap_or_default()
             .to_string();
-        tracing::error!(target: "media", "size-targeted transcode failed: {last}");
-        return Err(MediaError::InvalidOutput(last));
+        tracing::warn!(
+            target: "media",
+            "size-targeted transcode with {enc:?} failed: {last_err}"
+        );
     }
-    // Same "who encoded this?" line as the export path — the cap path is the
-    // one whose output size decides whether the file can be sent at all.
-    log_encoder_diagnostic(&args, &out_str, t0.elapsed().as_secs_f32(), false);
-    Ok(out_path.to_path_buf())
+    tracing::error!(target: "media", "size-targeted transcode failed: {last_err}");
+    Err(MediaError::InvalidOutput(last_err))
 }
 
 /// إعادة ترميز **الصوت وحده** إلى معدّل بايتاتي محدَّد — المسار الذي يشتغل
@@ -1689,6 +1840,7 @@ pub fn compress_audio(input: &Path, out_path: &Path, kbps: u32) -> Result<PathBu
             "معدّل صوتي صفر — لا هدف يُرمَّز إليه".into(),
         ));
     }
+    ensure_local_file(input)?;
     let ffmpeg = resolve_tool("ffmpeg")?;
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| MediaError::SpawnFailed(e.to_string()))?;
@@ -1700,6 +1852,8 @@ pub fn compress_audio(input: &Path, out_path: &Path, kbps: u32) -> Result<PathBu
         "-y",
         "-v",
         "error",
+        "-protocol_whitelist",
+        "file",
         "-i",
         &in_str,
         "-vn",
@@ -2025,5 +2179,62 @@ mod video_flag_guard {
         assert!(msg.contains("h264_mf"), "{msg}");
         assert!(msg.contains("Media Feature Pack"), "{msg}");
         assert!(msg.contains("N/KN"), "{msg}");
+    }
+
+    #[test]
+    fn filter_complex_script_used_above_limit_for_1500_cuts() {
+        let cuts: Vec<(f64, f64)> = (0..1500)
+            .map(|i| (i as f64 * 2.0, i as f64 * 2.0 + 1.0))
+            .collect();
+        let fc = build_cut_filtergraph(&cuts, Some(720));
+        assert!(
+            fc.len() > 32_767,
+            "1500 cuts must exceed Windows 32,767-char CreateProcess limit: len={}",
+            fc.len()
+        );
+        assert!(
+            fc.contains("scale=-2:'min(ih,720)':flags=lanczos"),
+            "downscale expression must prevent upscaling: {fc}"
+        );
+
+        let dir = std::env::temp_dir().join(format!("hl_fc_script_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let script_path = {
+            let (arg, guard) = prepare_filter_arg(&fc, &dir).expect("prepare script");
+            assert!(guard.is_some(), "temp filtergraph script must be guarded");
+            let args =
+                export_args_with_filter(VideoEncoder::Mf, "in.mp4", "a.wav", &arg, "out.mp4", "4");
+            assert!(
+                !args.iter().any(|a| a == "-filter_complex"),
+                "long graph must not be passed inline"
+            );
+            assert_eq!(value_of(&args, "-protocol_whitelist"), "file");
+            let p = PathBuf::from(value_of(&args, "-filter_complex_script"));
+            assert!(p.is_file(), "script file must exist while guard is alive");
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), fc);
+            p
+        };
+        assert!(
+            !script_path.exists(),
+            "ScratchGuard must delete temp filtergraph script on drop"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn protocol_whitelist_and_local_file_guard_block_remote_urls() {
+        assert!(ensure_local_file(Path::new("https://example.com/a.mp4")).is_err());
+        assert!(ensure_local_file(Path::new("concat:a.mp4|b.mp4")).is_err());
+        let args = export_args_for(VideoEncoder::Mf);
+        let wl_count = args
+            .windows(2)
+            .filter(|w| w[0] == "-protocol_whitelist" && w[1] == "file")
+            .count();
+        assert_eq!(
+            wl_count, 2,
+            "each -i input must carry -protocol_whitelist file"
+        );
+        let t_args = transcode_args_for(VideoEncoder::Mf);
+        assert_eq!(value_of(&t_args, "-protocol_whitelist"), "file");
     }
 }

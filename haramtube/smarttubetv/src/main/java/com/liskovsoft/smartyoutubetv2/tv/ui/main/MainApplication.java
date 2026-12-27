@@ -2,7 +2,10 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.main;
 
 import android.app.Application;
 import android.app.Activity;
-import android.os.Build.VERSION;
+
+import androidx.annotation.Nullable;
+
+import com.newtube.audioengine.MssProcessGuard;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.BrowseSection;
@@ -50,6 +53,9 @@ public class MainApplication extends Application { // multidex is native at minS
     @Override
     public void onCreate() {
         super.onCreate();
+        if (isIsolatedHelperProcess()) {
+            return;
+        }
 
         // ByeByeDPI fix
         // https://android-review.googlesource.com/c/platform/external/conscrypt/+/89408/
@@ -78,6 +84,28 @@ public class MainApplication extends Application { // multidex is native at minS
 
         setupGlobalExceptionHandler();
         setupViewManager();
+    }
+
+    /**
+     * Returns {@code true} when {@code processName} belongs to the isolated {@code :audio_init}
+     * helper process.
+     */
+    public static boolean isIsolatedHelperProcessName(@Nullable String processName) {
+        return MssProcessGuard.isIsolatedHelperProcessName(processName);
+    }
+
+    /**
+     * Resolves the current Android process name on API 24+. Uses {@link Application#getProcessName()}
+     * on API 28+ and falls back to reading {@code /proc/self/cmdline} on API 24-27.
+     */
+    @Nullable
+    protected static String resolveProcessName() {
+        return MssProcessGuard.resolveProcessName();
+    }
+
+    /** Returns {@code true} when running inside the isolated {@code :audio_init} helper process. */
+    protected boolean isIsolatedHelperProcess() {
+        return isIsolatedHelperProcessName(resolveProcessName());
     }
 
     /** Mobile overrides this to expand an existing system-PiP player on launcher relaunch. */

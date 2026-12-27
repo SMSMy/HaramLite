@@ -493,18 +493,22 @@ fn clip_run_keeps_the_deliverable_full_length_and_kept_ranges_empty() {
     let res = crate::pipeline::process_file(
         &src,
         &out_dir,
-        crate::pipeline::Mode::Clip,
-        crate::pipeline::OutKind::Audio {
-            fmt: crate::pipeline::OutFormat::Wav,
+        crate::pipeline::SeparateOptions {
+            mode: crate::pipeline::Mode::Clip,
+            kind: crate::pipeline::OutKind::Audio {
+                fmt: crate::pipeline::OutFormat::Wav,
+            },
+            keep_instrumental: false,
+            keep_vocals: true,
+            use_cuda: false,
         },
-        false,
-        true,
-        false,
         &crate::proc::CancelToken::new(),
-        &|_| true,
-        &|_, _| {},
-        None,
-        None,
+        crate::pipeline::SeparateHooks {
+            progress: &|_| true,
+            stage: &|_, _| {},
+            sink: None,
+            priority: None,
+        },
     );
     let out = res.expect("تشغيل clip على مقطع sparse");
 
@@ -590,16 +594,20 @@ fn clip_video_run_keeps_the_deliverable_full_length() {
     let res = crate::pipeline::process_file(
         &video,
         &out_dir,
-        crate::pipeline::Mode::Clip,
-        crate::pipeline::OutKind::Video { max_height: None },
-        false,
-        true,
-        false,
+        crate::pipeline::SeparateOptions {
+            mode: crate::pipeline::Mode::Clip,
+            kind: crate::pipeline::OutKind::Video { max_height: None },
+            keep_instrumental: false,
+            keep_vocals: true,
+            use_cuda: false,
+        },
         &crate::proc::CancelToken::new(),
-        &|_| true,
-        &|_, _| {},
-        None,
-        None,
+        crate::pipeline::SeparateHooks {
+            progress: &|_| true,
+            stage: &|_, _| {},
+            sink: None,
+            priority: None,
+        },
     );
     let out = res.expect("تشغيل clip على فيديو sparse");
     assert!(

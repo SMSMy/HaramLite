@@ -104,6 +104,12 @@ public class MobileMainApplication extends MainApplication {
     private static final boolean VOD_VR_LATE = true;
     private static final boolean PLAYBACK_REROLL = true;
     private static final boolean PLAYBACK_KEEP = true;
+    private static final java.util.concurrent.ExecutorService MSS_RELEASE_EXECUTOR =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "mss-engine-release");
+                t.setDaemon(true);
+                return t;
+            });
 
     static {
         // HTTP/2 (mobile-only): unpin the API OkHttp client from HTTP/1.1. The pin dodges a
@@ -128,6 +134,11 @@ public class MobileMainApplication extends MainApplication {
 
     @Override
     public void onCreate() {
+        if (isIsolatedHelperProcess()) {
+            super.onCreate();
+            return;
+        }
+
         // The shell-protected benchmark fixture uses only bundled media. Suppress speculative
         // server warmups for that offline run; production builds never enable this path.
         boolean offlineBenchmark = (com.liskovsoft.smartyoutubetv2.tv.BuildConfig.BENCHMARK
@@ -1013,6 +1024,26 @@ public class MobileMainApplication extends MainApplication {
         viewManager.register(MobileSettingsActivity.class, MobileSettingsActivity.class, MobileBrowseActivity.class);
 
         viewManager.setRoot(MobileBrowseActivity.class);
+
+        // Persist music-removal auto-start from the main process once :audio_init succeeds
+        // (avoids cross-process SharedPreferences.apply() racing Process.killProcess()).
+        androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                new android.content.BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, android.content.Intent intent) {
+                        if (com.newtube.audioengine.MssContextInitializationService.ACTION_FINISHED
+                                .equals(intent.getAction())
+                                && intent.getBooleanExtra(
+                                        com.newtube.audioengine.MssContextInitializationService.EXTRA_SUCCESS,
+                                        false)) {
+                            com.newtube.audioengine.MssAudioPreferences.setAutoStartEnabled(context, true);
+                        }
+                    }
+                },
+                new android.content.IntentFilter(
+                        com.newtube.audioengine.MssContextInitializationService.ACTION_FINISHED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     /**
@@ -1079,6 +1110,9 @@ public class MobileMainApplication extends MainApplication {
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        if (isIsolatedHelperProcess()) {
+            return;
+        }
 
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             if (level != TRIM_MEMORY_UI_HIDDEN) {
@@ -1086,14 +1120,47 @@ public class MobileMainApplication extends MainApplication {
             }
             VideoInfoService.releaseSigRuntime();
         }
+        if (level >= TRIM_MEMORY_RUNNING_CRITICAL) {
+            releaseMssModelEngineIfIdle();
+        }
     }
 
     @Override
     public void onLowMemory() {
         super.onLowMemory();
+        if (isIsolatedHelperProcess()) {
+            return;
+        }
 
         SessionWarmup.onMemoryPressure();
         VideoInfoService.releaseSigRuntime();
+        releaseMssModelEngineIfIdle();
+    }
+
+    private void releaseMssModelEngineIfIdle() {
+        com.newtube.audioengine.MssModelEngine engine = com.newtube.audioengine.MssModelEngine.instance();
+        if (!engine.isPrepared() || engine.hasActiveSessions()) {
+            return;
+        }
+        try {
+            PlaybackPresenter presenter = PlaybackPresenter.instance(this);
+            if (presenter != null) {
+                if (presenter.isPlaying()) {
+                    return;
+                }
+                PlaybackView view = presenter.getView();
+                if (view instanceof MobilePlaybackActivity
+                        && ((MobilePlaybackActivity) view).isMusicRemovalBusy()) {
+                    return;
+                }
+            }
+            if (com.newtube.mobile.downloads.DownloadRegistry.instance(this).hasActive()) {
+                return;
+            }
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        MSS_RELEASE_EXECUTOR.execute(engine::closeIfIdle);
     }
 
     /**

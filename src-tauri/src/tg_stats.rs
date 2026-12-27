@@ -116,6 +116,26 @@ pub fn path_for(app_data: &Path, id: i64) -> PathBuf {
     dir(app_data).join(format!("{id}.json"))
 }
 
+/// قراءة صارمة قبل التعديل: لا تُرجع `Ok(None)` إلا عند غياب الملف فعلاً
+/// (`NotFound`)، وأمّا أي خطأ I/O عابر أو قفل مضاد فيروسات أو JSON تالف
+/// فيُرجع `Err` حتى لا يُصفَّر سجلّ المستخدم التراكمي بصمت (`F-P2-21`).
+pub fn load_strict(app_data: &Path, id: i64) -> Result<Option<UserStats>, String> {
+    let path = path_for(app_data, id);
+    let body = match std::fs::read_to_string(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "تعذّر قراءة سجلّ إحصاءات {id} ({}): {e}",
+                path.display()
+            ))
+        }
+    };
+    serde_json::from_str::<UserStats>(&body)
+        .map(Some)
+        .map_err(|e| format!("سجلّ إحصاءات {id} تالف ولن يُصفَّر: {e}"))
+}
+
 /// السجلّ المخزَّن، أو `None` إن لم يُعالَج له شيء بعد (لا سجلّ صفري يُنشأ
 /// من الفراغ: `/stats` تقول «لا سجلّ» بصدق بدل أن تخترع أصفاراً).
 pub fn load(app_data: &Path, id: i64) -> Option<UserStats> {
@@ -143,7 +163,14 @@ pub fn note_delivery(
     // عطل ٢): القراءة-ثم-الزيادة-ثم-الكتابة بلا حصرٍ بين العمليات تُسقط زيادة
     // العملية الأخرى — قِيس ٥٢ من ٢٠٠ بين أربع عمليات.
     let _file = acquire_file_lock(app_data)?;
-    let mut rec = load(app_data, id).unwrap_or_default();
+    let mut rec = match load_strict(app_data, id) {
+        Ok(Some(existing)) => existing,
+        Ok(None) => UserStats::default(),
+        Err(e) => {
+            tracing::warn!(target: "telegram", "{e}");
+            return Err(e);
+        }
+    };
     rec.id = id;
     let clean = clean_name(name);
     if !clean.is_empty() {
@@ -575,6 +602,44 @@ mod tests {
         eprintln!(
             "م٥/القفل ينتظر: حُجز القفل {HOLD_MS}ms والمنتظر دخل بعد {waited:?} (تسليم واحد مُدوَّن)"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn tg_stats_note_delivery_does_not_wipe_on_corrupt_json_or_io_error() {
+        let root = tmp("corrupt_guard");
+        std::fs::create_dir_all(dir(&root)).unwrap();
+        let corrupt_path = path_for(&root, 42);
+        std::fs::write(&corrupt_path, "{corrupt json").unwrap();
+
+        let err = note_delivery(&root, 42, "Ali", 512).expect_err("corrupt JSON must fail");
+        assert!(err.contains("تالف"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&corrupt_path).unwrap(),
+            "{corrupt json",
+            "corrupt file must remain intact and never be wiped/overwritten"
+        );
+
+        // Simulate a non-NotFound I/O error by placing a directory at the target path.
+        let io_dir_path = path_for(&root, 43);
+        std::fs::create_dir_all(&io_dir_path).unwrap();
+        assert!(
+            load_strict(&root, 43).is_err(),
+            "non-NotFound I/O error must return Err"
+        );
+        assert!(
+            note_delivery(&root, 43, "Ali", 100).is_err(),
+            "note_delivery must fail instead of wiping on I/O error"
+        );
+        assert!(
+            io_dir_path.is_dir(),
+            "I/O-blocked target must remain untouched"
+        );
+
+        // Missing file still returns Ok(None) and creates cleanly on first delivery.
+        assert_eq!(load_strict(&root, 44).unwrap(), None);
+        let created = note_delivery(&root, 44, "Fresh", 2048).unwrap();
+        assert_eq!((created.files, created.bytes), (1, 2048));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

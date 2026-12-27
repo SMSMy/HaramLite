@@ -17,7 +17,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { errText, t } from './i18n';
-import { sanitizePath } from './util';
+import { safePushLog, sanitizePath } from './util';
 import * as session from './session';
 import type { MediaInfo } from './types';
 
@@ -75,21 +75,25 @@ export async function validatePath(rawPath: string): Promise<{ ok: true; path: s
   }
   if (!exists) {
     setVerdict(v, t('err_not_found'), true);
-    invoke('push_log', { level: 'error', message: `مسار غير موجود: ${p}` });
+    safePushLog('error', `مسار غير موجود: ${p}`);
     return { ok: false };
   }
   if (isDir) {
     setVerdict(v, t('err_is_dir'), true);
-    invoke('push_log', { level: 'error', message: `مجلد وليس ملفاً: ${p}` });
+    safePushLog('error', `مجلد وليس ملفاً: ${p}`);
     return { ok: false };
   }
   pathInputEl().value = p;
   return { ok: true, path: p };
 }
 
+let probeSeq = 0;
+
 export async function runProbe(rawPath?: string): Promise<MediaInfo | null> {
+  const mySeq = ++probeSeq;
   const target = rawPath ?? pathInputEl().value;
   const validated = await validatePath(target);
+  if (mySeq !== probeSeq) return null;
   const v = probeEl();
   session.setLastProbeOk(false);
   sepBtnEl().disabled = true;
@@ -99,13 +103,14 @@ export async function runProbe(rawPath?: string): Promise<MediaInfo | null> {
 
   try {
     const info = await invoke<MediaInfo>('probe_media', { path: session.getCurrentMediaPath() });
+    if (mySeq !== probeSeq) return null;
     if (!info.has_audio) {
       setVerdict(v!, t('err_no_audio'), true);
       return null;
     }
     const flags: string[] = [];
-    if (info.audio_disguised_as_video) flags.push('⚠ ' + t('probe_flag_disguised'));
-    if (info.video_is_cover_art) flags.push('ℹ ' + t('probe_flag_cover'));
+    if (info.audio_disguised_as_video) flags.push(t('probe_flag_disguised'));
+    if (info.video_is_cover_art) flags.push(t('probe_flag_cover'));
 
     // Auto-switch UI based on media type
     if (info.has_video && !info.video_is_cover_art) {
@@ -117,15 +122,22 @@ export async function runProbe(rawPath?: string): Promise<MediaInfo | null> {
     const kindSel = document.querySelector<HTMLElement>('.kind-card.selected');
     const outKind = (kindSel?.dataset.kind as 'audio' | 'video') ?? 'video';
     setVerdictHtml(v!, verdictHtml(outKind), false);
+    if (flags.length > 0 && v) {
+      const span = document.createElement('span');
+      span.className = 'block text-xs text-on-surface-variant mt-1';
+      span.textContent = flags.join(' · ');
+      v.appendChild(span);
+    }
 
     session.setLastProbeOk(true);
     sepBtnEl().disabled = false;
 
-    invoke('push_log', { level: 'info', message: `probe ok: ${session.getCurrentMediaPath()}` });
+    safePushLog('info', `probe ok: ${session.getCurrentMediaPath()}`);
     return info;
   } catch (e) {
+    if (mySeq !== probeSeq) return null;
     setVerdict(v!, errText(e), true);
-    invoke('push_log', { level: 'error', message: `probe failed: ${e}` });
+    safePushLog('error', `probe failed: ${e}`);
     return null;
   }
 }

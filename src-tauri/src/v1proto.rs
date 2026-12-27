@@ -9,9 +9,6 @@
 //! will enforce) + embedded per-minute cost. No file I/O, no player, no MDX.
 //! Its ONLY acceptance deliverable is the per-minute cost report (see tests).
 
-// Dead until the player stage wires it; tests exercise everything.
-#![allow(dead_code)]
-
 use std::time::Instant;
 
 use crate::decide::{score_windows, smooth_verdicts, DecideConfig, Verdict};
@@ -64,17 +61,50 @@ fn collect_ranges(verdicts: &[(f64, Verdict)], want: Verdict, span_end: f64) -> 
     }
     // Fuse near-adjacent spans (hysteresis chatter guard).
     let mut fused: Vec<(f64, f64)> = Vec::new();
-    for (a, b) in ranges {
+    for (a, mut b) in ranges {
+        if b < a {
+            b = a;
+        }
         if let Some(last) = fused.last_mut() {
             if a - last.1 < 0.1 {
-                last.1 = b;
+                last.1 = last.1.max(b);
                 continue;
             }
         }
         fused.push((a, b));
     }
-    fused.retain(|(a, b)| b - a > 0.05);
+    fused.retain(|(a, b)| *b - *a > 0.05);
     fused
+}
+
+/// Subtract intervals `sub` from `base` so orthogonal verdict bands never overlap.
+fn subtract_ranges(base: &[(f64, f64)], sub: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    if base.is_empty() || sub.is_empty() {
+        return base.to_vec();
+    }
+    let mut out = Vec::new();
+    for &(a, b) in base {
+        let mut cur = a;
+        for &(sa, sb) in sub {
+            if sb <= cur || sa >= b {
+                continue;
+            }
+            if sa > cur {
+                out.push((cur, sa));
+            }
+            if sb > cur {
+                cur = sb;
+            }
+            if cur >= b {
+                break;
+            }
+        }
+        if cur < b {
+            out.push((cur, b));
+        }
+    }
+    out.retain(|(a, b)| *b - *a > 0.05);
+    out
 }
 
 /// Build one chunk's contribution (split out so the player session can
@@ -102,7 +132,8 @@ pub fn map_one_chunk(
     let verdicts = smooth_verdicts(&scores, dcfg, dcfg.hop_secs);
     let span_end = start + len;
     let muted = collect_ranges(&verdicts, Verdict::Mute, span_end);
-    let ducked = collect_ranges(&verdicts, Verdict::Duck, span_end);
+    let ducked_raw = collect_ranges(&verdicts, Verdict::Duck, span_end);
+    let ducked = subtract_ranges(&ducked_raw, &muted);
     ChunkProto {
         index: idx,
         start_sec: start,
@@ -133,11 +164,13 @@ pub fn build_position_map(
     let mut muted_len = 0.0f64;
     let mut ducked_len = 0.0f64;
 
-    for (idx, start, len) in split_plan(total_audio_secs, chunk_secs) {
-        let c = map_one_chunk(l, r, sr, idx, start, len, dcfg);
-        muted_len += c.muted_ranges_sec.iter().map(|(a, b)| b - a).sum::<f64>();
-        ducked_len += c.ducked_ranges_sec.iter().map(|(a, b)| b - a).sum::<f64>();
-        chunks.push(c);
+    if chunk_secs.is_finite() && chunk_secs >= 1.0 && sr > 0 {
+        for (idx, start, len) in split_plan(total_audio_secs, chunk_secs) {
+            let c = map_one_chunk(l, r, sr, idx, start, len, dcfg);
+            muted_len += c.muted_ranges_sec.iter().map(|(a, b)| b - a).sum::<f64>();
+            ducked_len += c.ducked_ranges_sec.iter().map(|(a, b)| b - a).sum::<f64>();
+            chunks.push(c);
+        }
     }
 
     let total_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -221,6 +254,27 @@ mod tests {
         let rep = build_position_map(&[], &[], SR, 60.0, &DecideConfig::default());
         assert!(rep.chunks.is_empty());
         assert_eq!(rep.minute_cost_ms, 0.0);
+    }
+
+    #[test]
+    fn invalid_chunk_secs_returns_empty_chunks_without_hanging() {
+        let l = sine(2.0, 0.2, 440.0);
+        let r = l.clone();
+        for bad in [f64::NAN, f64::INFINITY, 0.0, 0.5, -10.0] {
+            let rep = build_position_map(&l, &r, SR, bad, &DecideConfig::default());
+            assert!(
+                rep.chunks.is_empty(),
+                "chunk_secs={bad} must not produce chunks"
+            );
+        }
+    }
+
+    #[test]
+    fn mute_ranges_are_subtracted_from_duck_ranges() {
+        let base = vec![(0.0, 10.0)];
+        let muted = vec![(2.0, 4.0), (6.0, 8.0)];
+        let out = subtract_ranges(&base, &muted);
+        assert_eq!(out, vec![(0.0, 2.0), (4.0, 6.0), (8.0, 10.0)]);
     }
 
     /// Prototype acceptance vehicle: PROTO-REPORT with the per-minute cost

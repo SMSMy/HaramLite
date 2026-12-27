@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 # أساس مُقيِّمات الطبقة (أ) — «تُقاس بالـCLI» (خطة 0.2.9 §١٠)
 # =============================================================================
 # يُستدعى بالتنقيط (dot-source) من `qa/eval/<رقم>.ps1`، ولا يُشغَّل وحده.
@@ -46,8 +46,8 @@ $script:EvalSlotsName = 'HaramLite-Eval-Slots'
 # الجذر الافتراضي للثنائي: شجرة المستودع الرئيس بجوار شجرة العمل هذه.
 # (يعمل كذلك لمن يستنسخ المستودع وحده: `-Exe` أو `HARAMLITE_EVAL_EXE` يحلّانها.)
 $script:EvalDefaultExeCandidates = @(
-    (Join-Path $PSScriptRoot '..\..\..\haramlite-rs\src-tauri\target\release\HaramLite.exe'),
-    (Join-Path $PSScriptRoot '..\..\src-tauri\target\release\HaramLite.exe')
+    (Join-Path $PSScriptRoot '..\..\src-tauri\target\release\HaramLite.exe'),
+    (Join-Path $PSScriptRoot '..\..\..\haramlite-rs\src-tauri\target\release\HaramLite.exe')
 )
 
 function Get-EvalRepoRoot {

@@ -16,7 +16,7 @@ import * as dialog from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
 import { t } from './i18n';
 import { pushSettings, setRefreshWatchUi } from './settings';
-import { playDing, showToast } from './util';
+import { playDing, safePushLog, showToast } from './util';
 
 /* ── watch folder wiring (Sprint D2) ────────────────────────────────── */
 export function wireWatchSettings(): void {
@@ -91,17 +91,17 @@ export function wireWatchSettings(): void {
   // live events from the Rust watch service
   void listen<{ path: string; reason: string }>('watch-skip', (ev) => {
     showToast(`⏭ ${ev.payload.path} — ${ev.payload.reason}`);
-    invoke('push_log', { level: 'warn', message: `watch skip: ${ev.payload.path}: ${ev.payload.reason}` });
-  });
+    safePushLog('warn', `watch skip: ${ev.payload.path}: ${ev.payload.reason}`);
+  }).catch(() => {});
   void listen<{ path: string; ok: boolean; seconds?: number; error?: string }>('watch-done', (ev) => {
     const p = ev.payload;
     showToast(p.ok ? `✓ ${t('watch_toast_done')}: ${p.path}` : `✗ ${t('watch_toast_fail')}: ${p.path}`);
     if (localStorage.getItem('hl.notify') === '1') playDing();
-    invoke('push_log', {
-      level: p.ok ? 'info' : 'error',
-      message: p.ok ? `watch done: ${p.path} (${p.seconds?.toFixed(1)}s)` : `watch failed: ${p.path}: ${p.error}`,
-    });
-  });
+    safePushLog(
+      p.ok ? 'info' : 'error',
+      p.ok ? `watch done: ${p.path} (${p.seconds?.toFixed(1)}s)` : `watch failed: ${p.path}: ${p.error}`,
+    );
+  }).catch(() => {});
 
   setRefreshWatchUi(sync);
   sync();

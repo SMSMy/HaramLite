@@ -70,8 +70,8 @@ const MUTANTS = [
     id: 'pipeline-finish-run-guard',
     file: 'src-tauri/src/pipeline.rs',
     why: 'حارس الإلغاء النهائي (`finish_run`) — قلب شرطه يجعل الإلغاء «نجاحاً» ويمنع حذف الناتج',
-    from: '    if progress(1.0) {\n        return Ok(());\n    }',
-    to: '    if !progress(1.0) {\n        return Ok(());\n    }',
+    from: '    if progress(1.0) && !cancel.is_cancelled() {\n        return Ok(());\n    }',
+    to: '    if !(progress(1.0) && !cancel.is_cancelled()) {\n        return Ok(());\n    }',
     test: 'a_final_cancel_fails_the_run_and_removes_the_output',
     hits: 'الاختبار يشترط أن الإلغاء النهائي **يفشل** التشغيل ويحذف ما كتبه؛ والقلب يجعله ينجح ويُبقي الملف',
   },
@@ -116,24 +116,55 @@ if (process.env.HL_RUST_MUTANTS_SPEC) {
   }
 }
 
+const TEST_NAME_RE = /^[A-Za-z0-9_:]+$/;
+for (const m of MUTANTS) {
+  if (!TEST_NAME_RE.test(m.test)) {
+    console.error('✗ صفر مدخل: اسم اختبار غير صالح في الجرد: ' + JSON.stringify(m.test));
+    process.exit(2);
+  }
+}
+
 if (listOnly) {
   for (const m of MUTANTS) console.log(`${m.id}\n  ${m.file}\n  الاختبار: ${m.test}\n  ${m.why}`);
   process.exit(0);
 }
 
 /* ── cargo ───────────────────────────────────────────────────────────────── */
-const cargo = (() => {
-  const probe = spawnSync('cargo', ['--version'], { encoding: 'utf8', windowsHide: true, shell: true });
-  if (process.env.HL_DEBUG_CARGO) {
-    console.log('[cargo probe] status=' + probe.status + ' err=' + (probe.error && probe.error.message) +
-      '\n  out=' + JSON.stringify((probe.stdout || '') + (probe.stderr || '')) +
-      '\n  PATH=' + String(process.env.PATH || '').slice(0, 260));
+function runCargoBin(bin, args, opts = {}) {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    const q = (a) => (/[\s&|<>^()]/.test(String(a)) ? '"' + String(a).replace(/"/g, '""') + '"' : String(a));
+    const line = [bin, ...args].map(q).join(' ');
+    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], {
+      encoding: 'utf8', windowsHide: true, shell: false, windowsVerbatimArguments: true, ...opts,
+    });
   }
-  if (!probe.error && probe.status === 0) return 'cargo';
+  return spawnSync(bin, args, { encoding: 'utf8', windowsHide: true, shell: false, ...opts });
+}
+
+function resolveCargo() {
+  const names = process.platform === 'win32' ? ['cargo.exe', 'cargo.cmd', 'cargo.bat'] : ['cargo'];
+  const dirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    for (const n of names) {
+      const p = path.join(dir, n);
+      if (fs.existsSync(p)) {
+        if (process.env.HL_DEBUG_CARGO) {
+          console.log('[cargo probe] trying ' + p);
+        }
+        const probe = runCargoBin(p, ['--version']);
+        if (!probe.error && probe.status === 0) return p;
+      }
+    }
+  }
   const home = process.env.USERPROFILE;
   const p = home ? path.join(home, '.cargo', 'bin', 'cargo.exe') : null;
   return p && fs.existsSync(p) ? p : null;
-})();
+}
+const cargo = resolveCargo();
+
+function cargoRun(args, opts = {}) {
+  return runCargoBin(cargo, args, opts);
+}
 
 function gitStatus() {
   const r = spawnSync('git', ['-C', ROOT, 'status', '--porcelain'], { encoding: 'utf8', windowsHide: true });
@@ -160,6 +191,20 @@ function linkOrCopy(srcAbs, dstAbs) {
   fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
   try { fs.linkSync(srcAbs, dstAbs); }
   catch { fs.copyFileSync(srcAbs, dstAbs); }
+}
+
+function mirrorLinkDir(src, dst) {
+  fs.mkdirSync(dst, { recursive: true });
+  let linked = 0;
+  if (!fs.existsSync(src)) return 0;
+  for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+    if (e.name === '.stub') continue;
+    const a = path.join(src, e.name);
+    const b = path.join(dst, e.name);
+    if (e.isDirectory()) linked += mirrorLinkDir(a, b);
+    else if (e.isFile()) { linkOrCopy(a, b); linked++; }
+  }
+  return linked;
 }
 
 /** **نسخ لا وصل — للمصادر وحدها**. وهذا شرط صحّة لا تحسين: وصلة صلبة تعني **الملف
@@ -251,13 +296,7 @@ function buildSandbox(dst, targetDir) {
   for (const d of ['bin', 'models']) {
     const src = path.join(ROOT, d);
     const out = path.join(dst, d);
-    fs.mkdirSync(out, { recursive: true });
-    const entries = fs.existsSync(src) ? fs.readdirSync(src).filter((n) => n !== '.stub') : [];
-    let linked = 0;
-    for (const n of entries) {
-      const a = path.join(src, n);
-      if (fs.statSync(a).isFile()) { linkOrCopy(a, path.join(out, n)); linked++; }
-    }
+    const linked = mirrorLinkDir(src, out);
     if (!linked) fs.writeFileSync(path.join(out, '.stub'), '');
   }
   const red = path.join(dst, 'src-tauri', 'vc_redist.x64.exe');
@@ -283,23 +322,19 @@ function applyMutation(absFile, from, to) {
 
 /** تشغيل اختبار واحد وحده في البيئة. */
 function runOneTest(sandbox, testName, timeoutMs) {
-  /* **بلا `--exact`**: مرشِّح cargo يقابل **المسار الكامل** (`tests::اسم`) لا الاسم
-     وحده، فـ`--exact` بـ`اسم` **لا يطابق شيئاً** ويطبع `398 filtered out` مع exit=0 —
-     أي «نجاح» على اختبار لم يُنفَّذ. وقد قِيس بالحرف. والتحقّق من أن الاختبار **جرى**
-     يقع بعده على سطر نتيجته باسمه (`ran`)، فلا يُقبل ترشيحٌ مطابقٌ لغير المقصود. */
-  const line = [cargo, 'test', '--lib', '--manifest-path',
-    path.join(sandbox, 'src-tauri', 'Cargo.toml'), testName]
-    .map((a) => (/\s/.test(a) ? '"' + a + '"' : a)).join(' ');
+  if (!TEST_NAME_RE.test(testName)) {
+    throw new Error(`اسم اختبار غير صالح: ${JSON.stringify(testName)}`);
+  }
   const t0 = Date.now();
-  const r = spawnSync(line, [], {
-    encoding: 'utf8', windowsHide: true, shell: true,
-    maxBuffer: 256 * 1024 * 1024, timeout: timeoutMs || 30 * 60e3,
-    cwd: path.join(sandbox, 'src-tauri'),
-    /* **موضع النسخة يُعلَن للأداة المُشغَّلة** (‏`HL_SANDBOX_DIR`): به يعرف «cargo»
-       المزيّف في قياس البوّابة على نفسها **أيّ** نسخة يُحكم عليها. وهذا هو الشرط
-       المقيس: أداة تحكم على الأصل لا على النسخة تُنتج «اصطياداً» كاذباً. */
-    env: { ...process.env, HL_SANDBOX_DIR: sandbox },
-  });
+  const r = cargoRun(
+    ['test', '--lib', '--manifest-path', path.join(sandbox, 'src-tauri', 'Cargo.toml'), testName],
+    {
+      maxBuffer: 256 * 1024 * 1024,
+      timeout: timeoutMs || 30 * 60e3,
+      cwd: path.join(sandbox, 'src-tauri'),
+      env: { ...process.env, HL_SANDBOX_DIR: sandbox },
+    }
+  );
   const out = (r.stdout || '') + (r.stderr || '');
   const m = out.match(/test result:\s*\w+\.\s*(\d+) passed;\s*(\d+) failed;\s*(\d+) ignored/);
   const esc = testName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

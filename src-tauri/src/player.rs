@@ -50,6 +50,9 @@ pub enum SeekAction {
     EndOfUnit,
 }
 
+/// Upper bound on chunks allocated per unit to prevent OOM on degenerate inputs.
+pub const MAX_CHUNKS: usize = 100_000;
+
 /// The player queue brain. All positions are absolute seconds.
 pub struct PlayerEngine {
     chunk_secs: f64,
@@ -63,14 +66,23 @@ impl PlayerEngine {
     /// `lookahead`: how many chunks past the playhead stay Ready
     /// (approved: 2).
     pub fn new(total_secs: f64, chunk_secs: f64, lookahead: usize) -> Self {
-        let chunks = if total_secs > 0.0 && chunk_secs > 0.0 {
-            (total_secs / chunk_secs).ceil() as usize
+        let chunks = if total_secs.is_finite()
+            && chunk_secs.is_finite()
+            && total_secs > 0.0
+            && chunk_secs > 0.0
+        {
+            let raw = (total_secs / chunk_secs).ceil();
+            if raw.is_nan() || raw <= 0.0 {
+                0
+            } else {
+                raw.min(MAX_CHUNKS as f64) as usize
+            }
         } else {
             0
         };
         Self {
-            chunk_secs,
-            total_secs,
+            chunk_secs: if chunks > 0 { chunk_secs } else { 0.0 },
+            total_secs: if chunks > 0 { total_secs } else { 0.0 },
             chunks,
             lookahead,
             states: vec![ChunkState::Pending; chunks],
@@ -82,7 +94,7 @@ impl PlayerEngine {
     }
 
     pub fn chunk_of(&self, pos_sec: f64) -> Option<usize> {
-        if self.chunks == 0 || pos_sec < 0.0 || pos_sec >= self.total_secs {
+        if self.chunks == 0 || !pos_sec.is_finite() || pos_sec < 0.0 || pos_sec >= self.total_secs {
             return None;
         }
         Some(((pos_sec / self.chunk_secs) as usize).min(self.chunks - 1))
@@ -109,6 +121,9 @@ impl PlayerEngine {
     /// Mark every chunk strictly before the playhead Consumed.
     /// Returns evicted count (caller deletes their disk data).
     pub fn consume_through(&mut self, pos_sec: f64) -> usize {
+        if !pos_sec.is_finite() {
+            return 0;
+        }
         let upto = match self.chunk_of(pos_sec) {
             Some(c) => c,
             None if pos_sec >= self.total_secs => self.chunks,
@@ -126,7 +141,7 @@ impl PlayerEngine {
 
     /// Resolve a seek: Ready → instant; Pending → mini-init; past end → End.
     pub fn seek(&self, pos_sec: f64) -> SeekAction {
-        if pos_sec >= self.total_secs || self.chunks == 0 {
+        if !pos_sec.is_finite() || pos_sec >= self.total_secs || self.chunks == 0 {
             return SeekAction::EndOfUnit;
         }
         let pos = pos_sec.max(0.0);
@@ -305,6 +320,26 @@ mod tests {
         assert_eq!(e.seek(5.0), SeekAction::EndOfUnit);
         assert!(e.exhausted(0.0));
         assert!(!e.can_start());
+
+        assert_eq!(PlayerEngine::new(f64::NAN, 60.0, 2).chunk_count(), 0);
+        assert_eq!(PlayerEngine::new(f64::INFINITY, 60.0, 2).chunk_count(), 0);
+        assert_eq!(PlayerEngine::new(60.0, f64::NAN, 2).chunk_count(), 0);
+        assert_eq!(PlayerEngine::new(60.0, f64::INFINITY, 2).chunk_count(), 0);
+        assert_eq!(
+            PlayerEngine::new(1e12, 1.0, 2).chunk_count(),
+            MAX_CHUNKS,
+            "huge chunk counts must be capped at MAX_CHUNKS"
+        );
+
+        let mut e2 = engine();
+        e2.mark_ready(0);
+        assert_eq!(e2.chunk_of(f64::NAN), None);
+        assert_eq!(e2.chunk_of(f64::INFINITY), None);
+        assert_eq!(e2.seek(f64::NAN), SeekAction::EndOfUnit);
+        assert_eq!(e2.seek(f64::INFINITY), SeekAction::EndOfUnit);
+        assert_eq!(e2.consume_through(f64::NAN), 0);
+        assert_eq!(e2.consume_through(f64::INFINITY), 0);
+        assert_eq!(e2.states_snapshot()[0], ChunkState::Ready);
     }
 
     #[test]

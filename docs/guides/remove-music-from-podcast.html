@@ -782,35 +782,8 @@
 </nav>
 </div>
 <div class="max-w-7xl mx-auto px-margin-mobile lg:px-margin-desktop mt-stack-md pt-stack-md border-t border-border-muted text-center font-label-sm text-label-sm text-on-surface-variant" data-i18n-ar="صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية." data-i18n-en="Made with care for anyone who wants their content clean — and everything here is open source, free to use and build on.">صُنع بحبٍّ ليخدم كل من أراد محتواه خاليًا من الموسيقى — وكل شيء هنا مفتوح المصدر، ويمكنك استخدامه وتطويره بحرية.</div>
-</footer><script>
-/* مزامنة شارة الإصدار مع أحدث نشرة — نفس مصدر الصفحة الرئيسية (hl.release).
-   القيمة المكتوبة في HTML تبقى احتياطاً عند انقطاع الشبكة أو تعطيل JS. */
-(function () {
-  var TTL_MS = 10 * 60 * 1000, KEY = 'hl.release', tag = null;
-  try {
-    var raw = sessionStorage.getItem(KEY);
-    if (raw) {
-      var o = JSON.parse(raw);
-      if (o && o.savedAt && (Date.now() - o.savedAt) < TTL_MS && o.data && o.data.tag_name) tag = o.data.tag_name;
-    }
-  } catch (e) {}
-  function paint(t) { document.querySelectorAll('.js-release-tag').forEach(function (el) { el.textContent = t; }); }
-  if (tag) { paint(tag); return; }
-  fetch('https://api.github.com/repos/SMSMy/HaramLite/releases/latest')
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (d) {
-      if (!d || !d.tag_name) return;
-      try { sessionStorage.setItem(KEY, JSON.stringify({ savedAt: Date.now(), data: d })); } catch (e) {}
-      paint(d.tag_name);
-    })
-    .catch(function () { /* تبقى القيمة المكتوبة */ });
-})();
-</script>
-<script>
-/* مبدّل اللغة المشترك. document.write مقصود: يُدرج الوسم أثناء التحليل فيكون
-   الزر في DOM قبل تشغيل السكربت، فلا يضيع حدث النقر. */
-document.write('<scr' + 'ipt src="../assets/lang.js"><\/scr' + 'ipt>');
-</script>
+</footer><script src="../assets/release-sync.js" defer></script>
+<script src="assets/lang.js" defer></script>
 <script>
 /* يظهر السطر في الوضع الإنجليزي على الصفحات التي متنها عربي فقط. */
 document.addEventListener('DOMContentLoaded', function () {

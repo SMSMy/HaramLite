@@ -420,7 +420,9 @@
     <string name="mobile_download_error_generic">Download failed. Tap to retry.</string>
     <string name="mobile_download_error_link">Download link expired. Tap to retry.</string>
     <string name="mobile_download_error_music_removal">Music removal failed. Tap to retry.</string>
+    <string name="mobile_download_error_music_removal_not_ready">Music removal engine is not ready. Prepare it in Settings, then tap to retry.</string>
     <string name="mobile_download_done_title">Download complete</string>
+    <string name="mobile_download_failed_title">Download failed</string>
     <string name="mobile_download_play">Play</string>
     <string name="mobile_download_retry">Retry download</string>
     <string name="mobile_download_cancel">Cancel download</string>

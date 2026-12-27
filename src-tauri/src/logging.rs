@@ -180,10 +180,7 @@ pub fn init_cli() {
 
 /// %LOCALAPPDATA%/<identifier> equivalent without a Tauri handle.
 fn dirs_data() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| dirs_home().join("AppData").join("Local"));
-    base.join("com.harammute.haramlite")
+    crate::paths::data_dir()
 }
 
 // ── م٢/ب٨: صيانة السجلات ────────────────────────────────────────────────────
@@ -203,7 +200,12 @@ const CRASH_LOG_CAP_BYTES: u64 = 5 * 1024 * 1024;
 /// يبقى (زمن تعديله طازج). وملفّا الانهيار وأرشيفه **لا يُحذفان بالعمر
 /// إطلاقاً** — هما الأدلة الجنائية، وسقفهما بالتدوير وحده.
 pub(crate) fn prune_logs_in(dir: &std::path::Path, now: std::time::SystemTime) {
-    let cutoff = now - std::time::Duration::from_secs(LOG_RETENTION_DAYS * 24 * 60 * 60);
+    let Some(cutoff) = now.checked_sub(std::time::Duration::from_secs(
+        LOG_RETENTION_DAYS * 24 * 60 * 60,
+    )) else {
+        rotate_crash_if_over_cap(dir);
+        return;
+    };
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -243,6 +245,10 @@ pub(crate) fn prune_logs_in(dir: &std::path::Path, now: std::time::SystemTime) {
 /// عند أول كتابة انهيار قادمة. يُنادى عند الإقلاع **وقبل كل كتابة انهيار**
 /// فلا جلسة واحدة تبتلع القرص مهما تكررت الأعطال.
 pub(crate) fn rotate_crash_if_over_cap(dir: &std::path::Path) {
+    rotate_crash_if_over_cap_inner(dir, true);
+}
+
+fn rotate_crash_if_over_cap_inner(dir: &std::path::Path, log: bool) {
     let crash = dir.join("haramlite-crash.log");
     let Ok(md) = std::fs::metadata(&crash) else {
         return;
@@ -257,19 +263,15 @@ pub(crate) fn rotate_crash_if_over_cap(dir: &std::path::Path) {
     // (ب8: نقل ملف موجود فعلاً — ترقية أرشيف لا كتابة-ثم-ترقية؛ معلَن
     // في قائمة حارس renames.)
     match std::fs::rename(&crash, &rolled) {
-        Ok(_) => tracing::warn!(
+        Ok(_) if log => tracing::warn!(
             target: "logs",
             "ب8: دُوِّر ملف الانهيار إلى haramlite-crash.log.1 (تجاوز السقف {} بايت)",
             CRASH_LOG_CAP_BYTES
         ),
-        Err(e) => tracing::warn!(target: "logs", "ب8: تعذر تدوير ملف الانهيار: {e}"),
+        Ok(_) => {}
+        Err(e) if log => tracing::warn!(target: "logs", "ب8: تعذر تدوير ملف الانهيار: {e}"),
+        Err(_) => {}
     }
-}
-
-fn dirs_home() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("."))
 }
 
 /// مالك 2026-11-24/١٤ — نقية (مُختبرة): هل هذا panic تفكيكٍ حميد من tao؟
@@ -309,20 +311,12 @@ fn install_panic_hook() {
             return;
         }
 
-        tracing::error!(
-            target = "panic",
-            "PANIC at {location}: {payload} — backtrace:\n{}",
-            std::backtrace::Backtrace::force_capture()
-        );
-
-        // SYNCHRONOUS forensic fallback (audit): the non_blocking buffer is
-        // lost when the process dies (main-thread panic → abort), which is
-        // exactly why the random crashes left no trace. Write the panic line
-        // straight to a dedicated crash file — it survives process death.
+        // SYNCHRONOUS forensic fallback ONLY (audit / F-P2-24): never invoke
+        // `tracing` inside the panic hook (it may hold a poisoned or deadlocked
+        // lock during a crash and cause double-panic/abort). Write straight to
+        // the crash file so the trace always survives process death.
         if let Some(dir) = LOG_DIR.get() {
-            // م٢/ب٨: السقف قبل كل كتابة انهيار — جلسة أعطال متكررة لا تبتلع
-            // القرص (التدوير نفسه الذي يقيسه الاختبار مباشرة).
-            rotate_crash_if_over_cap(dir);
+            rotate_crash_if_over_cap_inner(dir, false);
             let secs = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -339,6 +333,7 @@ fn install_panic_hook() {
                 let _ = f.flush();
             }
         }
+
         default_hook(info);
     }));
 }
@@ -350,12 +345,26 @@ pub fn recent_logs(limit: usize) -> Vec<LogLine> {
     }
 }
 
+const MAX_LOG_MESSAGE_BYTES: usize = 4096;
+
+fn truncate_log_message(message: &str) -> &str {
+    if message.len() <= MAX_LOG_MESSAGE_BYTES {
+        return message;
+    }
+    let mut end = MAX_LOG_MESSAGE_BYTES;
+    while end > 0 && !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    &message[..end]
+}
+
 pub fn push_line(level: &str, message: &str) {
+    let capped = truncate_log_message(message);
     match level.to_ascii_lowercase().as_str() {
-        "error" => tracing::error!(target: "frontend", "{message}"),
-        "warn" => tracing::warn!(target: "frontend", "{message}"),
-        "debug" => tracing::debug!(target: "frontend", "{message}"),
-        _ => tracing::info!(target: "frontend", "{message}"),
+        "error" => tracing::error!(target: "frontend", "{capped}"),
+        "warn" => tracing::warn!(target: "frontend", "{capped}"),
+        "debug" => tracing::debug!(target: "frontend", "{capped}"),
+        _ => tracing::info!(target: "frontend", "{capped}"),
     }
 }
 
@@ -437,6 +446,30 @@ mod tests {
 
     /// م٢/ب٨ **القبول**: ملف الانهيار فوق السقف (٥ ميغابايت) يُدوَّر —
     /// المحتوى القديم يصير `.1` والجديد يبدأ فارغاً — ودون السقف لا تدوير.
+    #[test]
+    fn prune_logs_in_handles_epoch_timestamp_without_panicking() {
+        let dir = std::env::temp_dir().join(format!("hl_logs_epoch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("haramlite.log.2026-01-01"), b"x").unwrap();
+        prune_logs_in(&dir, std::time::SystemTime::UNIX_EPOCH);
+        assert!(dir.join("haramlite.log.2026-01-01").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_message_cap_truncates_safely_on_utf8_boundary() {
+        let big = "ع".repeat(2000); // 4000 bytes
+        assert_eq!(truncate_log_message(&big).len(), big.len());
+        let extra = "a".repeat(5000);
+        assert_eq!(truncate_log_message(&extra).len(), MAX_LOG_MESSAGE_BYTES);
+        let arabic_over = "ع".repeat(2000); // 4000 bytes
+        let with_tail = format!("{arabic_over}aaaa");
+        let cut = truncate_log_message(&with_tail);
+        assert!(cut.len() <= MAX_LOG_MESSAGE_BYTES);
+        assert!(cut.is_char_boundary(cut.len()));
+    }
+
     #[test]
     fn a_crash_log_at_the_cap_rotates_and_the_new_one_starts_empty() {
         let dir = std::env::temp_dir().join(format!("hl_b8_rotate_{}", std::process::id()));

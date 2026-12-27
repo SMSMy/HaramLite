@@ -1,4 +1,4 @@
-#Requires -Version 7
+﻿#Requires -Version 7
 <#
   صفّ 2.4 [إلزامي] — CUDA Runtime غائب: ينقص ملف واحد من الـ16
   ===========================================================
@@ -51,9 +51,10 @@ New-Item -ItemType Directory -Force -Path $appBin, $appModels | Out-Null
 $linkKinds = [ordered]@{ exe = (New-EvalLinkOrCopy -Target $exe -Path (Join-Path $appDir 'HaramLite.exe')) }
 $binLinked = 0
 $binSkipped = @()
-foreach ($f in Get-ChildItem -LiteralPath $realBin -File) {
-    if ($f.Name -ieq $missingName) { $binSkipped += $f.Name; continue }
-    $null = New-EvalLinkOrCopy -Target $f.FullName -Path (Join-Path $appBin $f.Name)
+foreach ($f in Get-ChildItem -LiteralPath $realBin -Recurse -File) {
+    $rel = [System.IO.Path]::GetRelativePath($realBin, $f.FullName)
+    if ($rel -ieq $missingName) { $binSkipped += $rel; continue }
+    $null = New-EvalLinkOrCopy -Target $f.FullName -Path (Join-Path $appBin $rel)
     $binLinked += 1
 }
 foreach ($f in Get-ChildItem -LiteralPath $realModels -File) {

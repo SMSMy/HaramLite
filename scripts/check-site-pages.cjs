@@ -50,18 +50,22 @@ function check(rel, { title = true, desc = true, icon = true, canonical = true, 
     if (!fs.existsSync(target)) fails.push(label + ': رابط مكسور → ' + m[1]);
   }
   /* مراسي داخلية موجودة.
-     `href="#download"` مرساة نسبية: تُحلّ داخل الصفحة الجارية، فإن لم يكن فيها
-     عنصر بهذا المعرّف لا ينتقل الزائر إلى صفحة أخرى بل يقفز إلى أعلى الصفحة
-     نفسها. وهذا نمط الموقع كله: الرئيسية تستعمله للتنقّل داخل أقسامها، وتذييل
-     الأدلة يشير إلى أقسام الرئيسية بـ#download. فالمرساة الصحيحة هي التي
-     توجد في هذه الصفحة أو في الرئيسية (الوجهة المقصودة). */
+     `href="#id"` مرساة نسبية تُحلّ داخل الصفحة الجارية حصراً: يجب أن يوجد
+     `id="..."` في هذه الصفحة نفسها. أما روابط أقسام الرئيسية فتستخدم `/\#id`
+     أو `../#id` ويجب أن يوجد المعرّف في `docs/index.html`. */
   if (anchors) {
     const home = fs.readFileSync(path.join(root, 'docs/index.html'), 'utf8');
     for (const m of t.matchAll(/href="#([a-zA-Z][\w-]*)"/g)) {
       const id = m[1];
-      const here = t.includes('id="' + id + '"');
-      const onHome = home.includes('id="' + id + '"');
-      if (!here && !onHome) fails.push(label + ': مرساة غير موجودة في هذه الصفحة ولا في الرئيسية → #' + id);
+      if (!t.includes('id="' + id + '"')) {
+        fails.push(label + ': مرساة داخلية مفقودة في هذه الصفحة → #' + id);
+      }
+    }
+    for (const m of t.matchAll(/href="(?:\/|\.\.\/)#([a-zA-Z][\w-]*)"/g)) {
+      const id = m[1];
+      if (!home.includes('id="' + id + '"')) {
+        fails.push(label + ': مرساة غير موجودة في الصفحة الرئيسية → ' + m[0].slice(6, -1) + '#' + id);
+      }
     }
   }
   if (!fails.some(f => f.startsWith(label))) ok.push(label);
@@ -69,8 +73,6 @@ function check(rel, { title = true, desc = true, icon = true, canonical = true, 
 
 for (const f of guides) check('docs/guides/' + f);
 for (const p of rootPages) check(p, { canonical: p !== 'docs/404.html' });
-/* صفحة الجذر تُرمَز إلى / ⇒ لا مراسي داخلية فيها (href="#x" يشير إلى صفحة أخرى) */
-check('docs/index.html', { anchors: false });
 
 // sitemap: كل صفحة عامة مذكورة
 const sm = fs.readFileSync(path.join(root, 'docs/sitemap.xml'), 'utf8');

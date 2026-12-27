@@ -26,6 +26,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { parseCudaFiles } = require('./lib/rust-const.cjs');
 
 const BEGIN = '# >>> CUDA_ASSET_GUARD:BEGIN';
 const END = '# <<< CUDA_ASSET_GUARD:END';
@@ -74,11 +75,8 @@ function extractGuard(yaml) {
 
 /** الأسماء من `pub const CUDA_FILES` في cuda_runtime.rs (حتى `];`). */
 function cudaFilesFromRust(src) {
-  const at = src.indexOf('pub const CUDA_FILES');
-  if (at < 0) return null;
-  const end = src.indexOf('];', at);
-  if (end < 0) return null;
-  return [...src.slice(at, end).matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const parsed = parseCudaFiles(src, { stripComments: false, allowUnlinedEnd: true });
+  return parsed.found ? parsed.files : null;
 }
 
 /** الأسماء من `$EXPECTED = @( … )` في السير. */

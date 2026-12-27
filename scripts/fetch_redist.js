@@ -3,6 +3,7 @@ import fs from 'fs';
 import https from 'https';
 import path from 'path';
 import zlib from 'zlib';
+import { spawnSync } from 'child_process';
 
 // ── vc_redist (unchanged behavior) ──────────────────────────────────────
 const redistUrl = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
@@ -57,12 +58,17 @@ const USAGE = `الاستعمال: node ./scripts/fetch_redist.js [خيارات]
 ويتحقّق من **الموجود** — فملف ببصمة خاطئة يُسقط البناء بصوت عالٍ.`;
 
 function parseArgs(argv) {
-    const opts = { verify: false, allowForeign: false, help: false, assetUrlBase: ASSET_BASE };
+    const opts = { verify: false, allowForeign: false, help: false, assetUrlBase: ASSET_BASE, redistSha256: null };
     for (const raw of argv) {
         if (raw === '--verify') opts.verify = true;
         else if (raw === '--allow-foreign') opts.allowForeign = true;
         else if (raw === '--help' || raw === '-h') opts.help = true;
         else if (raw.startsWith('--asset-url-base=')) opts.assetUrlBase = raw.slice('--asset-url-base='.length).replace(/\/$/, '');
+        else if (raw.startsWith('--redist-sha256=')) {
+            const val = raw.slice('--redist-sha256='.length).trim().toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(val)) fail(`✗ --redist-sha256 يجب أن يكون ٦٤ خانة hex صغيرة: ${raw}`);
+            opts.redistSha256 = val;
+        }
         else fail(`✗ وسيط غير معروف: ${raw}\n\n${USAGE}`);
     }
     if (!opts.assetUrlBase) fail(`✗ --asset-url-base يحتاج قيمة غير فارغة\n\n${USAGE}`);
@@ -71,7 +77,10 @@ function parseArgs(argv) {
 
 function fail(msg) {
     console.error(msg);
-    process.exit(1);
+    const err = new Error(msg);
+    err._isFail = true;
+    err.exitCode = 1;
+    throw err;
 }
 
 function get(targetUrl, redirectsLeft) {
@@ -284,24 +293,22 @@ async function verifyExisting(dest, comp, opts) {
     if (comp.asset.endsWith('.zip')) {
         enforceOrCleanLegacyOnefile(comp, opts);
         const installDir = path.dirname(dest);
-        const stampPath = path.join(installDir, '.source.sha256');
-        const actual = fs.existsSync(stampPath) ? fs.readFileSync(stampPath, 'utf8').trim() : '(missing .source.sha256)';
-        const hasInternal = fs.existsSync(path.join(installDir, '_internal'));
-        if (actual === comp.sha256 && hasInternal) {
-            console.log(`${comp.dest} already exists and matches its pinned archive SHA-256 — skipping download.`);
+        const check = await verifyYtdlpDir(installDir, comp.sha256);
+        if (check.ok) {
+            console.log(`${comp.dest} already exists and matches its pinned per-file SHA-256 manifest (${check.fileCount} files, ${check.totalBytes} bytes) — skipping download.`);
             return true;
         }
         if (opts.allowForeign) {
             console.warn(
                 `⚠ ${comp.dest} موجود ببصمة مختلفة — مُرِّر بـ--allow-foreign (لمطوّر يُبقي أداة أحدث عمداً).\n` +
-                `    المقروء:  ${actual}\n    المثبَّت: ${comp.sha256}`
+                `    السبب:    ${check.reason}\n    المثبَّت: ${comp.sha256}`
             );
             return true;
         }
         fail(
             `✗ ${comp.dest} موجود لكن بصمته لا تطابق المثبَّتة — لا تُشحن بايتات أجنبية.\n` +
             `    الملف:    ${dest}\n` +
-            `    المقروء:  ${actual}\n` +
+            `    السبب:    ${check.reason}\n` +
             `    المثبَّت: ${comp.sha256}`
         );
         return false;
@@ -365,7 +372,17 @@ async function fetchComponent(comp, opts) {
             const stagingDir = installDir + `.staging-${process.pid}`;
             fs.rmSync(stagingDir, { recursive: true, force: true });
             extractZipSafely(tmp, stagingDir);
-            fs.writeFileSync(path.join(stagingDir, '.source.sha256'), comp.sha256);
+            fs.rmSync(path.join(stagingDir, '.source.sha256'), { force: true });
+            const existingManifest = readYtdlpManifest(comp.sha256);
+            if (existingManifest.ok) {
+                const stagedCheck = await verifyYtdlpDir(stagingDir, comp.sha256);
+                if (!stagedCheck.ok) {
+                    fs.rmSync(stagingDir, { recursive: true, force: true });
+                    throw new Error(`الأرشيف المستخرج يخالف qa/yt-dlp-manifest.json: ${stagedCheck.reason}`);
+                }
+            } else {
+                await writeYtdlpManifest(stagingDir, comp.sha256);
+            }
             fs.rmSync(installDir, { recursive: true, force: true });
             fs.renameSync(stagingDir, installDir);
             fs.unlinkSync(tmp);
@@ -381,64 +398,178 @@ async function fetchComponent(comp, opts) {
     }
 }
 
+function walkDirFiles(dir, base = dir, acc = []) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkDirFiles(abs, base, acc);
+        else if (entry.isFile()) {
+            acc.push({
+                rel: path.relative(base, abs).split(path.sep).join('/'),
+                abs,
+                size: fs.statSync(abs).size,
+            });
+        }
+    }
+    return acc.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function readYtdlpManifest(expectArchiveSha) {
+    const p = path.join(process.cwd(), 'qa', 'yt-dlp-manifest.json');
+    if (!fs.existsSync(p)) return { ok: false, reason: 'missing qa/yt-dlp-manifest.json' };
+    let parsed;
+    try { parsed = JSON.parse(fs.readFileSync(p, 'utf8')); } catch (e) {
+        return { ok: false, reason: `unreadable qa/yt-dlp-manifest.json: ${e.message}` };
+    }
+    if (!parsed || typeof parsed !== 'object' || !/^[0-9a-f]{64}$/.test(parsed.archive_sha256 || '')) {
+        return { ok: false, reason: 'invalid archive_sha256 in qa/yt-dlp-manifest.json' };
+    }
+    if (expectArchiveSha && parsed.archive_sha256 !== expectArchiveSha) {
+        return { ok: false, reason: `archive_sha256 mismatch (${parsed.archive_sha256} != ${expectArchiveSha})` };
+    }
+    if (!Array.isArray(parsed.files) || parsed.files.length === 0) {
+        return { ok: false, reason: 'empty files[] in qa/yt-dlp-manifest.json' };
+    }
+    const byPath = new Map();
+    for (const f of parsed.files) {
+        if (!f || typeof f.path !== 'string' || !f.path || f.path.includes('..') || !/^[0-9a-f]{64}$/.test(f.sha256 || '')) {
+            return { ok: false, reason: `invalid manifest entry: ${JSON.stringify(f)}` };
+        }
+        byPath.set(f.path, f.sha256);
+    }
+    if (!byPath.has('yt-dlp.exe') || ![...byPath.keys()].some((k) => k.startsWith('_internal/'))) {
+        return { ok: false, reason: 'manifest missing yt-dlp.exe or _internal/' };
+    }
+    return { ok: true, manifest: { archive_sha256: parsed.archive_sha256, files: byPath } };
+}
+
+function writeYtdlpManifest(stagingDir, archiveSha) {
+    const p = path.join(process.cwd(), 'qa', 'yt-dlp-manifest.json');
+    const entries = [];
+    for (const item of walkDirFiles(stagingDir)) {
+        if (item.rel === '.source.sha256') continue;
+        entries.push({ path: item.rel, size: item.size, sha256: null, _abs: item.abs });
+    }
+    return Promise.all(entries.map(async (f) => ({
+        path: f.path,
+        size: f.size,
+        sha256: await sha256File(f._abs),
+    }))).then((resolved) => {
+        const data = { archive: 'yt-dlp_win.zip', archive_sha256: archiveSha, files: resolved };
+        fs.mkdirSync(path.dirname(p), { recursive: true });
+        const tmp = `${p}.tmp-${process.pid}`;
+        fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
+        fs.renameSync(tmp, p);
+        return data;
+    });
+}
+
+async function verifyYtdlpDir(installDir, archiveSha) {
+    const loaded = readYtdlpManifest(archiveSha);
+    if (!loaded.ok) return { ok: false, reason: loaded.reason };
+    const { files } = loaded.manifest;
+    const dirFiles = walkDirFiles(installDir);
+    const actualByRel = new Map(dirFiles.map((f) => [f.rel, f]));
+    const problems = [];
+    let totalBytes = 0;
+    for (const [relPath, expectSha] of files) {
+        const found = actualByRel.get(relPath);
+        if (!found) { problems.push(`missing: ${relPath}`); continue; }
+        const got = await sha256File(found.abs);
+        if (got !== expectSha) {
+            problems.push(`hash mismatch: ${relPath} (${got} != ${expectSha})`);
+            continue;
+        }
+        totalBytes += found.size;
+    }
+    for (const f of dirFiles) {
+        if (f.rel === '.source.sha256') problems.push('legacy stamp file must not ship: .source.sha256');
+        else if (!files.has(f.rel)) problems.push(`unexpected extra file: ${f.rel}`);
+    }
+    if (problems.length > 0) {
+        return { ok: false, reason: problems.slice(0, 4).join('; ') + (problems.length > 4 ? ` (+${problems.length - 4})` : '') };
+    }
+    return { ok: true, totalBytes, fileCount: files.size, archiveSha };
+}
+
+function verifyRedistAuthenticode(filePath) {
+    if (process.platform !== 'win32') {
+        return { ok: false, reason: 'تعذّر فحص توقيع Authenticode خارج ويندوز بلا --redist-sha256' };
+    }
+    const psScript = "$s = Get-AuthenticodeSignature -LiteralPath $env:HL_VERIFY_PATH; $subj = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { '' }; Write-Output ('STATUS=' + $s.Status); Write-Output ('SUBJECT=' + $subj)";
+    const probes = ['pwsh', 'powershell.exe'];
+    let lastErr = null;
+    for (const bin of probes) {
+        const r = spawnSync(bin, ['-NoProfile', '-NonInteractive', '-Command', psScript], {
+            encoding: 'utf8',
+            windowsHide: true,
+            env: { ...process.env, HL_VERIFY_PATH: filePath },
+        });
+        if (r.error && r.error.code === 'ENOENT') { lastErr = r.error; continue; }
+        if (r.error) return { ok: false, reason: `تعذّر تشغيل ${bin}: ${r.error.message}` };
+        if (r.status !== 0) return { ok: false, reason: `فشل فحص Authenticode (exit ${r.status})` };
+        const out = `${r.stdout || ''}`;
+        const st = (/STATUS=([^\r\n]+)/.exec(out) || [])[1]?.trim() || '';
+        const subj = (/SUBJECT=([^\r\n]*)/.exec(out) || [])[1]?.trim() || '';
+        if (st !== 'Valid' || !/\bO=Microsoft Corporation\b/i.test(subj)) {
+            return { ok: false, reason: `توقيع Authenticode غير موثوق (Status=${st || '?'}, Subject=${subj || '?'})` };
+        }
+        return { ok: true };
+    }
+    return { ok: false, reason: `تعذّر تشغيل PowerShell لفحص Authenticode: ${lastErr ? lastErr.message : 'غير متاح'}` };
+}
+
+async function verifyRedistFile(filePath, opts) {
+    const size = fs.statSync(filePath).size;
+    if (size < MIN_SANE_BYTES) {
+        fail(
+            `✗ vc_redist.x64.exe موجود لكن حجمه ${size} bytes — أصغر من الأرضية ${MIN_SANE_BYTES}.\n` +
+            `    الملف: ${filePath} (صفحة خطأ أو تنزيل منقطع محفوظ؟) — ارفض شحنه.\n` +
+            `    للإصلاح: احذف الملف وأعد التشغيل.`
+        );
+    }
+    if (opts.redistSha256) {
+        const got = await sha256File(filePath);
+        if (got !== opts.redistSha256) {
+            fail(
+                `✗ vc_redist.x64.exe SHA-256 mismatch:\n` +
+                `    got      ${got}\n    expected ${opts.redistSha256}`
+            );
+        }
+        return size;
+    }
+    const auth = verifyRedistAuthenticode(filePath);
+    if (!auth.ok) {
+        fail(`✗ vc_redist.x64.exe فشل فحص توقيع Authenticode: ${auth.reason}`);
+    }
+    return size;
+}
+
 /**
- * `vc_redist.x64.exe`: لا بصمة مثبَّتة له (الرابط بلا إصدار — انظر الأرضية أعلاه)،
- * فالمقيس **عند الوجود** أرضية الحجم: ملف 0 بايت أو صفحة خطأ محفوظة كانت تمرّ
- * بصمت قبل هذا (ن-٢ في شقّه الثاني).
+ * `vc_redist.x64.exe`: يتحقّق من أرضية الحجم وتوقيع Microsoft Authenticode
+ * (أو بصمة SHA-256 مثبّتة عبر --redist-sha256)، والتنزيل ذرّي عبر `.download` + rename.
  */
 async function checkRedist(opts) {
     if (fs.existsSync(redistDest)) {
-        const size = fs.statSync(redistDest).size;
-        if (size < MIN_SANE_BYTES) {
-            fail(
-                `✗ vc_redist.x64.exe موجود لكن حجمه ${size} bytes — أصغر من الأرضية ${MIN_SANE_BYTES}.\n` +
-                `    الملف: ${redistDest} (صفحة خطأ أو تنزيل منقطع محفوظ؟) — ارفض شحنه.\n` +
-                `    للإصلاح: احذف الملف وأعد التشغيل.`
-            );
-        }
-        console.log(`vc_redist.x64.exe already exists (${size} bytes ≥ floor), skipping download.`);
+        const size = await verifyRedistFile(redistDest, opts);
+        console.log(`vc_redist.x64.exe already exists (${size} bytes ≥ floor, signature ok), skipping download.`);
         return;
     }
     if (opts.verify) {
         fail(`✗ vc_redist.x64.exe مفقود — و--verify لا ينزّل شيئاً (وهو مورد حزمة مطلوب)`);
     }
     console.log('Downloading vc_redist.x64.exe...');
-    await new Promise((resolve) => downloadRedist(redistUrl, 3, resolve));
-}
-
-// Legacy callback downloader for vc_redist (behavior preserved).
-function downloadRedist(targetUrl, redirectsLeft, onDone) {
-    if (redirectsLeft < 0) fail('✗ Too many redirects fetching vc_redist.x64.exe');
-    https.get(targetUrl, function(response) {
-        const status = response.statusCode ?? 0;
-        if (status >= 300 && status < 400 && response.headers.location) {
-            response.resume();
-            downloadRedist(response.headers.location, redirectsLeft - 1, onDone);
-            return;
-        }
-        if (status !== 200) {
-            response.resume();
-            fail(`✗ Unexpected status ${status} fetching vc_redist.x64.exe — refusing to bundle it`);
-            return;
-        }
-        const file = fs.createWriteStream(redistDest);
-        file.on('error', (err) => fail(`✗ Write failed for vc_redist.x64.exe: ${err.message}`));
-        response.pipe(file);
-        file.on('finish', () => {
-            file.close(() => {
-                let size = 0;
-                try { size = fs.statSync(redistDest).size; } catch { /* handled below */ }
-                if (size < MIN_SANE_BYTES) {
-                    fail(`✗ vc_redist.x64.exe too small (${size} bytes) — refusing to bundle it`);
-                    return;
-                }
-                console.log(`Download complete (${size} bytes).`);
-                onDone();
-            });
-        });
-    }).on('error', function(err) {
-        fail(`✗ Error downloading vc_redist.x64.exe: ${err.message}`);
-    });
+    const tmp = `${redistDest}.download`;
+    fs.mkdirSync(path.dirname(redistDest), { recursive: true });
+    try {
+        await downloadToFile(redistUrl, redistDest);
+        const size = await verifyRedistFile(tmp, opts);
+        fs.renameSync(tmp, redistDest);
+        console.log(`Download complete and verified (${size} bytes).`);
+    } catch (err) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        if (err && err._isFail) throw err;
+        fail(`✗ فشل تنزيل/تحقق vc_redist.x64.exe: ${err && err.message ? err.message : err}`);
+    }
 }
 
 async function main() {
@@ -457,4 +588,7 @@ async function main() {
     }
 }
 
-main().catch((err) => fail(`✗ ${String(err && err.message ? err.message : err)}`));
+main().catch((err) => {
+    if (err && !err._isFail) console.error(`✗ ${String(err && err.message ? err.message : err)}`);
+    process.exit(1);
+});

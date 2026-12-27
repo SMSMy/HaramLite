@@ -101,7 +101,7 @@
 
 ## ٣) Rust libraries (compiled into the binary)
 
-The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **595 packages, of which 594 are external**. The distribution by the licence field:
+The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-tauri/Cargo.toml` ⇒ **593 packages, of which 592 are external**. The distribution by the licence field:
 
 > **Measured 2026-09-25 on `0db0ade`:** **597 packages · 596 external** — matching exactly what was
 > recorded here. And **the number of distinct licence strings is ٣٢**, not ١٢: the table below was showing
@@ -122,6 +122,9 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 >
 > **Re-measured for 0.3.2:** adding `qrcode` (`default-features = false`, `MIT OR Apache-2.0`)
 > ⇒ **595 packages · 594 external**, with the same **٣٢** distinct licence strings (`MIT OR Apache-2.0` 281).
+>
+> **Re-measured for 0.4.0 (PR-4A):** unifying `ureq 2→3` · `dirs 5→6` · `winreg 0.52→0.55` and adding `realfft 3` (`MIT OR Apache-2.0`)
+> ⇒ **593 packages · 592 external** (`MIT OR Apache-2.0` 281 · `MIT` 129 · `CDLA-Permissive-2.0` 2), same **٣٢** distinct licence strings.
 > **And from now on the fidelity guard measures every row of the table** (`pnpm notices:fidelity`),
 > not the totals line alone — so a package pruned or added while its table row stays put trips the
 > guard by name.
@@ -129,7 +132,7 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 | Licence | Number of packages |
 |---|---|
 | `MIT OR Apache-2.0` | 281 |
-| `MIT` | 130 |
+| `MIT` | 129 |
 | `Apache-2.0 OR MIT` | 57 |
 | `MIT/Apache-2.0` | 28 |
 | `Unicode-3.0` | 18 |
@@ -142,7 +145,7 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 | `Apache-2.0 OR ISC OR MIT` | 3 |
 | `[+] BSD-3-Clause` | 3 |
 | `[+] Apache-2.0/MIT` | 3 |
-| `[+] CDLA-Permissive-2.0` | 3 |
+| `[+] CDLA-Permissive-2.0` | 2 |
 | `[+] BSD-3-Clause OR MIT OR Apache-2.0` | 2 |
 | `[+] MIT OR Apache-2.0 OR LGPL-2.1-or-later` | 2 |
 | `[+] MIT OR Apache-2.0 OR Zlib` | 2 |
@@ -165,7 +168,7 @@ The source of the numbers: `cargo metadata --format-version 1 --locked` on `src-
 - The overwhelming majority are permissive licences (MIT/Apache-2.0/ISC/Zlib) that impose nothing more on a binary distribution than attribution and retaining the text.
 - `MPL-2.0` (5 packages) imposes making available the source of **the modified files** only — and the project does not modify their files.
 - `Unicode-3.0` (18 packages) requires the licence text alongside the distribution.
-- **`CDLA-Permissive-2.0` (٣ packages) · `CC0-1.0` (a package, and a package as an alternative) · `0BSD` (a package as an alternative)** — they were added to the table after having been missing from it; **no licence type was changed** and their effect is not interpreted here (see the review limit at the top of the file).
+- **`CDLA-Permissive-2.0` (٢ packages) · `CC0-1.0` (a package, and a package as an alternative) · `0BSD` (a package as an alternative)** — they were added to the table after having been missing from it; **no licence type was changed** and their effect is not interpreted here (see the review limit at the top of the file).
 - The complete list can be generated mechanically from `Cargo.lock` with the command: `cargo metadata --format-version 1`.
 - **And the limit of the table:** it is **the distribution of the text of the `license` field as the packages declare it**, not a ruling on actual compliance with each licence.
 

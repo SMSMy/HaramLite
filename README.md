@@ -82,7 +82,7 @@ Get-FileHash .\HaramLite_*_x64-setup.exe -Algorithm SHA256
 
 > Code signing is not available yet (it needs a code-signing certificate), so the published digests are the verification method available today.
 
-> In-app self-update is currently disabled (the release signing key is not set up yet). To upgrade, download the new installer from the site or the releases page.  
+> In-app updates are signed and active (`tauri_plugin_updater`, `active: true`, `minisign`-verified via `latest.json`/`.sig`): installed builds check every 24 hours at startup and can download and install updates on confirmation (`downloadAndInstall`). Portable builds upgrade from the site or GitHub Releases.  
 > If a component (model / tools) is missing, a **self-repair wizard** re-downloads it and checks its SHA-256.
 
 **Requirements:** Windows 10/11 (x64). Nothing else — the installer handles the rest.  
@@ -103,8 +103,9 @@ The interface switches between Arabic and English from a button at the top. The 
 Every step — probing, separation, effects and encoding — runs **on your machine**.
 
 - No file uploads, no accounts, no analytics, no ads
-- The network is optional: to download a link you asked for, to update yt-dlp, or for the Telegram bot if you enable it
-- The bot token and `api_hash` are stored encrypted with DPAPI under `%LOCALAPPDATA%`
+- The network is optional: to download a link you asked for, to check for signed app updates (every 24 hours at startup via `latest.json`), to update yt-dlp (every 24 hours at startup; toggleable in Settings → Tools & Help), or for the optional Telegram bot if you enable it
+- The bot token, managed rotate token (`telegram_rotate_token`), and `api_hash` are stored encrypted with DPAPI under `%LOCALAPPDATA%`
+- One-click QR Telegram pairing uses the optional managed broker at `tg.haramlite.com` (Cloudflare Workers + D1); entering a `@BotFather` token manually uses no broker at all
 - The browser extension sends no network request: it talks to the local app over Native Messaging only
 
 Full policy: **[haramlite.com/PRIVACY.html](https://haramlite.com/PRIVACY.html)**
@@ -113,7 +114,7 @@ Full policy: **[haramlite.com/PRIVACY.html](https://haramlite.com/PRIVACY.html)*
 
 A free Chrome extension: send the current link to the app with one click, then watch it **in the page** with the music removed and silent gaps skipped. The extension **sends no network request**: it talks to the app on your machine over Native Messaging only.
 
-**Extension version: 1.1.13** (in this tree — measured from [`browser-extension/manifest.json`](browser-extension/manifest.json), 2026-12-09; the Web Store listing may lag until the owner publishes).
+**Extension version: 1.1.14** (in this tree — measured from [`browser-extension/manifest.json`](browser-extension/manifest.json), 2026-12-09; the Web Store listing may lag until the owner publishes).
 
 **It requires the HaramLite desktop app** (Windows 10/11) — it does not work without it.
 
@@ -132,7 +133,7 @@ See [`haramtube/README.md`](haramtube/README.md) for local build instructions, m
 
 ## For developers
 
-Building from source is documented in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) *(in Arabic)*.
+Building from source is documented in [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
 **Stack:** Tauri v2 · Rust · ONNX Runtime (UVR-MDX-NET-Voc_FT) · FFmpeg · yt-dlp · TypeScript / Vite · Tailwind CSS
 

@@ -14,7 +14,6 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { openUrl } from '@tauri-apps/plugin-opener';
 import { check } from '@tauri-apps/plugin-updater';
 import { currentLang, errText, t } from './i18n';
 /* **`trapFocus` أُسقط من الاستيراد في حلّ دمج `agent/texts2`** — وهو الخطّ الوحيد
@@ -24,7 +23,7 @@ import { currentLang, errText, t } from './i18n';
  * وأسقط `tsc`: `error TS6133: 'trapFocus' is declared but its value is never read`
  * (وقالها `pnpm exec tsc --noEmit` ⇒ exit 2). **والسلوك لا يتغيّر**: لا حوار يُحبس
  * فيه التركيز أصلاً. (وHEAD كان يستورد `showToast` وحدها ⇒ فالملف يعود إلى ما كان.) */
-import { showToast } from './util';
+import { safeOpenExternalUrl, safePushLog, showToast } from './util';
 import * as session from './session';
 import { openSettingsScreen, showTab } from './settingsScreen';
 
@@ -43,8 +42,9 @@ function fillAbout(): void {
     { name: 'HaramMute', url: 'https://haram-mute.com', ar: 'الملهم الأول', en: 'The first inspiration' },
   ];
   const desc = (c: Credit): string => (currentLang() === 'ar' ? c.ar : c.en);
+  // F-P2-30: رابط قابل للتركيز بلوحة المفاتيح (`<button>`) بدل `<span>`.
   const link = (text: string, url: string): string =>
-    `<span class="about-link" data-open-url="${url}">${text}</span>`;
+    `<button type="button" class="about-link bg-transparent border-0 p-0 cursor-pointer inline" data-open-url="${url}">${text}</button>`;
   body.innerHTML = `
     <div class="flex items-center gap-unit">
       <span class="font-bold text-clay-accent">HaramLite</span>
@@ -76,13 +76,18 @@ export function wireAbout(): void {
   document.getElementById('about-body')?.addEventListener('click', (e) => {
     const el = (e.target as HTMLElement).closest?.('[data-open-url]') as HTMLElement | null;
     const url = el?.getAttribute('data-open-url');
-    if (url) void openUrl(url).catch((err) => console.error('openUrl failed', err));
+    if (url) void safeOpenExternalUrl(url, [
+      'https://github.com/SMSMy/HaramLite',
+      'https://github.com/Anjok07/ultimatevocalremovergui',
+      'https://haram-mute.com',
+    ]);
   });
 }
 export function wireReport(): void {
   document.getElementById('btn-report')?.addEventListener('click', () => {
-    void openUrl('https://github.com/SMSMy/HaramLite/issues/new').catch((e) =>
-      console.error('open issues page failed', e));
+    void safeOpenExternalUrl('https://github.com/SMSMy/HaramLite/issues/new', [
+      'https://github.com/SMSMy/HaramLite/issues',
+    ]);
   });
 }
 
@@ -192,11 +197,11 @@ async function isPortableCopy(): Promise<boolean> {
 
 async function openFallbackUrl(url: string): Promise<void> {
   try {
-    await openUrl(url);
+    await safeOpenExternalUrl(url, ['https://github.com/SMSMy/HaramLite/releases']);
   } catch (e) {
     setUpdRow(`${t('upd_open_failed')} — ${errText(e)}`, true, true);
     showToast(t('upd_open_failed'));
-    invoke('push_log', { level: 'warn', message: `open download page failed: ${String(e)}` });
+    safePushLog('warn', `open download page failed: ${String(e)}`);
   }
 }
 
@@ -211,10 +216,7 @@ export async function applyUpdateAvailable(st: UpdateStatus, showAvailableToast:
   setUpdRow(t('upd_found', { v: st.latest }), false);
   setUpdDownload(url, portable);
   setUpdateBanner(st.latest, url, portable);
-  invoke('push_log', {
-    level: 'info',
-    message: `update available: v${st.latest} (current v${st.current}${st.from_cache ? ', cached' : ''})`,
-  });
+  safePushLog('info', `update available: v${st.latest} (current v${st.current}${st.from_cache ? ', cached' : ''})`);
   if (showAvailableToast) showToast(`${t('upd_avail')} v${st.latest}`);
 }
 
@@ -266,7 +268,7 @@ export async function installAvailableUpdate(fallbackUrl: string): Promise<void>
 
     await invoke('relaunch_app');
   } catch (e) {
-    invoke('push_log', { level: 'warn', message: `direct update failed: ${errText(e)}` });
+    safePushLog('warn', `direct update failed: ${errText(e)}`);
     setUpdateProgress(null);
     const msg = t('upd_install_fallback');
     setUpdRow(msg, true, true);
@@ -303,7 +305,7 @@ async function runUpdateCheck(force: boolean): Promise<UpdateStatus | null> {
         setUpdDownload(null);
         showToast(`${t('upd_failed')} — ${errText(st)}`);
       }
-      invoke('push_log', { level: force ? 'warn' : 'debug', message: `update check failed: ${st.error}` });
+      safePushLog(force ? 'warn' : 'debug', `update check failed: ${st.error}`);
       return st;
     }
 
@@ -318,7 +320,7 @@ async function runUpdateCheck(force: boolean): Promise<UpdateStatus | null> {
       setUpdDownload(null);
       showToast(t('upd_uptodate', { v: st.current }));
     }
-    invoke('push_log', { level: 'debug', message: `update check: v${st.current} is the latest` });
+    safePushLog('debug', `update check: v${st.current} is the latest`);
     return st;
   } catch (e) {
     // حتى فشل الأمر نفسه (ثنائي قديم بلا الأمر، أو خطأ داخلي) له نصّ ظاهر.
@@ -328,7 +330,7 @@ async function runUpdateCheck(force: boolean): Promise<UpdateStatus | null> {
       setUpdDownload(null);
       showToast(`${t('upd_failed')} — ${msg}`);
     }
-    invoke('push_log', { level: force ? 'warn' : 'debug', message: `update check command failed: ${msg}` });
+    safePushLog(force ? 'warn' : 'debug', `update check command failed: ${msg}`);
     return null;
   } finally {
     if (force && btn) btn.disabled = false;

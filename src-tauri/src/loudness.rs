@@ -37,11 +37,15 @@ fn block_ms(channel_filtered: &[f32]) -> f64 {
         / channel_filtered.len() as f64
 }
 
+/// الحدّ الأعلى لربح التسوية الصوتية (+24 dB) لمنع تضخيم الضجيج الصامت إلى ما لا نهاية.
+pub const MAX_NORMALIZE_GAIN_DB: f32 = 24.0;
+
 /// Integrated gated loudness of stereo (L,R). Weights: L/R = 1.0.
 pub fn integrated_lufs(l: &[f32], r: &[f32], sr: u32) -> f32 {
+    let n = l.len().min(r.len());
     let block = (sr as usize * 2) / 5; // 400 ms
-    let hop = sr as usize / 10; // 100 ms — 75% overlap per ITU-R BS.1770
-    if l.len() < block {
+    let hop = (sr as usize / 10).max(1); // 100 ms — 75% overlap per ITU-R BS.1770
+    if block == 0 || n < block {
         return -70.0;
     }
 
@@ -50,8 +54,14 @@ pub fn integrated_lufs(l: &[f32], r: &[f32], sr: u32) -> f32 {
     // jump 300ms back in time every 100ms hop, corrupting every measurement.
     let mut kl = KWeight::new(sr);
     let mut kr = KWeight::new(sr);
-    let fl: Vec<f32> = l.iter().map(|&v| kl.process(v)).collect();
-    let fr: Vec<f32> = r.iter().map(|&v| kr.process(v)).collect();
+    let fl: Vec<f32> = l[..n]
+        .iter()
+        .map(|&v| kl.process(if v.is_finite() { v } else { 0.0 }))
+        .collect();
+    let fr: Vec<f32> = r[..n]
+        .iter()
+        .map(|&v| kr.process(if v.is_finite() { v } else { 0.0 }))
+        .collect();
 
     // Keep LINEAR mean-square power per window here. Gating must average
     // POWER and convert to dB only at the end (ITU-R BS.1770): averaging the
@@ -59,9 +69,11 @@ pub fn integrated_lufs(l: &[f32], r: &[f32], sr: u32) -> f32 {
     // normalization over-amplify dynamic material.
     let mut blocks: Vec<f64> = Vec::new();
     let mut start = 0usize;
-    while start + block <= l.len() {
+    while start + block <= n {
         let z = block_ms(&fl[start..start + block]) + block_ms(&fr[start..start + block]);
-        blocks.push(z.max(1e-20));
+        if z.is_finite() {
+            blocks.push(z.max(1e-20));
+        }
         start += hop;
     }
 
@@ -75,7 +87,11 @@ fn gated_lufs(blocks: &[f64]) -> f32 {
 
     // absolute gate −70 LUFS ⇔ power > 10^((−70 + 0.691) / 10)
     let abs_gate_z = 10f64.powf((-70.0 + 0.691) / 10.0);
-    let abs_gated: Vec<f64> = blocks.iter().cloned().filter(|z| *z > abs_gate_z).collect();
+    let abs_gated: Vec<f64> = blocks
+        .iter()
+        .cloned()
+        .filter(|z| z.is_finite() && *z > abs_gate_z)
+        .collect();
     if abs_gated.is_empty() {
         return -70.0;
     }
@@ -89,7 +105,13 @@ fn gated_lufs(blocks: &[f64]) -> f32 {
         .cloned()
         .filter(|z| *z > rel_threshold_z)
         .collect();
-    let final_z = rel_gated.iter().sum::<f64>() / rel_gated.len().max(1) as f64;
+    if rel_gated.is_empty() {
+        return -70.0;
+    }
+    let final_z = rel_gated.iter().sum::<f64>() / rel_gated.len() as f64;
+    if !final_z.is_finite() || final_z <= 0.0 {
+        return -70.0;
+    }
 
     (-0.691 + 10.0 * final_z.log10()) as f32
 }
@@ -126,14 +148,18 @@ impl StreamingLufs {
         self.fl.reserve(n);
         self.fr.reserve(n);
         for i in 0..n {
-            self.fl.push(self.kl.process(l[i]));
-            self.fr.push(self.kr.process(r[i]));
+            let lv = if l[i].is_finite() { l[i] } else { 0.0 };
+            let rv = if r[i].is_finite() { r[i] } else { 0.0 };
+            self.fl.push(self.kl.process(lv));
+            self.fr.push(self.kr.process(rv));
         }
         let mut start = 0usize;
         while start + self.block <= self.fl.len() {
             let z = block_ms(&self.fl[start..start + self.block])
                 + block_ms(&self.fr[start..start + self.block]);
-            self.blocks.push(z.max(1e-20));
+            if z.is_finite() {
+                self.blocks.push(z.max(1e-20));
+            }
             start += self.hop;
         }
         if start > 0 {
@@ -149,12 +175,15 @@ impl StreamingLufs {
 
 /// Apply gain so integrated loudness == target; returns applied gain in dB.
 pub fn normalize_to_target(l: &mut [f32], r: &mut [f32], sr: u32, target_lufs: f32) -> f32 {
+    if !target_lufs.is_finite() {
+        return 0.0;
+    }
     let measured = integrated_lufs(l, r, sr);
-    if measured <= -69.9 {
+    if !measured.is_finite() || measured <= -69.9 {
         tracing::warn!(target: "dsp", "loudness measurement silent ({measured}) — skipping normalize");
         return 0.0;
     }
-    let gain_db = target_lufs - measured;
+    let gain_db = (target_lufs - measured).min(MAX_NORMALIZE_GAIN_DB);
     let g = 10f32.powf(gain_db / 20.0);
     for v in l.iter_mut().chain(r.iter_mut()) {
         *v *= g;
@@ -282,5 +311,30 @@ mod tests {
             (got - expected).abs() < 1e-6,
             "streaming LUFS diverged: got {got} vs expected {expected}"
         );
+    }
+
+    #[test]
+    fn loudness_handles_low_sr_mismatched_channels_non_finite_and_gain_cap() {
+        // sr = 4 → block = 1, hop = 1 (previously hop == 0 infinite loop!).
+        let small = vec![0.3f32; 32];
+        assert!(integrated_lufs(&small, &small, 4).is_finite());
+        // Mismatched L/R lengths must not panic.
+        let l = tone(8000, 440.0, 1.5, 0.2);
+        let r = tone(8000, 440.0, 1.0, 0.2);
+        assert!(integrated_lufs(&l, &r, 8000).is_finite());
+        // Non-finite samples must not poison LUFS.
+        let mut bad_l = l.clone();
+        bad_l[10] = f32::NAN;
+        bad_l[20] = f32::INFINITY;
+        assert!(integrated_lufs(&bad_l, &r, 8000).is_finite());
+        // Very quiet tone (~ -55 LUFS) normalized to -14 LUFS must be capped at +24 dB.
+        let mut ql = tone(44100, 997.0, 2.0, 0.002);
+        let mut qr = ql.clone();
+        let applied = normalize_to_target(&mut ql, &mut qr, 44100, -14.0);
+        assert!(
+            applied <= MAX_NORMALIZE_GAIN_DB + 1e-5,
+            "gain exceeded +24 dB cap: {applied}"
+        );
+        assert_eq!(normalize_to_target(&mut ql, &mut qr, 44100, f32::NAN), 0.0);
     }
 }
